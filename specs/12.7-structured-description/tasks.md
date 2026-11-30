@@ -439,6 +439,7 @@ T151（表结构 + 模板）
 | 任务 | 验证命令 | 结果 |
 |---|---|---|
 | T151 | `dev_check.py` → `alembic upgrade head` → `downgrade 0028` → `upgrade head` → `pytest tests\incremental tests\baselines tests\process_baselines` → `pytest -m "not e2e"` → `run_e2e.py` | 环境自检全 `[ OK ]`（两库 0028）；**迁移往返 0030 → 0028 → 0030 干净**；**四张表各 3 列**（`varchar(500)` / `nullable=YES` / 中文注释齐全）；**存量行三列全 NULL**（模块 5 行、功能 7 行、功能点 5 行，非 NULL 计数全 0）；**模板 `version_no` 1 → 2**、正文含三个新键；**后端全量 1586 passed**（79 deselected，与基线同数）；**e2e 79 passed**；两库 head 均 `0030`；红线：`engine.py` / `app/llm/` / `app/baselines/` / `web/package.json` / `baselineMeta.ts` **全部零改动**，`app/models/baseline.py` **纯新增零删除行**（`description` 列未动）；提交 `1aae810` |
+| T152 | `pytest tests\baselines tests\incremental` → `pytest -m "not e2e"` → `run_e2e.py` | **404 passed**（两目录全绿，既有用例零改动）；**后端全量 1586 passed**（79 deselected，与基线同数）；**e2e 79 passed**（零回归）；实跑核对（服务层 + 接口层 8 项）全通过：三字段逐字入库 / 逐字返回、只传 `constraints` 时其余两字段保持原值、全不传时对象不变且 `version_no` 不递增（仍为 2）、审计 `before_data` / `after_data` 三字段齐全、快照三层都存三字段、审核树节点带三字段、超长 501 字 → **422**、不传三字段创建 → 三字段为 `None`（存量兼容）；红线：`git diff -U0 app/baselines/service.py` 的**删除行只有 4 行**（1 行 docstring + 3 行审计字典从单行展开成多行），**零逻辑重写、零新增错误码**；提交 `2666262` |
 
 ---
 
@@ -449,3 +450,5 @@ T151（表结构 + 模板）
 | 1 | 0029 的三列在 ORM 模型里带中文 `comment`，迁移里 plan.md §1.3 的示例代码**没写 `comment`** | **迁移里补上 `comment`**（`STRUCTURED_COLUMNS` 改成 `(列名, 中文注释)` 元组） | 首次实跑核对时发现 `information_schema.COLUMNS` 的 `COLUMN_COMMENT` **是空的**——ORM 定义有注释、实际表里没有，看库结构的人会一头雾水。项目惯例是带中文注释（`0009` / `0010` / `0015` / `0016` 的 `add_column` 都带 `comment=`）。已 `downgrade 0028` → `upgrade head` 重跑验证，四张表的注释全部到位 |
 | 2 | 三处迁移 head 断言写在 T158 | **T151 就改了** | 迁移一落地，`tests\incremental\test_chapter_link_migration.py` 与 `test_chapter_link_review_migration.py` 立刻红（`assert '0030' == '0028'`）。spec §7.1 已授权这 3 处改动，但**放在哪个任务改不影响**——为了让 T151 自身可独立运行（全绿），就在 T151 一并改掉。测试函数名同步改为 `test_migration_head_is_0030` |
 | 3 | （未提及）列的 `String(500)` 在迁移里用 `sa.String(500)` | 用 `sa.String(500)`（不带 `length=` 关键字参数） | 与 `0029` 之外的写法一致（`0010` 用 `sa.String(length=500)`，`0016` 用 `sa.String(length=16)`）。两种等价，但 `sa.String(500)` 更简洁 |
+| 4 | T152 的 `service.py` 改动预期是「纯加法」 | **有 4 行删除**：1 行 docstring（`update_function` 的说明补上「三个结构化字段」）+ 3 行审计字典（`before = {...}` 与 `after_data={...}` 从单行展开成多行以容纳三字段） | 这 4 行**都不是逻辑重写**，是「一行装不下三字段」的结构性展开。核对方式：`git diff -U0` 只看删除行——逐行确认没有 `if` / `raise` / 返回值被改 |
+| 5 | 计划里说「`migrate_functions` 返回的 `FunctionOut` 要手加三行」，但没在 tasks.md 的验收清单里点名 | **已加**（`router.py:182-187`） | `migrate_functions` 迁移功能时改的是 `module_id`，三字段跟着实体走——**不跟着迁移就会丢**。已加三行并用 `git diff` 核对过 |
