@@ -31,8 +31,10 @@ TARGET_LABELS = {"feature_point": "功能点", "function": "功能"}
 
 SUMMARY_CHARS = 60
 
-# 描述进 prompt 的长度上限：库里最长 500 字，全量塞进**逐目标**的 prompt
+# 描述与结构化字段进 prompt 的长度上限：库里最长 500 字，全量塞进**逐目标**的 prompt
 # 会挤掉关联章节摘要（那才是判断证据）。
+# 12.7 期起它同时管三个结构化字段的截断长度——**不改名**（既有测试
+# `from app.incremental.context2b import MAX_DESCRIPTION_IN_PROMPT` 依赖这个名字）。
 MAX_DESCRIPTION_IN_PROMPT = 200
 
 
@@ -63,13 +65,27 @@ def _clip_description(description: str | None) -> str:
 
 
 def _description_lines(
-    description: str | None, parent_context: Iterable[ParentContext]
+    description: str | None,
+    parent_context: Iterable[ParentContext],
+    structured: Iterable[tuple[str, str]] = (),
 ) -> str:
-    """目标自身描述 + 所属功能 / 模块上下文的锚点行。"""
+    """目标自身描述 + 三个结构化字段 + 所属功能 / 模块上下文的锚点行。
+
+    **三字段为空则该行不出现**——与 12.6 的「无描述则不出现 `## 目标描述：` 行」
+    同构。模型看到「约束条件：未填写」会误判成「这个目标没有约束」。
+    """
     lines = ""
     own = _clip_description(description)
     if own:
         lines += f"## 目标描述：{own}\n"
+    # 12.7 期：三个结构化字段各占一行。
+    # **父级上下文不带结构化字段**——父级的作用是定位上下文，不是判断依据；
+    # 三层都带四段会让 prompt 长度翻三倍，`max_chars` 一超就截掉关联章节摘要
+    # （那才是判断证据）。
+    for label, value in structured:
+        clipped = _clip_description(value)
+        if clipped:
+            lines += f"## 目标{label}：{clipped}\n"
     for parent in parent_context:
         line = f"## {parent.label}：{parent.name}"
         parent_description = _clip_description(parent.description)
@@ -89,6 +105,7 @@ def build_user_prompt(
     max_chars: int | None = None,
     description: str | None = None,
     parent_context: Iterable[ParentContext] = (),
+    structured: Iterable[tuple[str, str]] = (),
 ) -> str:
     """组装单个目标的第二遍用户提示词。
 
@@ -96,12 +113,13 @@ def build_user_prompt(
     `chapters` 每项是 `(title, content)`，正文在这里截成摘要。
 
     `description` / `parent_context` 是 12.6 期新增的可选业务上下文；
-    不传时组装结果与改造前**完全一致**（锚点行、局部结论、关联章节都不变）。
+    `structured` 是 12.7 期新增的三个结构化字段（`[(label, value)]`）。
+    三者都不传时组装结果与改造前**完全一致**（锚点行、局部结论、关联章节都不变）。
     """
     scope_text = "\n".join(_scope_line(*item) for item in scope) or "- 无"
     chapter_text = "\n".join(_chapter_line(*item) for item in chapters) or "- 无"
     prefix = f"{template.user_prompt}\n\n## {target_label}：{name}\n"
-    prefix += _description_lines(description, parent_context)
+    prefix += _description_lines(description, parent_context, structured)
     prefix += f"## 局部结论\n{scope_text}\n## 关联章节\n"
     body = chapter_text
     if max_chars is None or len(prefix) + len(body) <= max_chars:

@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 from app.common.config import get_settings
 from app.common.errors import LLMCallFailed, LLMOutputInvalid
 from app.incremental.context import (
+    STRUCTURED_LABELS,
     BaselineTarget,
     ParentContext,
     baseline_index,
@@ -79,6 +80,8 @@ class PointIndex:
     # 12.6 期新增：目标的描述 + 所属功能 / 模块，供第二遍 prompt 用。
     # **与 `names` 并行而不是替换**——`names` 的类型被既有断言依赖，保持不动；
     # 这两个字段带默认值且放在末尾，任何按位置构造的调用都不受影响。
+    # 12.7 期：`BaselineTarget` 自身加宽了三个结构化字段，
+    # `targets` 的类型随之变宽——**`names` 仍是 `dict[key, str]`，不动**。
     targets: dict[tuple[str, int], BaselineTarget] = field(default_factory=dict)
     parents: dict[tuple[str, int], tuple[ParentContext, ...]] = field(
         default_factory=dict
@@ -248,6 +251,28 @@ def scoped_conclusions(
 
 def target_name(index: PointIndex, target_type: str, target_id: int) -> str:
     return index.names.get((target_type, target_id)) or f"{target_type}#{target_id}"
+
+
+def _structured_pairs(
+    index: PointIndex, key: tuple[str, int]
+) -> list[tuple[str, str]]:
+    """目标的三个结构化字段 → `[(界面元素, xxx), (约束条件, yyy)]`。
+
+    **只含有值的项**——空字段不渲染，模型看到「约束条件：未填写」会误判成
+    「这个目标没有约束」。
+
+    12.7 期新增。取数据的 `PointIndex.targets` 是 12.6 期就有的并行字段
+    （`names` 的类型被既有断言依赖，不能动）。
+    """
+    target = index.targets.get(key)
+    if target is None:
+        return []
+    pairs: list[tuple[str, str]] = []
+    for attr, label in STRUCTURED_LABELS:
+        value = getattr(target, attr, None)
+        if value:
+            pairs.append((label, value))
+    return pairs
 
 
 # ------------------------------------------------------------ 2b-2 按点分治
@@ -431,6 +456,9 @@ def run_point_pass(
                 else None
             ),
             parent_context=index.parents.get((target_type, target_id), ()),
+            # 12.7 期：三个结构化字段（目标自身的）。
+            # **父级上下文不带三字段**——父级是定位上下文，不是判断依据。
+            structured=_structured_pairs(index, (target_type, target_id)),
         )
         try:
             response = provider.chat(LLMRequest(system=system, user=user))
