@@ -35,14 +35,24 @@ DERIVE_DEFAULT_RESPONSE = json.dumps(
             {
                 "name": "示例模块",
                 "description": "mock 推导出的示例模块",
+                # 12.7 期：三个结构化字段。既有键一个没动，只是多了三个。
+                "ui_elements": "mock 界面元素",
+                "constraints": "mock 约束条件",
+                "expected_results": "mock 预期结果",
                 "functions": [
                     {
                         "name": "示例功能",
                         "description": "mock 推导出的示例功能",
+                        "ui_elements": "mock 界面元素",
+                        "constraints": "mock 约束条件",
+                        "expected_results": "mock 预期结果",
                         "feature_points": [
                             {
                                 "name": "示例功能点",
                                 "description": "mock 推导出的示例功能点",
+                                "ui_elements": "mock 界面元素",
+                                "constraints": "mock 约束条件",
+                                "expected_results": "mock 预期结果",
                             }
                         ],
                     }

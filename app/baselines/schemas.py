@@ -378,6 +378,10 @@ class DeriveCandidateOut(BaseModel):
     entity_type: str
     name: str
     description: str | None = None
+    # 12.7 期：三个结构化字段——用户在「确认采纳」抽屉里要看到模型拆出的三字段。
+    ui_elements: str | None = None
+    constraints: str | None = None
+    expected_results: str | None = None
     source_chapter_title: str | None = None
     confidence: float | None = None
     rationale: str | None = None

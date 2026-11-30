@@ -46,6 +46,12 @@ class CandidateNode:
     entity_type: str
     name: str
     description: str | None = None
+    # 12.7 期：三个结构化字段（界面元素 / 约束条件 / 预期结果）。
+    # 多数基线是从文档推导出来的——让模型直接输出三字段，
+    # 新基线一创建就是结构化的，这是「提升比对准确率」的主路径。
+    ui_elements: str | None = None
+    constraints: str | None = None
+    expected_results: str | None = None
     confidence: Decimal | None = None
     rationale: str | None = None
     source_chapter_id: int | None = None
@@ -243,6 +249,11 @@ def _normalize_node(raw: Any, entity_type: str) -> dict | None:
         "entity_type": entity_type,
         "name": name,
         "description": description,
+        # 12.7 期：三个结构化字段。复用 `_clip`——规则与 `description`
+        # 完全一致（strip → 空串转 None → 截断到 500）。
+        "ui_elements": _clip(raw.get("ui_elements"), MAX_DESCRIPTION_LEN),
+        "constraints": _clip(raw.get("constraints"), MAX_DESCRIPTION_LEN),
+        "expected_results": _clip(raw.get("expected_results"), MAX_DESCRIPTION_LEN),
         "confidence": _to_confidence(raw.get("confidence")),
         "rationale": rationale,
     }
@@ -288,6 +299,9 @@ class _MergedTree:
                     entity_type="module",
                     name=raw["name"],
                     description=raw["description"],
+                    ui_elements=raw["ui_elements"],
+                    constraints=raw["constraints"],
+                    expected_results=raw["expected_results"],
                     confidence=raw["confidence"],
                     rationale=raw["rationale"],
                     source_chapter_id=chapter_id,
@@ -305,6 +319,9 @@ class _MergedTree:
                         entity_type="function",
                         name=raw_function["name"],
                         description=raw_function["description"],
+                        ui_elements=raw_function["ui_elements"],
+                        constraints=raw_function["constraints"],
+                        expected_results=raw_function["expected_results"],
                         confidence=raw_function["confidence"],
                         rationale=raw_function["rationale"],
                         source_chapter_id=chapter_id,
@@ -324,6 +341,9 @@ class _MergedTree:
                             entity_type="feature_point",
                             name=raw_point["name"],
                             description=raw_point["description"],
+                            ui_elements=raw_point["ui_elements"],
+                            constraints=raw_point["constraints"],
+                            expected_results=raw_point["expected_results"],
                             confidence=raw_point["confidence"],
                             rationale=raw_point["rationale"],
                             source_chapter_id=chapter_id,
@@ -340,6 +360,14 @@ def _fill_missing(node: CandidateNode, raw: dict) -> None:
     """合并时只补空缺，不改已有值——第一次出现的内容优先。"""
     if node.description is None:
         node.description = raw["description"]
+    # 12.7 期：三个结构化字段同样「只补空缺」。
+    # 跨章节合并时，第一次出现的章节的内容优先——与 `description` 同口径。
+    if node.ui_elements is None:
+        node.ui_elements = raw["ui_elements"]
+    if node.constraints is None:
+        node.constraints = raw["constraints"]
+    if node.expected_results is None:
+        node.expected_results = raw["expected_results"]
     if node.confidence is None:
         node.confidence = raw["confidence"]
     if node.rationale is None:

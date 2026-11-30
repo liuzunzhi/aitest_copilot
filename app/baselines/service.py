@@ -2443,6 +2443,11 @@ def _new_candidate(
         entity_type=node.entity_type,
         name=node.name,
         description=node.description,
+        # 12.7 期：三个结构化字段随候选一起落库——
+        # 候选是「待用户确认的草稿」，三字段得有地方放。
+        ui_elements=node.ui_elements,
+        constraints=node.constraints,
+        expected_results=node.expected_results,
         source_chapter_id=node.source_chapter_id,
         source_chapter_title=node.source_chapter_title,
         confidence=node.confidence,
@@ -2666,6 +2671,11 @@ def get_derive_detail(session: Session, project_id: int, derive_id: int) -> dict
             "entity_type": row.entity_type,
             "name": row.name,
             "description": row.description,
+            # 12.7 期：三个结构化字段随候选返回——
+            # 用户在「确认采纳」抽屉里要能看到模型拆出的三字段。
+            "ui_elements": row.ui_elements,
+            "constraints": row.constraints,
+            "expected_results": row.expected_results,
             "source_chapter_title": row.source_chapter_title,
             "confidence": row.confidence,
             "rationale": row.rationale,
@@ -2823,6 +2833,10 @@ def _adopt_module_children(
                 module_id=module_id,
                 name=function_candidate.name,
                 description=function_candidate.description,
+                # 12.7 期：三个结构化字段从候选写入结构表。
+                ui_elements=function_candidate.ui_elements,
+                constraints=function_candidate.constraints,
+                expected_results=function_candidate.expected_results,
                 created_by=actor.id,
                 **_trace_kwargs(derive, function_candidate),
             )
@@ -2857,6 +2871,10 @@ def _adopt_module_children(
                     function_id=function.id,
                     name=point_candidate.name,
                     description=point_candidate.description,
+                    # 12.7 期：三个结构化字段从候选写入结构表。
+                    ui_elements=point_candidate.ui_elements,
+                    constraints=point_candidate.constraints,
+                    expected_results=point_candidate.expected_results,
                     created_by=actor.id,
                     **_trace_kwargs(derive, point_candidate),
                 )
@@ -2948,6 +2966,10 @@ def adopt_derive_candidates(
                 project_id=project_id,
                 name=name,
                 description=candidate.description,
+                # 12.7 期：三个结构化字段从候选写入结构表。
+                ui_elements=candidate.ui_elements,
+                constraints=candidate.constraints,
+                expected_results=candidate.expected_results,
                 source_type=DERIVE_SOURCE_TYPE,
                 created_by=actor.id,
             )

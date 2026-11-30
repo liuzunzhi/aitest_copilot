@@ -608,6 +608,13 @@ def test_ac_202_mock_existing_branches_are_byte_identical():
 
     这是「本期一个字都不许改 `app/llm/mock.py`」的**可执行断言**：
     常量的字面量与分支的返回值都逐字节比对。
+
+    **12.7 期豁免说明**：`DERIVE_DEFAULT_RESPONSE` 的期望值在 12.7 期
+    （功能基线描述结构化）被**有意刷新**——推导模板的输出契约新增了
+    `ui_elements` / `constraints` / `expected_results` 三个字段（迁移 0030），
+    Mock 必须与真实模型的返回契约保持一致（AC-254）。
+    本用例的**本意仍然成立**：其余四个分支逐字节冻结，且三个新字段之外
+    的既有键与顺序一个没动。
     """
     # ① 五个既有分支的常量逐字节不变
     assert DEFAULT_RESPONSE == '{"conclusions": []}'
@@ -621,14 +628,24 @@ def test_ac_202_mock_existing_branches_are_byte_identical():
                 {
                     "name": "示例模块",
                     "description": "mock 推导出的示例模块",
+                    # 12.7 期新增（迁移 0030 的输出契约）
+                    "ui_elements": "mock 界面元素",
+                    "constraints": "mock 约束条件",
+                    "expected_results": "mock 预期结果",
                     "functions": [
                         {
                             "name": "示例功能",
                             "description": "mock 推导出的示例功能",
+                            "ui_elements": "mock 界面元素",
+                            "constraints": "mock 约束条件",
+                            "expected_results": "mock 预期结果",
                             "feature_points": [
                                 {
                                     "name": "示例功能点",
                                     "description": "mock 推导出的示例功能点",
+                                    "ui_elements": "mock 界面元素",
+                                    "constraints": "mock 约束条件",
+                                    "expected_results": "mock 预期结果",
                                 }
                             ],
                         }
