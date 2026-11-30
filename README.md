@@ -60,9 +60,9 @@ aitest_copilot/
 │           ├── ProjectAutomationTab.tsx / ProjectTodoCard.tsx
 │           └── settings/         # LlmProviderPanel / PromptTemplatePanel
 │
-├── migrations/                   # Alembic 迁移（当前 head = 0028）
+├── migrations/                   # Alembic 迁移（当前 head = 0030）
 │   ├── env.py
-│   └── versions/0001_baseline.py … 0028_chapter_link_review_status.py
+│   └── versions/0001_baseline.py … 0030_derive_structured_template.py
 │
 ├── tests/                        # 后端测试 + Playwright 前台 e2e
 ├── specs/                        # 各期 spec / plan / tasks（与代码同库提交）
@@ -102,16 +102,16 @@ aitest_copilot/
 
 ## 3. 测试体系
 
-### 目录分布（`tests/`，共 1665 条：后端 1586 + e2e 79）
+### 目录分布（`tests/`，共 1699 条：后端 1616 + e2e 83）
 
 | 目录 | 条数 | 覆盖 |
 |---|---|---|
 | `tests/llm/` | 178 | Provider 工厂、OpenAI 兼容、JSON 容错（thinking / code fence）、密钥加解密、模板与运行留痕 |
 | `tests/projects/` | 160 | 项目 CRUD、成员与角色、项目隔离、申请与审批、概览、待办计数 |
-| `tests/incremental/` | 289 | 一遍/二遍/产出段、冲突裁决、章节链接、标签应用、权限、状态机、基线描述进 prompt（12.6） |
+| `tests/incremental/` | 302 | 一遍/二遍/产出段、冲突裁决、章节链接、标签应用、权限、状态机、基线描述进 prompt（12.6）、三结构化字段进 prompt（12.7） |
 | `tests/automation/` | 141 | 扫描路径安全、入库、资产 CRUD、执行器超时与死锁防护、报告追溯 |
 | `tests/test_cases/` | 141 | 用例生成引擎、步骤覆盖、评审、待复核指纹、Excel 导出、权限 |
-| `tests/baselines/` | 115 | 模块/功能/功能点 CRUD、标签、快照、审核、反推、保留策略 |
+| `tests/baselines/` | 132 | 模块/功能/功能点 CRUD、标签、快照、审核、反推、保留策略、三结构化字段读写与推导（12.7） |
 | `tests/test_points/` | 101 | 测试点生成引擎、评审、待复核、留痕、权限 |
 | `tests/process_baselines/` | 176 | 流程基线数据层与迁移、场景 CRUD、步骤覆盖、关联功能基线、反推、审核快照 |
 | `tests/common/` | 93 | 审计覆盖、权限、安全、配置、验证码 |
@@ -120,11 +120,11 @@ aitest_copilot/
 | `tests/users/` | 33 | 用户管理、角色 |
 | `tests/integration/` | 3 | 审计链路贯通 |
 | `tests/test_config.py` / `test_db.py` / `test_models.py` | 21 | 配置、连接、模型基线 |
-| `tests/e2e/` | **79** | Playwright 前台用例（真实浏览器，独立执行） |
+| `tests/e2e/` | **83** | Playwright 前台用例（真实浏览器，独立执行） |
 
 ### 规模与执行方式
 
-- **当前规模：后端 1586 条（`pytest` 全量）+ e2e 79 条 = 1665 条**，覆盖 01 ~ 12.6 期全部模块。
+- **当前规模：后端 1616 条（`pytest` 全量）+ e2e 83 条 = 1699 条**，覆盖 01 ~ 12.7 期全部模块。
 - 后端与 e2e **分开跑**：平台 `addopts` 含 `-m 'not e2e'`，全量 pytest 默认自动排除 e2e。
 
 ```powershell
@@ -186,7 +186,7 @@ npm run lint
 
 ### 4.3 数据库迁移（Alembic）
 
-DSN 从 `.env` 读取（`alembic.ini` 里不写连接串）。当前 head = **0028**。
+DSN 从 `.env` 读取（`alembic.ini` 里不写连接串）。当前 head = **0030**。
 
 ```powershell
 # 应用到最新
