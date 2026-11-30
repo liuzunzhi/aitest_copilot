@@ -113,7 +113,11 @@ class SecondPassResult:
 
 def build_point_index(session: Session, analysis: IncrementalAnalysis) -> PointIndex:
     """按本分析的第一遍结论建索引；只收当前结构里仍有效的目标。"""
-    names = baseline_index(session, project_id=analysis.project_id)
+    targets = baseline_index(session, project_id=analysis.project_id)
+    # 12.6 期：`baseline_index` 的值从「纯名字」变成「名字 + 描述」。
+    # `PointIndex.names` 保持 `dict[key, str]` 不变（它的类型被既有断言依赖），
+    # 所以这里只把名字取出来。
+    names = {key: target.name for key, target in targets.items()}
 
     chapters = {
         chapter.id: chapter

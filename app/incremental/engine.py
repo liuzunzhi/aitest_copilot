@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 from app.common.config import get_settings
 from app.common.errors import LLMCallFailed, LLMOutputInvalid
 from app.incremental.context import (
+    BaselineTarget,
     baseline_index,
     build_system_prompt,
     build_user_prompt,
@@ -150,7 +151,7 @@ def _process_chapter(
     chapter: DocumentChapter,
     template: PromptTemplate,
     provider: LLMProvider,
-    index: dict[tuple[str, int], str],
+    index: dict[tuple[str, int], BaselineTarget],
     chapter_count: int,
     max_chars: int,
     baseline_brief: str = "",

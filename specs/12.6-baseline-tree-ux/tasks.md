@@ -299,14 +299,14 @@ T145（详情面板）──→ T146（树节点 entity + 摘要）──→ T14
 | 6 | **`PointIndex.names` 类型未变** | `git diff app/incremental/second_pass.py` 中 `names:` 行不变 |
 | 7 | **`app/llm/mock.py` 零改动** | `git diff --stat app/llm/` 为空 |
 | 8 | **既有测试零改动** | `git diff tests/` 只应出现**新建**文件，无既有文件被修改 |
-| 9 | **树的既有按钮与 testid 全在** | e2e 8 条基线用例全绿 + 新增 AC-244 逐个断言 |
-| 9 | **`app/incremental/context.py` 不 import `app.baselines.service`** | `grep "from app.baselines" app/incremental/context.py` 只有 `approval` |
-| 10 | **前端零新依赖** | `git diff web/package.json` 为空 |
-| 11 | **`web/src/pages/baselineMeta.ts` 零改动** | `git diff --stat web/src/pages/baselineMeta.ts` 为空 |
-| 12 | **每任务改动文件 ≤ 5** | `git diff --stat` 数一下 |
-| 13 | **零真实 socket** | 全量 pytest 无网络访问 |
-| 14 | **内部 id 不进 UI** | 详情面板无 `#数字` / `source_document_id` 字样 |
-| 15 | **树的既有按钮与 stopPropagation 一个字节没动** | `git diff -U0 web/src/pages/baselineTreeNodes.tsx` 的**删除行只有 2 行**（import 行 + 返回类型签名），其余全是新增 |
+| 9 | **树的既有按钮与 testid 全在** | e2e 基线用例全绿 + 新增 AC-244 逐个断言 |
+| 10 | **`app/incremental/context.py` 不 import `app.baselines.service`** | `grep "from app.baselines" app/incremental/context.py` 只有 `approval` |
+| 11 | **前端零新依赖** | `git diff web/package.json` 为空 |
+| 12 | **`web/src/pages/baselineMeta.ts` 零改动** | `git diff --stat web/src/pages/baselineMeta.ts` 为空 |
+| 13 | **每任务改动文件 ≤ 5** | `git diff --stat` 数一下 |
+| 14 | **零真实 socket** | 全量 pytest 无网络访问 |
+| 15 | **内部 id 不进 UI** | 详情面板无 `#数字` / `source_document_id` 字样 |
+| 16 | **树的既有按钮与 stopPropagation 一个字节没动** | `git diff -U0 web/src/pages/baselineTreeNodes.tsx` 的**删除行只有 2 行**（import 行 + 返回类型签名），其余全是新增 |
 
 ---
 
@@ -317,7 +317,7 @@ T145（详情面板）──→ T146（树节点 entity + 摘要）──→ T14
 | T145 | `cd web; npm run build; npm run lint` | **构建通过**（`tsc -b` + `vite build` ✓ built in 1.71s）；**lint 0 errors / 36 warnings**（与 12.5 期同数，**零新增**——新文件无告警）；`tsc --listFiles` 确认 `BaselineDetailPanel.tsx` 已进编译程序 |
 | T146 | `cd web; npm run build; npm run lint` + `run_e2e.py -k baselines` + 临时前台核对 | **构建通过**（✓ built in 1.67s）；**lint 0 errors / 36 warnings**（与基线同数，**零新增**）；**既有基线 e2e 10 passed**；临时前台核对 **1 passed**（三层摘要都渲染、8+2 个既有按钮全在、单行截断宽度 ≤245px、点「新增功能」仍正常弹窗）；截图 2 张落 `.screenshots/T146/` |
 | T147 | `cd web; npm run build; npm run lint` + `run_e2e.py -k baselines` + 临时前台核对 | **构建通过**（✓ built in 1.58s）；**lint 0 errors / 36 warnings**（零新增）；**既有基线 e2e 10 passed**（无回归）；临时前台核对 **2 passed**（三层选中联动、描述完整展示、详情在树右侧、内部 id 不上屏、点按钮不改选中、筛选下拉仍可定位、来源文档显示文档名）；截图 3 张落 `.screenshots/T147/` |
-| T148 | `pytest tests\incremental -q` + `pytest tests\baselines -q` | 待填 |
+| T148 | `pytest tests\incremental -q` + `pytest tests\baselines -q` | **392 passed**（两目录全绿，既有用例零改动）；**后端全量 1574 passed**（collect 复核 1574，与基线一致）；实跑打印真实 prompt 确认 `- 功能#48814 下单 —— 仅支持手机号`；预算分档实测：无描述 417≤440（0.4 档）/ 有描述 223≤290（0.25 档）/ 兜底 `- 功能#1 长名字` / 纯字符串入参兼容 `—— 未填写描述` |
 | T149 | `pytest tests\incremental -q` + 全量 pytest | 待填 |
 | T150 | `run_e2e.py` + 全量 pytest + build/lint | 待填 |
 
@@ -337,3 +337,6 @@ T145（详情面板）──→ T146（树节点 entity + 摘要）──→ T14
 | 8 | 两栏宽度 `flex: '0 0 420px'` + `flex: '1 1 480px'`（plan.md §3.2） | **改 `0 0 400px` + `1 1 300px`** | 实算：420+480+间隙 16 = **916px**，而 1024 视口下卡片内容区只有约 **788px** → 会退化成上下堆叠，"左树右表"直接失效。改 400+300+16 = **716px**，1024 及以上都能并排，更窄才降级堆叠 |
 | 9 | 筛选栏放「左栏顶部」（plan.md §3.2 的示例把筛选栏画进左栏 div） | **筛选栏保持顶部全宽**，两栏在它下方 | ① 与 spec §6.1 的 ASCII 示意图一致（工具栏是横贯顶部的一行）；② e2e 的 `_filter_select` 按「搜索框所在 Space」的 xpath ancestor 定位，把工具栏挪进左栏等于换容器，风险没必要冒 |
 | 10 | （未提及）再点一次已选中节点 | **`onSelect` 收到空 keys 时直接 return，保持当前选中** | antd `Tree` 单选下再次点击会取消选中。若跟着清空 `selected`，详情面板会突然变空态——用户想看的是"刚才那个东西"，不是"没有东西" |
+| 11 | T148 产出 **2 个文件**（`context.py` + `engine.py`） | **实际 3 个**：多改 `app/incremental/second_pass.py`（1 行） | `baseline_index` 的 value 从 `str` 变成结构体后，`second_pass.py:116` 原来把它**直接**塞进 `PointIndex.names`；不取 `.name` 的话，第二遍 prompt 会渲染出 `BaselineTarget(name='提交订单', …)` 这种 repr，直接打破既有断言 `"## 功能点：提交订单" in call.user`。取 `.name` 后 `PointIndex.names` 仍是 `dict[str, str]`，`test_second_pass_index.py:86` 也不破——正好也是 T149 的既定裁决 |
+| 12 | `render_baseline_brief(index: dict[key, BaselineTarget])` | **`Mapping[key, BaselineTarget \| str]` + `_as_target()` 归一化** | 既有 `tests/incremental/test_baseline_brief.py:28` 的 `_index()` 返回 `dict[key, str]` 并直接传进来，只接受结构体会**打破既有断言**（红线）。加一层归一化后两条路径渲染口径完全一致。用 `Mapping` 而非 `dict` 是因为它对值类型协变，`dict[str,str]` 天然可赋值 |
+| 13 | spec §3.7 定义 `BASELINE_BRIEF_MIN_RATIO = 0.1`（比例下限） | **不落地这个常量**，改为「预算连一行都放不下时，保住第一条的『类型#id 名字』」 | 实测 0.1 < 0.25，只要降档后比例是 0.25，这个「下限」永远不会成为约束——是**死常量**。真正会出事的是另一种情况：`max_chars` 配得小或描述很长时，**一行都放不进去，清单整体消失**（`max_chars=2000` 时预算 500 < 单行最长 515，就会发生）。兜底改成保留 id 与名字、只让步描述——那是模型唯一必须知道的东西 |
