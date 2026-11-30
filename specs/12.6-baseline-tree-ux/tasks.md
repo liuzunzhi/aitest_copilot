@@ -319,7 +319,7 @@ T145（详情面板）──→ T146（树节点 entity + 摘要）──→ T14
 | T147 | `cd web; npm run build; npm run lint` + `run_e2e.py -k baselines` + 临时前台核对 | **构建通过**（✓ built in 1.58s）；**lint 0 errors / 36 warnings**（零新增）；**既有基线 e2e 10 passed**（无回归）；临时前台核对 **2 passed**（三层选中联动、描述完整展示、详情在树右侧、内部 id 不上屏、点按钮不改选中、筛选下拉仍可定位、来源文档显示文档名）；截图 3 张落 `.screenshots/T147/` |
 | T148 | `pytest tests\incremental -q` + `pytest tests\baselines -q` | **392 passed**（两目录全绿，既有用例零改动）；**后端全量 1574 passed**（collect 复核 1574，与基线一致）；实跑打印真实 prompt 确认 `- 功能#48814 下单 —— 仅支持手机号`；预算分档实测：无描述 417≤440（0.4 档）/ 有描述 223≤290（0.25 档）/ 兜底 `- 功能#1 长名字` / 纯字符串入参兼容 `—— 未填写描述` |
 | T149 | `pytest tests\incremental -q` + 全量 pytest | **392 passed**（两目录全绿）；**后端全量 1574 passed**（collect 复核 1574）；实跑打印第二遍 prompt 确认四行锚点齐全；`names:` 行未动（`test_second_pass_index.py:86` 不破）、`"## 功能点：提交订单"` 锚点未动（`test_second_pass_engine.py:98` 不破） |
-| T150 | `run_e2e.py` + 全量 pytest + build/lint | 待填 |
+| T150 | `run_e2e.py` + 全量 pytest + build/lint | **后端 1586 passed**（1574 + 12）、**e2e 79 passed**（77 + 2）、build 通过、lint **0 errors / 36 warnings**（零新增）；截图落 `.screenshots/T150/` |
 
 ---
 
