@@ -22,6 +22,12 @@ import type { LabelTarget } from './baselineShared'
 export interface NameDescFormValues {
   name: string
   description?: string | null
+  /** 12.7 期：界面元素，如「用户名输入框、密码输入框、登录按钮」 */
+  ui_elements?: string | null
+  /** 12.7 期：约束条件，如「仅支持手机号」 */
+  constraints?: string | null
+  /** 12.7 期：预期结果，如「点击登录能成功」 */
+  expected_results?: string | null
 }
 
 export interface LabelFormValues {
@@ -102,6 +108,51 @@ export interface BaselineTreeDialogsProps {
   onSubmitMigrate: (values: MigrateFormValues) => Promise<void>
 }
 
+/** 三个结构化字段的输入框（12.7 期）。
+ *
+ * **抽成组件而不是三处复制**：三个弹窗各写一份的话，漏改一处就会出现
+ * 「模块弹窗有、功能弹窗没有」的不一致——而这种不一致极难在测试里发现。
+ * 组件放在本文件内，**不新增文件**（文件数红线）。
+ *
+ * **用 `Input.TextArea rows={2}` 而不是 `Input`**：
+ * ① 与既有 `description` 控件一致——同一个表单里混用两种控件视觉不齐；
+ * ② 「界面元素」经常是顿号串起来的一长串，单行放不下；
+ * ③ 「预期结果」是一整句话。
+ *
+ * **加 `maxLength={500}`**：后端 Pydantic 限 500，超了直接 422。
+ * 既有 `description` 反而没有 `maxLength`（历史遗留），三个新框从第一天起就有。
+ */
+function StructuredFormItems() {
+  return (
+    <>
+      <Form.Item name="ui_elements" label="界面元素">
+        <Input.TextArea
+          rows={2}
+          maxLength={500}
+          data-testid="baseline-form-ui-elements"
+          placeholder="如：用户名输入框、密码输入框、登录按钮"
+        />
+      </Form.Item>
+      <Form.Item name="constraints" label="约束条件">
+        <Input.TextArea
+          rows={2}
+          maxLength={500}
+          data-testid="baseline-form-constraints"
+          placeholder="如：仅支持手机号"
+        />
+      </Form.Item>
+      <Form.Item name="expected_results" label="预期结果">
+        <Input.TextArea
+          rows={2}
+          maxLength={500}
+          data-testid="baseline-form-expected-results"
+          placeholder="如：点击登录能成功"
+        />
+      </Form.Item>
+    </>
+  )
+}
+
 /** 新增 / 重命名模块。 */
 function ModuleFormModal({
   open,
@@ -120,7 +171,13 @@ function ModuleFormModal({
   useEffect(() => {
     if (!open) return
     if (editing) {
-      form.setFieldsValue({ name: editing.name, description: editing.description })
+      form.setFieldsValue({
+        name: editing.name,
+        description: editing.description,
+        ui_elements: editing.ui_elements,
+        constraints: editing.constraints,
+        expected_results: editing.expected_results,
+      })
     } else {
       form.resetFields()
     }
@@ -146,8 +203,9 @@ function ModuleFormModal({
         <Form.Item name="name" label="模块名" rules={[{ required: true, message: '请输入模块名' }]}>
           <Input placeholder="如：支付模块" />
         </Form.Item>
-        <Form.Item name="description" label="描述">
-          <Input.TextArea rows={2} placeholder="选填" />
+        <StructuredFormItems />
+        <Form.Item name="description" label="补充说明">
+          <Input.TextArea rows={2} placeholder="其他无法归入以上三项的信息（选填）" />
         </Form.Item>
       </Form>
     </Modal>
@@ -171,7 +229,13 @@ function FunctionFormModal({
   useEffect(() => {
     if (!open) return
     if (editing) {
-      form.setFieldsValue({ name: editing.name, description: editing.description })
+      form.setFieldsValue({
+        name: editing.name,
+        description: editing.description,
+        ui_elements: editing.ui_elements,
+        constraints: editing.constraints,
+        expected_results: editing.expected_results,
+      })
     } else {
       form.resetFields()
     }
@@ -197,8 +261,9 @@ function FunctionFormModal({
         <Form.Item name="name" label="功能名" rules={[{ required: true, message: '请输入功能名' }]}>
           <Input placeholder="如：提交订单" />
         </Form.Item>
-        <Form.Item name="description" label="描述">
-          <Input.TextArea rows={2} placeholder="选填" />
+        <StructuredFormItems />
+        <Form.Item name="description" label="补充说明">
+          <Input.TextArea rows={2} placeholder="其他无法归入以上三项的信息（选填）" />
         </Form.Item>
       </Form>
     </Modal>
@@ -248,8 +313,9 @@ function FeaturePointFormModal({
         >
           <Input placeholder="如：填写收货地址" />
         </Form.Item>
-        <Form.Item name="description" label="描述">
-          <Input.TextArea rows={2} placeholder="选填" />
+        <StructuredFormItems />
+        <Form.Item name="description" label="补充说明">
+          <Input.TextArea rows={2} placeholder="其他无法归入以上三项的信息（选填）" />
         </Form.Item>
       </Form>
     </Modal>

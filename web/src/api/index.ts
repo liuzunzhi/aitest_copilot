@@ -359,6 +359,10 @@ export interface BaselineModule {
   id: number
   name: string
   description: string | null
+  /** 12.7 期：三个结构化字段。`description` 语义为「补充说明」。 */
+  ui_elements: string | null
+  constraints: string | null
+  expected_results: string | null
   sort_order: number
   source_type: string
   status: string
@@ -372,6 +376,10 @@ export interface BaselineFunction {
   module_name: string
   name: string
   description: string | null
+  /** 12.7 期：三个结构化字段。`description` 语义为「补充说明」。 */
+  ui_elements: string | null
+  constraints: string | null
+  expected_results: string | null
   version_no: number
   source_type: string
   status: string
@@ -393,6 +401,10 @@ export interface BaselineFeaturePoint {
   function_id: number
   name: string
   description: string | null
+  /** 12.7 期：三个结构化字段。`description` 语义为「补充说明」。 */
+  ui_elements: string | null
+  constraints: string | null
+  expected_results: string | null
   source_type: string
   status: string
   label_types: LabelType[]
@@ -486,7 +498,14 @@ export async function listBaselineModules(
 
 export async function createBaselineModule(
   projectId: number,
-  body: { name: string; description?: string | null; sort_order?: number },
+  body: {
+    name: string
+    description?: string | null
+    ui_elements?: string | null
+    constraints?: string | null
+    expected_results?: string | null
+    sort_order?: number
+  },
 ): Promise<BaselineModule> {
   const { data } = await client.post<BaselineModule>(
     `${BASELINES(projectId)}/modules`,
@@ -501,6 +520,9 @@ export async function updateBaselineModule(
   body: {
     name?: string
     description?: string | null
+    ui_elements?: string | null
+    constraints?: string | null
+    expected_results?: string | null
     sort_order?: number
     status?: 'active' | 'archived'
   },
@@ -557,7 +579,14 @@ export async function listBaselineFunctions(
 
 export async function createBaselineFunction(
   projectId: number,
-  body: { module_id: number; name: string; description?: string | null },
+  body: {
+    module_id: number
+    name: string
+    description?: string | null
+    ui_elements?: string | null
+    constraints?: string | null
+    expected_results?: string | null
+  },
 ): Promise<BaselineFunction> {
   const { data } = await client.post<BaselineFunction>(
     `${BASELINES(projectId)}/functions`,
@@ -569,7 +598,14 @@ export async function createBaselineFunction(
 export async function updateBaselineFunction(
   projectId: number,
   functionId: number,
-  body: { name?: string; description?: string | null; status?: string },
+  body: {
+    name?: string
+    description?: string | null
+    ui_elements?: string | null
+    constraints?: string | null
+    expected_results?: string | null
+    status?: string
+  },
 ): Promise<BaselineFunction> {
   const { data } = await client.patch<BaselineFunction>(
     `${BASELINES(projectId)}/functions/${functionId}`,
@@ -601,7 +637,13 @@ export async function listBaselineFeaturePoints(
 export async function createBaselineFeaturePoint(
   projectId: number,
   functionId: number,
-  body: { name: string; description?: string | null },
+  body: {
+    name: string
+    description?: string | null
+    ui_elements?: string | null
+    constraints?: string | null
+    expected_results?: string | null
+  },
 ): Promise<BaselineFeaturePoint> {
   const { data } = await client.post<BaselineFeaturePoint>(
     `${BASELINES(projectId)}/functions/${functionId}/feature-points`,
@@ -613,7 +655,14 @@ export async function createBaselineFeaturePoint(
 export async function updateBaselineFeaturePoint(
   projectId: number,
   pointId: number,
-  body: { name?: string; description?: string | null; status?: string },
+  body: {
+    name?: string
+    description?: string | null
+    ui_elements?: string | null
+    constraints?: string | null
+    expected_results?: string | null
+    status?: string
+  },
 ): Promise<BaselineFeaturePoint> {
   const { data } = await client.patch<BaselineFeaturePoint>(
     `${BASELINES(projectId)}/feature-points/${pointId}`,

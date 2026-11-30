@@ -226,12 +226,18 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
           await updateBaselineModule(projectId, moduleModal.editing.id, {
             name: values.name,
             description: values.description ?? null,
+            ui_elements: values.ui_elements ?? null,
+            constraints: values.constraints ?? null,
+            expected_results: values.expected_results ?? null,
           })
           message.success('模块已更新')
         } else {
           await createBaselineModule(projectId, {
             name: values.name,
             description: values.description ?? null,
+            ui_elements: values.ui_elements ?? null,
+            constraints: values.constraints ?? null,
+            expected_results: values.expected_results ?? null,
           })
           message.success('模块已创建')
         }
@@ -252,6 +258,9 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
           await updateBaselineFunction(projectId, functionModal.editing.id, {
             name: values.name,
             description: values.description ?? null,
+            ui_elements: values.ui_elements ?? null,
+            constraints: values.constraints ?? null,
+            expected_results: values.expected_results ?? null,
           })
           message.success('功能已更新')
         } else {
@@ -259,6 +268,9 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
             module_id: functionModal.moduleId,
             name: values.name,
             description: values.description ?? null,
+            ui_elements: values.ui_elements ?? null,
+            constraints: values.constraints ?? null,
+            expected_results: values.expected_results ?? null,
           })
           message.success('功能已创建')
         }
@@ -279,6 +291,9 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
         await createBaselineFeaturePoint(projectId, functionId, {
           name: values.name,
           description: values.description ?? null,
+          ui_elements: values.ui_elements ?? null,
+          constraints: values.constraints ?? null,
+          expected_results: values.expected_results ?? null,
         })
         message.success('功能点已创建')
         setPointModal({ open: false })
