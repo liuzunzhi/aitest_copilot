@@ -1,0 +1,283 @@
+/** 功能基线的详情面板：选中节点后展示它的完整画像（描述 / 来源 / 标签 / 版本）。
+ *
+ * **这个面板不自己发请求**——数据全部来自父组件（`ProjectBaselineTree`）已有的
+ * state（`modules` / `functions` / `points`），只有「来源文档」的 id → 文档名
+ * 映射由父组件查好后以 `documentNames` 传入。
+ *
+ * **为什么用 `Descriptions` 的 `items` 而不是 `children`**：
+ * antd 6 的 `Descriptions` 把 children 走 `toArray(childNodes).map(node => ({...node.props}))`
+ * 转换（`es/descriptions/hooks/useItems.js`），**自定义子组件或 fragment 会导致
+ * 渲染异常**（拿不到 `label` / `children`）。`items` 是官方推荐写法，
+ * 且 `children` 在 antd 6 已标 `@deprecated`。
+ *
+ * **为什么「描述」排在第一行且 span=2**：
+ * antd 6 的 `useRow` 在一行内 `span` 之和超过 `column` 时会打 dev 警告
+ * （`Sum of column 'span' in a line not match 'column'`）。描述是整行内容，
+ * 放第一位时它单独占满一行（`count` 正好等于 `column`，不触发警告），
+ * 后面的字段两两成行，最后一行不足时 antd 会自动把末项的 span 补满。
+ */
+
+import { Descriptions, Empty, Space, Tag, Typography } from 'antd'
+import type { DescriptionsItemType } from 'antd/es/descriptions'
+import type {
+  BaselineFeaturePoint,
+  BaselineFunction,
+  BaselineModule,
+  LabelType,
+} from '../api'
+import { LABEL_TYPE_META } from './baselineMeta'
+
+/** 被选中的树节点。
+ *
+ * **类型定义在本文件里**（而不是树节点渲染文件）：详情面板是「被选中对象」的
+ * 消费方，由它定义输入契约，树节点渲染只负责把原始对象挂到节点上。
+ */
+export type BaselineNodeEntity =
+  | { kind: 'module'; module: BaselineModule }
+  | { kind: 'function'; fn: BaselineFunction; movedFromName?: string }
+  | {
+      kind: 'feature_point'
+      point: BaselineFeaturePoint
+      functionId: number
+      functionName?: string
+    }
+
+/** 来源类型 → 中文（AC-63：来源只展示，不可编辑）。 */
+const SOURCE_TYPE_LABELS: Record<string, string> = {
+  manual: '手工添加',
+  document_derived: '文档解析',
+}
+
+/** 来源方式 → 中文（追溯字段，不暴露枚举原值）。 */
+const SOURCE_METHOD_META: Record<string, string> = {
+  baseline_reverse: '文档反推',
+  incremental_new: '增量分析新增',
+}
+
+interface Props {
+  /** 当前选中的节点；`null` 表示未选中。 */
+  selected: BaselineNodeEntity | null
+  /** 文档 id → 文档名（业务名称）。取不到的名字不会展示，避免暴露内部 id。 */
+  documentNames: Record<number, string>
+}
+
+/** 状态 → 中文。 */
+function statusText(status: string): string {
+  if (status === 'active') return '在用'
+  if (status === 'archived') return '归档'
+  return status
+}
+
+/**
+ * 描述正文：**完整展示，不截断**。
+ *
+ * 用户诉求是"完全看不到我之前填写的描述"——截断等于没解决。
+ * 长描述靠换行展示（`pre-wrap`），不靠省略号。
+ */
+function DescriptionText({ description }: { description: string | null }) {
+  if (!description) {
+    return <Typography.Text type="secondary">未填写描述</Typography.Text>
+  }
+  return (
+    <Typography.Paragraph
+      style={{ marginBottom: 0, whiteSpace: 'pre-wrap' }}
+      data-testid="baseline-detail-description"
+    >
+      {description}
+    </Typography.Paragraph>
+  )
+}
+
+/** 标签区：功能级 / 功能点级通用，互不汇总（AC-66）。 */
+function LabelTags({ types }: { types: LabelType[] }) {
+  if (!types.length) {
+    return <Typography.Text type="secondary">无</Typography.Text>
+  }
+  return (
+    <Space size={4} wrap data-testid="baseline-detail-labels">
+      {types.map((type) => (
+        <Tag key={type} color={LABEL_TYPE_META[type].color}>
+          {LABEL_TYPE_META[type].label}
+        </Tag>
+      ))}
+    </Space>
+  )
+}
+
+/** 模块详情。 */
+function moduleItems(module: BaselineModule): DescriptionsItemType[] {
+  return [
+    {
+      key: 'desc',
+      label: '描述',
+      span: 2,
+      children: <DescriptionText description={module.description} />,
+    },
+    {
+      key: 'source',
+      label: '来源类型',
+      children: SOURCE_TYPE_LABELS[module.source_type] ?? module.source_type,
+    },
+    { key: 'count', label: '功能数', children: module.function_count },
+    { key: 'sort', label: '排序', children: module.sort_order },
+    { key: 'status', label: '状态', children: statusText(module.status) },
+    {
+      key: 'created',
+      label: '创建时间',
+      children: new Date(module.created_at).toLocaleString(),
+    },
+  ]
+}
+
+/**
+ * 功能的来源追溯块。
+ *
+ * **内部主键一律不展示**（`ui-internal-id-hiding` 准则）：
+ * - `source_document_id` → 转成文档业务名称；查不到就**不显示这一行**，
+ *   绝不显示 `文档 #14` 这种裸 id；
+ * - `source_chapter_id` → 不展示（`source_chapter_title` 已承载章节身份）；
+ * - `source_version_id` → 不展示（`active_version` 只有当前活跃版本，对不上会误导）；
+ * - `source_analysis_id` → 不展示（内部 id，且本期无写入方）。
+ */
+function functionSourceItems(
+  fn: BaselineFunction,
+  documentNames: Record<number, string>,
+): DescriptionsItemType[] {
+  const items: DescriptionsItemType[] = [
+    {
+      key: 'source',
+      label: '来源类型',
+      children: SOURCE_TYPE_LABELS[fn.source_type] ?? fn.source_type,
+    },
+    { key: 'version', label: '版本', children: `第 ${fn.version_no} 版` },
+  ]
+
+  const documentName =
+    fn.source_document_id !== null ? documentNames[fn.source_document_id] : undefined
+  if (documentName) {
+    items.push({
+      key: 'doc',
+      label: '来源文档',
+      children: (
+        <span data-testid="baseline-detail-source-document">{documentName}</span>
+      ),
+    })
+  }
+  if (fn.source_chapter_title) {
+    items.push({
+      key: 'chapter',
+      label: '来源章节',
+      children: (
+        <span data-testid="baseline-detail-source-chapter">
+          {fn.source_chapter_title}
+        </span>
+      ),
+    })
+  }
+  if (fn.source_method) {
+    items.push({
+      key: 'method',
+      label: '来源方式',
+      children: SOURCE_METHOD_META[fn.source_method] ?? fn.source_method,
+    })
+  }
+  return items
+}
+
+/** 功能详情。 */
+function functionItems(
+  fn: BaselineFunction,
+  documentNames: Record<number, string>,
+  movedFromName: string | undefined,
+): DescriptionsItemType[] {
+  const items: DescriptionsItemType[] = [
+    {
+      key: 'desc',
+      label: '描述',
+      span: 2,
+      children: <DescriptionText description={fn.description} />,
+    },
+    { key: 'module', label: '所属模块', children: fn.module_name },
+    { key: 'labels', label: '标签', children: <LabelTags types={fn.label_types} /> },
+  ]
+  if (movedFromName) {
+    items.push({ key: 'moved', label: '来自模块', children: movedFromName })
+  }
+  items.push(
+    { key: 'status', label: '状态', children: statusText(fn.status) },
+    {
+      key: 'created',
+      label: '创建时间',
+      children: new Date(fn.created_at).toLocaleString(),
+    },
+  )
+  return items.concat(functionSourceItems(fn, documentNames))
+}
+
+/** 功能点详情。 */
+function pointItems(
+  point: BaselineFeaturePoint,
+  functionName: string | undefined,
+): DescriptionsItemType[] {
+  return [
+    {
+      key: 'desc',
+      label: '描述',
+      span: 2,
+      children: <DescriptionText description={point.description} />,
+    },
+    { key: 'function', label: '所属功能', children: functionName ?? '—' },
+    {
+      key: 'source',
+      label: '来源类型',
+      children: SOURCE_TYPE_LABELS[point.source_type] ?? point.source_type,
+    },
+    { key: 'labels', label: '标签', children: <LabelTags types={point.label_types} /> },
+    { key: 'status', label: '状态', children: statusText(point.status) },
+    {
+      key: 'created',
+      label: '创建时间',
+      children: new Date(point.created_at).toLocaleString(),
+    },
+  ]
+}
+
+export default function BaselineDetailPanel({ selected, documentNames }: Props) {
+  if (!selected) {
+    return (
+      <div data-testid="baseline-detail-panel">
+        <Empty
+          data-testid="baseline-detail-empty"
+          description="在左侧选择一个模块、功能或功能点，这里会显示它的完整详情"
+          image={Empty.PRESENTED_IMAGE_SIMPLE}
+        />
+      </div>
+    )
+  }
+
+  let title: string
+  let items: DescriptionsItemType[]
+  if (selected.kind === 'module') {
+    title = selected.module.name
+    items = moduleItems(selected.module)
+  } else if (selected.kind === 'function') {
+    title = selected.fn.name
+    items = functionItems(selected.fn, documentNames, selected.movedFromName)
+  } else {
+    title = selected.point.name
+    items = pointItems(selected.point, selected.functionName)
+  }
+
+  return (
+    <div data-testid="baseline-detail-panel">
+      <Typography.Title
+        level={5}
+        style={{ marginTop: 0 }}
+        data-testid="baseline-detail-title"
+      >
+        {title}
+      </Typography.Title>
+      <Descriptions size="small" column={2} bordered items={items} />
+    </div>
+  )
+}
