@@ -63,6 +63,18 @@ class BaselineTarget:
     description: str | None = None
 
 
+@dataclass(frozen=True)
+class ParentContext:
+    """目标的上级上下文（所属功能 / 所属模块）。
+
+    第二遍是「针对单个目标做裁决」，模型只知道目标自己的名字与描述还不够——
+    「支持邮箱算不算变更」取决于它所在功能整体是怎么定义的。
+    """
+    label: str
+    name: str
+    description: str | None = None
+
+
 def build_system_prompt(template: PromptTemplate) -> str:
     """系统提示词原样取自数据库模板，不做任何加工。"""
     return template.system_prompt
@@ -239,11 +251,84 @@ def baseline_index(
     return index
 
 
+def baseline_parents(
+    session: Session, *, project_id: int
+) -> dict[tuple[str, int], tuple[ParentContext, ...]]:
+    """目标的上级上下文：`(target_type, target_id) → (所属功能?, 所属模块)`。
+
+    与 `baseline_index` 同口径：归档模块及其下功能 / 功能点都不参与；
+    项目有过已批准的审核轮次时，被驳回的节点也一并出局（AC-137）。
+
+    返回的每个功能点带**两级**（所属功能 + 所属模块），功能只带一级（所属模块）。
+    这里只 import `app.baselines.approval`，**不 import `app.baselines.service`**——
+    否则会形成 `service → derive → incremental.context → service` 的循环依赖。
+    """
+    modules = session.execute(
+        select(BaselineModule.id, BaselineModule.name, BaselineModule.description).where(
+            BaselineModule.project_id == project_id,
+            BaselineModule.status == "active",
+        )
+    ).all()
+    if not modules:
+        return {}
+    module_info = {
+        module_id: ParentContext(label="所属模块", name=name, description=description)
+        for module_id, name, description in modules
+    }
+    module_ids = list(module_info)
+
+    functions = session.execute(
+        select(
+            BaselineFunction.id,
+            BaselineFunction.module_id,
+            BaselineFunction.name,
+            BaselineFunction.description,
+        ).where(
+            BaselineFunction.project_id == project_id,
+            BaselineFunction.status == "active",
+            BaselineFunction.module_id.in_(module_ids),
+        )
+    ).all()
+
+    parents: dict[tuple[str, int], tuple[ParentContext, ...]] = {}
+    function_info: dict[int, ParentContext] = {}
+    function_module: dict[int, int] = {}
+    for function_id, module_id, name, description in functions:
+        function_info[function_id] = ParentContext(
+            label="所属功能", name=name, description=description
+        )
+        function_module[function_id] = module_id
+        parents[("function", function_id)] = (module_info[module_id],)
+
+    function_ids = list(function_info)
+    if function_ids:
+        points = session.execute(
+            select(BaselineFeaturePoint.id, BaselineFeaturePoint.function_id).where(
+                BaselineFeaturePoint.project_id == project_id,
+                BaselineFeaturePoint.status == "active",
+                BaselineFeaturePoint.function_id.in_(function_ids),
+            )
+        ).all()
+        for point_id, function_id in points:
+            parents[("feature_point", point_id)] = (
+                function_info[function_id],
+                module_info[function_module[function_id]],
+            )
+
+    # 分点审核生效集合（AC-137）：口径与 `baseline_index` 保持一致。
+    approved = approved_entities(session, project_id)
+    if approved is not None:
+        parents = {key: value for key, value in parents.items() if key in approved}
+    return parents
+
+
 __all__ = [
     "BASELINE_BRIEF_MAX_RATIO",
     "BASELINE_BRIEF_MAX_RATIO_WITH_DESC",
     "BaselineTarget",
+    "ParentContext",
     "baseline_index",
+    "baseline_parents",
     "build_system_prompt",
     "build_user_prompt",
     "render_baseline_brief",

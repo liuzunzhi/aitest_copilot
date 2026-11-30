@@ -7,15 +7,33 @@
 - 目标标签只会是「功能点」或「功能」，第一行是稳定锚点；
 - `scoped` 只含该目标及其所辖功能的局部结论，不带其他功能点 id，也不带全量基线；
 - `chapters` 只带标题与正文摘要（截断），不带全文。
+
+12.6 期起，锚点行之后还会插进**描述上下文**（锚点行本身一字不改）：
+
+    ## 功能点：提交订单
+    ## 目标描述：首页右上角扫一扫图标
+    ## 所属功能：账号密码登录 —— 包含用户名/密码/登录按钮，仅支持手机号
+    ## 所属模块：账号模块 —— 包含登录、注册、找回密码
+    ## 局部结论
+    ...
+
+为什么必须带：第二遍**没有基线清单**（只有当前目标的局部结论 + 关联章节），
+描述是唯一的业务上下文。只给名字时，模型被问到「这个功能点变了吗」，
+却不知道它是什么，只能靠名字猜。
 """
 
 from collections.abc import Iterable
 
+from app.incremental.context import ParentContext
 from app.models.incremental import PromptTemplate
 
 TARGET_LABELS = {"feature_point": "功能点", "function": "功能"}
 
 SUMMARY_CHARS = 60
+
+# 描述进 prompt 的长度上限：库里最长 500 字，全量塞进**逐目标**的 prompt
+# 会挤掉关联章节摘要（那才是判断证据）。
+MAX_DESCRIPTION_IN_PROMPT = 200
 
 
 def build_system_prompt(template: PromptTemplate) -> str:
@@ -34,6 +52,33 @@ def _chapter_line(title: str, content: str) -> str:
     return f"- {title}：{compact or '（空）'}"
 
 
+def _clip_description(description: str | None) -> str:
+    """描述截断到 `MAX_DESCRIPTION_IN_PROMPT`，截断时加省略号让模型知道被截了。"""
+    if not description:
+        return ""
+    text = " ".join(description.split())
+    if len(text) > MAX_DESCRIPTION_IN_PROMPT:
+        return f"{text[:MAX_DESCRIPTION_IN_PROMPT]}…"
+    return text
+
+
+def _description_lines(
+    description: str | None, parent_context: Iterable[ParentContext]
+) -> str:
+    """目标自身描述 + 所属功能 / 模块上下文的锚点行。"""
+    lines = ""
+    own = _clip_description(description)
+    if own:
+        lines += f"## 目标描述：{own}\n"
+    for parent in parent_context:
+        line = f"## {parent.label}：{parent.name}"
+        parent_description = _clip_description(parent.description)
+        if parent_description:
+            line += f" —— {parent_description}"
+        lines += f"{line}\n"
+    return lines
+
+
 def build_user_prompt(
     template: PromptTemplate,
     *,
@@ -42,15 +87,22 @@ def build_user_prompt(
     scope: Iterable[tuple[str, str, str | None]],
     chapters: Iterable[tuple[str, str]],
     max_chars: int | None = None,
+    description: str | None = None,
+    parent_context: Iterable[ParentContext] = (),
 ) -> str:
     """组装单个目标的第二遍用户提示词。
 
     `scope` 每项是 `(label_type, chapter_title, rationale)`；
     `chapters` 每项是 `(title, content)`，正文在这里截成摘要。
+
+    `description` / `parent_context` 是 12.6 期新增的可选业务上下文；
+    不传时组装结果与改造前**完全一致**（锚点行、局部结论、关联章节都不变）。
     """
     scope_text = "\n".join(_scope_line(*item) for item in scope) or "- 无"
     chapter_text = "\n".join(_chapter_line(*item) for item in chapters) or "- 无"
-    prefix = f"{template.user_prompt}\n\n## {target_label}：{name}\n## 局部结论\n{scope_text}\n## 关联章节\n"
+    prefix = f"{template.user_prompt}\n\n## {target_label}：{name}\n"
+    prefix += _description_lines(description, parent_context)
+    prefix += f"## 局部结论\n{scope_text}\n## 关联章节\n"
     body = chapter_text
     if max_chars is None or len(prefix) + len(body) <= max_chars:
         return f"{prefix}{body}"
@@ -60,6 +112,7 @@ def build_user_prompt(
 
 
 __all__ = [
+    "MAX_DESCRIPTION_IN_PROMPT",
     "SUMMARY_CHARS",
     "TARGET_LABELS",
     "build_system_prompt",

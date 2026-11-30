@@ -28,7 +28,12 @@ from sqlalchemy.orm import Session
 
 from app.common.config import get_settings
 from app.common.errors import LLMCallFailed, LLMOutputInvalid
-from app.incremental.context import baseline_index
+from app.incremental.context import (
+    BaselineTarget,
+    ParentContext,
+    baseline_index,
+    baseline_parents,
+)
 from app.incremental.context2b import TARGET_LABELS, build_system_prompt, build_user_prompt
 from app.llm.json_utils import parse_llm_json
 from app.llm.provider import LLMProvider
@@ -64,13 +69,20 @@ class LocalConclusion:
 
 @dataclass
 class PointIndex:
-    """2b-1 的输出：结论、功能→功能点、章节引用图、名称。"""
+    """2b-1 的输出：结论、功能→功能点、章节引用图、名称、目标详情。"""
 
     conclusions: dict[tuple[str, int], list[LocalConclusion]]
     function_points: dict[int, list[int]]
     chapter_links: dict[int, list[int]]
     names: dict[tuple[str, int], str]
     chapters: dict[int, DocumentChapter]
+    # 12.6 期新增：目标的描述 + 所属功能 / 模块，供第二遍 prompt 用。
+    # **与 `names` 并行而不是替换**——`names` 的类型被既有断言依赖，保持不动；
+    # 这两个字段带默认值且放在末尾，任何按位置构造的调用都不受影响。
+    targets: dict[tuple[str, int], BaselineTarget] = field(default_factory=dict)
+    parents: dict[tuple[str, int], tuple[ParentContext, ...]] = field(
+        default_factory=dict
+    )
 
 
 @dataclass
@@ -118,6 +130,14 @@ def build_point_index(session: Session, analysis: IncrementalAnalysis) -> PointI
     # `PointIndex.names` 保持 `dict[key, str]` 不变（它的类型被既有断言依赖），
     # 所以这里只把名字取出来。
     names = {key: target.name for key, target in targets.items()}
+    # 所属功能 / 模块的描述：只保留仍在索引里的目标，避免给出越界上下文。
+    parents = {
+        key: value
+        for key, value in baseline_parents(
+            session, project_id=analysis.project_id
+        ).items()
+        if key in targets
+    }
 
     chapters = {
         chapter.id: chapter
@@ -176,6 +196,8 @@ def build_point_index(session: Session, analysis: IncrementalAnalysis) -> PointI
         chapter_links=chapter_links,
         names=names,
         chapters=chapters,
+        targets=targets,
+        parents=parents,
     )
 
 
@@ -403,6 +425,12 @@ def run_point_pass(
             scope=[(item.label_type, item.chapter_title, item.rationale) for item in items],
             chapters=_chapter_pairs(index, items),
             max_chars=limit,
+            description=(
+                index.targets[(target_type, target_id)].description
+                if (target_type, target_id) in index.targets
+                else None
+            ),
+            parent_context=index.parents.get((target_type, target_id), ()),
         )
         try:
             response = provider.chat(LLMRequest(system=system, user=user))
