@@ -89,10 +89,80 @@ function DescriptionText({ description }: { description: string | null }) {
 }
 
 /**
+ * 结构化字段的值：**完整展示，不截断**。
+ *
+ * 与 `DescriptionText` 同款——「界面元素」可能是一长串控件名，
+ * 截断等于没解决。
+ *
+ * **为什么不用 `Tag`**：Tag 适合短标签（类型、状态），
+ * 三字段的值可能是一整句（「点击登录能成功」），Tag 会挤成一行省略。
+ * label 用 `Descriptions` 自带的样式即可。
+ *
+ * **为什么单独一个组件而不是复用 `DescriptionText`**：
+ * `DescriptionText` 的空值分支显示「未填写描述」，
+ * 而三字段的空值分支是「整行不显示」——语义不同。
+ */
+function StructuredText({
+  value,
+  testId,
+}: {
+  value: string
+  testId: string
+}) {
+  return (
+    <Typography.Text style={{ whiteSpace: 'pre-wrap' }} data-testid={testId}>
+      {value}
+    </Typography.Text>
+  )
+}
+
+/** 三个结构化字段的 label 与 testid 后缀（12.7 期）。
+ *
+ * **与后端 `app/incremental/context.py` 的 `STRUCTURED_LABELS` 保持一致**——
+ * 同一套展示名，前端详情面板与模型 prompt 里说的是同一种东西。
+ */
+const STRUCTURED_META = [
+  { key: 'ui_elements', label: '界面元素', testId: 'baseline-detail-ui-elements' },
+  { key: 'constraints', label: '约束条件', testId: 'baseline-detail-constraints' },
+  {
+    key: 'expected_results',
+    label: '预期结果',
+    testId: 'baseline-detail-expected-results',
+  },
+] as const
+
+/** 三个结构化字段的详情行。**值为空则整行不显示**。
+ *
+ * 与「来源文档查不到就不显示那一行」是同一条口径（spec §3.4）：
+ * 留一行空行会让人误以为"系统没加载出来"。
+ */
+function structuredItems(entity: {
+  ui_elements: string | null
+  constraints: string | null
+  expected_results: string | null
+}): DescriptionsItemType[] {
+  const items: DescriptionsItemType[] = []
+  for (const meta of STRUCTURED_META) {
+    const value = entity[meta.key]
+    if (!value) continue
+    items.push({
+      key: meta.key,
+      label: meta.label,
+      children: <StructuredText value={value} testId={meta.testId} />,
+    })
+  }
+  return items
+}
+
+/**
  * 树节点上的描述摘要：**单行截断**，Tooltip 看全文。
  *
  * **完整描述在右侧详情面板**——树上只做"扫一眼知道有没有写描述"，
  * 不塞全文（节点上已经有 4~6 个 Tag，再塞全文会把树撑爆）。
+ *
+ * **取值优先级（12.7 期）**：`description` > （界面元素 + 约束条件）。
+ * 用户填了新字段但没填 `description` 时，树上仍要能看出
+ * 「这个节点有结构化描述」——否则新功能在树上完全看不出来。
  *
  * **为什么用 `Typography.Text` 的 `ellipsis` 而不是手写 `textOverflow`**：
  * antd 自带的实现会给宿主元素加 `ant-typography-ellipsis-single-line` 类，
@@ -109,21 +179,25 @@ export function DescriptionBrief({
   description,
   type,
   id,
+  structured,
 }: {
   description: string | null
   type: string
   id: number
+  /** 12.7 期：结构化字段摘要（界面元素 + 约束条件）。`description` 为空时用它。 */
+  structured?: string | null
 }) {
-  if (!description) return null
+  const text = description || structured
+  if (!text) return null
   return (
-    <Tooltip title={description}>
+    <Tooltip title={text}>
       <Typography.Text
         type="secondary"
         ellipsis
         style={{ maxWidth: 240 }}
         data-testid={`baseline-node-desc-${type}-${id}`}
       >
-        {description}
+        {text}
       </Typography.Text>
     </Tooltip>
   )
@@ -147,13 +221,17 @@ function LabelTags({ types }: { types: LabelType[] }) {
 
 /** 模块详情。 */
 function moduleItems(module: BaselineModule): DescriptionsItemType[] {
-  return [
+  const items: DescriptionsItemType[] = [
     {
       key: 'desc',
-      label: '描述',
+      label: '补充说明',
       span: 2,
       children: <DescriptionText description={module.description} />,
     },
+  ]
+  // 12.7 期：三个结构化字段（值为空则整行不显示）
+  items.push(...structuredItems(module))
+  items.push(
     {
       key: 'source',
       label: '来源类型',
@@ -167,7 +245,8 @@ function moduleItems(module: BaselineModule): DescriptionsItemType[] {
       label: '创建时间',
       children: new Date(module.created_at).toLocaleString(),
     },
-  ]
+  )
+  return items
 }
 
 /**
@@ -234,13 +313,15 @@ function functionItems(
   const items: DescriptionsItemType[] = [
     {
       key: 'desc',
-      label: '描述',
+      label: '补充说明',
       span: 2,
       children: <DescriptionText description={fn.description} />,
     },
     { key: 'module', label: '所属模块', children: fn.module_name },
     { key: 'labels', label: '标签', children: <LabelTags types={fn.label_types} /> },
   ]
+  // 12.7 期：三个结构化字段（值为空则整行不显示）
+  items.push(...structuredItems(fn))
   if (movedFromName) {
     items.push({ key: 'moved', label: '来自模块', children: movedFromName })
   }
@@ -260,14 +341,18 @@ function pointItems(
   point: BaselineFeaturePoint,
   functionName: string | undefined,
 ): DescriptionsItemType[] {
-  return [
+  const items: DescriptionsItemType[] = [
     {
       key: 'desc',
-      label: '描述',
+      label: '补充说明',
       span: 2,
       children: <DescriptionText description={point.description} />,
     },
     { key: 'function', label: '所属功能', children: functionName ?? '—' },
+  ]
+  // 12.7 期：三个结构化字段（值为空则整行不显示）
+  items.push(...structuredItems(point))
+  items.push(
     {
       key: 'source',
       label: '来源类型',
@@ -280,7 +365,8 @@ function pointItems(
       label: '创建时间',
       children: new Date(point.created_at).toLocaleString(),
     },
-  ]
+  )
+  return items
 }
 
 export default function BaselineDetailPanel({ selected, documentNames }: Props) {

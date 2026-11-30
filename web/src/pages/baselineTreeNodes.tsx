@@ -92,6 +92,9 @@ export function buildBaselineTreeData(options: BaselineTreeNodeOptions): Baselin
           description={module.description}
           type="module"
           id={module.id}
+          structured={[module.ui_elements, module.constraints]
+            .filter(Boolean)
+            .join('；')}
         />
         {canWrite && (
           <Space size={0}>
@@ -198,6 +201,9 @@ export function buildBaselineTreeData(options: BaselineTreeNodeOptions): Baselin
                 description={fn.description}
                 type="function"
                 id={fn.id}
+                structured={[fn.ui_elements, fn.constraints]
+                  .filter(Boolean)
+                  .join('；')}
               />
               {canWrite && (
                 <Space size={0}>
@@ -268,6 +274,9 @@ export function buildBaselineTreeData(options: BaselineTreeNodeOptions): Baselin
                   description={point.description}
                   type="feature_point"
                   id={point.id}
+                  structured={[point.ui_elements, point.constraints]
+                    .filter(Boolean)
+                    .join('；')}
                 />
                 {canWrite && (
                   <Space size={0}>
