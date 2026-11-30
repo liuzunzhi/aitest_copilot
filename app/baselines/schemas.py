@@ -59,6 +59,13 @@ def trace_fields_in(payload: BaseModel) -> list[str]:
 class ModuleCreate(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     description: str | None = Field(default=None, max_length=500)
+    # 12.7 期：三个结构化字段（界面元素 / 约束条件 / 预期结果）。
+    #
+    # **本模型没有 `extra="allow"`**——多出的字段会被 Pydantic **静默忽略**，
+    # 所以三字段必须在这里显式声明，否则前端传了也不生效。
+    ui_elements: str | None = Field(default=None, max_length=500)
+    constraints: str | None = Field(default=None, max_length=500)
+    expected_results: str | None = Field(default=None, max_length=500)
     sort_order: int = 0
 
 
@@ -67,6 +74,9 @@ class ModuleUpdate(BaseModel):
 
     name: str | None = Field(default=None, min_length=1, max_length=128)
     description: str | None = Field(default=None, max_length=500)
+    ui_elements: str | None = Field(default=None, max_length=500)
+    constraints: str | None = Field(default=None, max_length=500)
+    expected_results: str | None = Field(default=None, max_length=500)
     sort_order: int | None = None
     status: str | None = Field(default=None, pattern="^(active|archived)$")
 
@@ -75,6 +85,9 @@ class ModuleOut(BaseModel):
     id: int
     name: str
     description: str | None = None
+    ui_elements: str | None = None
+    constraints: str | None = None
+    expected_results: str | None = None
     sort_order: int
     source_type: str
     status: str
@@ -88,6 +101,9 @@ class FunctionCreate(BaseModel):
     module_id: int
     name: str = Field(min_length=1, max_length=128)
     description: str | None = Field(default=None, max_length=500)
+    ui_elements: str | None = Field(default=None, max_length=500)
+    constraints: str | None = Field(default=None, max_length=500)
+    expected_results: str | None = Field(default=None, max_length=500)
 
 
 class FunctionUpdate(BaseModel):
@@ -95,6 +111,9 @@ class FunctionUpdate(BaseModel):
 
     name: str | None = Field(default=None, min_length=1, max_length=128)
     description: str | None = Field(default=None, max_length=500)
+    ui_elements: str | None = Field(default=None, max_length=500)
+    constraints: str | None = Field(default=None, max_length=500)
+    expected_results: str | None = Field(default=None, max_length=500)
     status: str | None = Field(default=None, pattern="^(active|archived)$")
 
 
@@ -108,6 +127,9 @@ class FeaturePointCreate(BaseModel):
 
     name: str = Field(min_length=1, max_length=128)
     description: str | None = Field(default=None, max_length=500)
+    ui_elements: str | None = Field(default=None, max_length=500)
+    constraints: str | None = Field(default=None, max_length=500)
+    expected_results: str | None = Field(default=None, max_length=500)
 
 
 class FeaturePointUpdate(BaseModel):
@@ -115,6 +137,9 @@ class FeaturePointUpdate(BaseModel):
 
     name: str | None = Field(default=None, min_length=1, max_length=128)
     description: str | None = Field(default=None, max_length=500)
+    ui_elements: str | None = Field(default=None, max_length=500)
+    constraints: str | None = Field(default=None, max_length=500)
+    expected_results: str | None = Field(default=None, max_length=500)
     status: str | None = Field(default=None, pattern="^(active|archived)$")
 
 
@@ -150,6 +175,9 @@ class FeaturePointOut(BaseModel):
     function_id: int
     name: str
     description: str | None = None
+    ui_elements: str | None = None
+    constraints: str | None = None
+    expected_results: str | None = None
     source_type: str
     status: str
     label_types: list[str] = Field(default_factory=list)
@@ -162,6 +190,9 @@ class FunctionOut(BaseModel):
     module_name: str
     name: str
     description: str | None = None
+    ui_elements: str | None = None
+    constraints: str | None = None
+    expected_results: str | None = None
     version_no: int
     source_type: str
     status: str
@@ -238,6 +269,11 @@ class ReviewTreeNode(BaseModel):
     entity_id: int
     name: str
     description: str | None = None
+    # 12.7 期：三个结构化字段随快照一起冻结，审核待审树顺带返回。
+    # （审核抽屉的前端渲染本期不展示三字段，登记 Backlog。）
+    ui_elements: str | None = None
+    constraints: str | None = None
+    expected_results: str | None = None
     source_type: str | None = None
     version_no: int | None = None
     decision: str = "pending"
