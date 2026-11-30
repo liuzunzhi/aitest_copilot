@@ -14,6 +14,7 @@ import {
   listBaselineLabels,
   listBaselineModules,
   listBaselineRevisions,
+  listDocuments,
   migrateBaselineFunctions,
   updateBaselineFunction,
   updateBaselineModule,
@@ -36,6 +37,9 @@ import {
 } from './baselineMeta'
 import type { LabelTarget } from './baselineShared'
 import { buildBaselineTreeData } from './baselineTreeNodes'
+import type { BaselineDataNode } from './baselineTreeNodes'
+import BaselineDetailPanel from './BaselineDetailPanel'
+import type { BaselineNodeEntity } from './BaselineDetailPanel'
 import BaselineDeriveDrawer from './BaselineDeriveDrawer'
 import BaselineDeriveModal from './BaselineDeriveModal'
 import { BaselineTreeDialogs } from './ProjectBaselineTreeDialogs'
@@ -93,6 +97,23 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
    */
   const [expandedKeys, setExpandedKeys] = useState<string[]>([])
   const collapsedRef = useRef<Set<string>>(new Set())
+
+  /**
+   * 当前选中的节点（左树 → 右侧详情面板）。`null` 表示未选中。
+   *
+   * antd `Tree` 的 `selectedKeys` 用**受控**写法（不是 `defaultSelectedKeys`）：
+   * treeData 是异步回来的，`defaultSelectedKeys` 只在首次渲染生效，
+   * 数据到位后高亮会丢——这与 `expandedKeys` 踩的是同一个坑。
+   */
+  const [selected, setSelected] = useState<BaselineNodeEntity | null>(null)
+
+  /**
+   * 文档 id → 文档名。详情面板展示「来源文档」时用业务名称，**不暴露内部 id**。
+   *
+   * 只有存在「文档推导」来源的功能时才请求（手工建的 `source_document_id` 是 null），
+   * 避免无谓的 `GET /documents`。
+   */
+  const [documentNames, setDocumentNames] = useState<Record<number, string>>({})
 
   const reload = useCallback(async () => {
     const [modulePage, functionPage] = await Promise.all([
@@ -476,6 +497,36 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
     ],
   )
 
+  /** 选中对象 → 树节点的 key（`m-{id}` / `f-{id}` / `p-{id}`），驱动受控高亮。 */
+  const selectedKey = useMemo(() => {
+    if (!selected) return null
+    if (selected.kind === 'module') return `m-${selected.module.id}`
+    if (selected.kind === 'function') return `f-${selected.fn.id}`
+    return `p-${selected.point.id}`
+  }, [selected])
+
+  /** 是否有「文档推导」来源的功能：没有就完全不发 listDocuments 请求。 */
+  const hasSourceDocument = useMemo(
+    () => functions.some((fn) => fn.source_document_id !== null),
+    [functions],
+  )
+
+  useEffect(() => {
+    if (!hasSourceDocument) return
+    let cancelled = false
+    listDocuments(projectId)
+      .then((docs) => {
+        if (cancelled) return
+        const names: Record<number, string> = {}
+        for (const doc of docs) names[doc.id] = doc.name
+        setDocumentNames(names)
+      })
+      .catch((error) => message.error(errorMessage(error)))
+    return () => {
+      cancelled = true
+    }
+  }, [projectId, hasSourceDocument])
+
   return (
     <div>
       <Space wrap style={{ marginBottom: 12 }}>
@@ -532,33 +583,60 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
         />
       </Space>
 
-      {modules.length === 0 ? (
-        <Typography.Text type="secondary">
-          还没有模块结构。{canWrite ? '先新增模块，再在其下建功能与功能点。' : ''}
-        </Typography.Text>
-      ) : (
-        <Tree
-          treeData={treeData}
-          expandedKeys={expandedKeys}
-          onExpand={(keys) => {
-            const next = keys.map((key) => key.toString())
-            setExpandedKeys(next)
-            // 记住用户手动收起的模块，reload 后不再强行展开
-            const nextSet = new Set(next)
-            for (const key of collapsedRef.current) {
-              if (key.startsWith('m-') && nextSet.has(key)) collapsedRef.current.delete(key)
-            }
-            for (const key of expandedKeys) {
-              if (key.startsWith('m-') && !nextSet.has(key)) collapsedRef.current.add(key)
-            }
-          }}
-          loadData={(node) =>
-            node.key.toString().startsWith('f-')
-              ? loadPoints(Number(node.key.toString().slice(2)))
-              : Promise.resolve()
-          }
-        />
-      )}
+      {/* 左树 + 右侧常驻详情面板（spec §6.1）。
+          工具栏留在上面全宽，不进两栏——e2e 的 `_filter_select` 按
+          「搜索框所在的 Space」定位筛选项，把工具栏挪进别的容器会打破它。
+          宽屏并排，窄屏（容器 < 约 716px）自动上下堆叠。 */}
+      <div
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          gap: 16,
+          alignItems: 'flex-start',
+          width: '100%',
+        }}
+      >
+        <div style={{ flex: '0 0 400px', minWidth: 280, maxWidth: '100%' }}>
+          {modules.length === 0 ? (
+            <Typography.Text type="secondary">
+              还没有模块结构。{canWrite ? '先新增模块，再在其下建功能与功能点。' : ''}
+            </Typography.Text>
+          ) : (
+            <Tree
+              treeData={treeData}
+              selectedKeys={selectedKey ? [selectedKey] : []}
+              onSelect={(keys, info) => {
+                // 再点一次已选中的节点时 antd 给的是空 keys——保持当前选中不动，
+                // 免得详情面板突然空掉（用户想看的是「刚才那个东西」）。
+                if (!keys.length) return
+                setSelected((info.node as BaselineDataNode).entity ?? null)
+              }}
+              expandedKeys={expandedKeys}
+              onExpand={(keys) => {
+                const next = keys.map((key) => key.toString())
+                setExpandedKeys(next)
+                // 记住用户手动收起的模块，reload 后不再强行展开
+                const nextSet = new Set(next)
+                for (const key of collapsedRef.current) {
+                  if (key.startsWith('m-') && nextSet.has(key)) collapsedRef.current.delete(key)
+                }
+                for (const key of expandedKeys) {
+                  if (key.startsWith('m-') && !nextSet.has(key)) collapsedRef.current.add(key)
+                }
+              }}
+              loadData={(node) =>
+                node.key.toString().startsWith('f-')
+                  ? loadPoints(Number(node.key.toString().slice(2)))
+                  : Promise.resolve()
+              }
+            />
+          )}
+        </div>
+
+        <div style={{ flex: '1 1 300px', minWidth: 280, minHeight: 200 }}>
+          <BaselineDetailPanel selected={selected} documentNames={documentNames} />
+        </div>
+      </div>
 
       <BaselineDeriveModal
         open={deriveModalOpen}

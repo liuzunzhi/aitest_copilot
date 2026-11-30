@@ -316,7 +316,7 @@ T145（详情面板）──→ T146（树节点 entity + 摘要）──→ T14
 |---|---|---|
 | T145 | `cd web; npm run build; npm run lint` | **构建通过**（`tsc -b` + `vite build` ✓ built in 1.71s）；**lint 0 errors / 36 warnings**（与 12.5 期同数，**零新增**——新文件无告警）；`tsc --listFiles` 确认 `BaselineDetailPanel.tsx` 已进编译程序 |
 | T146 | `cd web; npm run build; npm run lint` + `run_e2e.py -k baselines` + 临时前台核对 | **构建通过**（✓ built in 1.67s）；**lint 0 errors / 36 warnings**（与基线同数，**零新增**）；**既有基线 e2e 10 passed**；临时前台核对 **1 passed**（三层摘要都渲染、8+2 个既有按钮全在、单行截断宽度 ≤245px、点「新增功能」仍正常弹窗）；截图 2 张落 `.screenshots/T146/` |
-| T147 | `cd web; npm run build; npm run lint` + `run_e2e.py -k baselines` | 待填 |
+| T147 | `cd web; npm run build; npm run lint` + `run_e2e.py -k baselines` + 临时前台核对 | **构建通过**（✓ built in 1.58s）；**lint 0 errors / 36 warnings**（零新增）；**既有基线 e2e 10 passed**（无回归）；临时前台核对 **2 passed**（三层选中联动、描述完整展示、详情在树右侧、内部 id 不上屏、点按钮不改选中、筛选下拉仍可定位、来源文档显示文档名）；截图 3 张落 `.screenshots/T147/` |
 | T148 | `pytest tests\incremental -q` + `pytest tests\baselines -q` | 待填 |
 | T149 | `pytest tests\incremental -q` + 全量 pytest | 待填 |
 | T150 | `run_e2e.py` + 全量 pytest + build/lint | 待填 |
@@ -334,3 +334,6 @@ T145（详情面板）──→ T146（树节点 entity + 摘要）──→ T14
 | 5 | `DescriptionBrief` 定义在 `baselineTreeNodes.tsx`（plan.md §3.4 的示例代码） | **移到 `BaselineDetailPanel.tsx`** 并 export | 实测 lint 从 36 → **37 warnings**（新增 1 条 `react(only-export-components)`：该文件原本只导出非组件函数，混入组件定义后触发）。文件数红线不允许再开新文件，而 `BaselineDetailPanel.tsx` 里**已经有另一个描述渲染组件 `DescriptionText`**，两者语义同源，放一起最自然 |
 | 6 | 摘要用「手写 `textOverflow` 截断」 | 用 `Typography.Text` 的 `ellipsis` | antd 自带实现会加 `ant-typography-ellipsis-single-line` 类并配 `overflow:hidden` + `whiteSpace:nowrap` + `textOverflow:ellipsis`；手写容易漏类，样式与其它 antd 文本不一致 |
 | 7 | 摘要的 Tooltip 靠 `ellipsis` 内置 | **显式套 `<Tooltip>`** | antd 6 的 ellipsis 内置 Tooltip 只在**确实溢出**时启用（`isEllipsis` 为真）。显式套一层才能保证「截断时看全文」是确定行为。已实读 `@rc-component/tooltip/es/Tooltip.js`：用 `cloneElement` 实现，**不产生额外 DOM 包裹层**，树节点 DOM 结构不受影响 |
+| 8 | 两栏宽度 `flex: '0 0 420px'` + `flex: '1 1 480px'`（plan.md §3.2） | **改 `0 0 400px` + `1 1 300px`** | 实算：420+480+间隙 16 = **916px**，而 1024 视口下卡片内容区只有约 **788px** → 会退化成上下堆叠，"左树右表"直接失效。改 400+300+16 = **716px**，1024 及以上都能并排，更窄才降级堆叠 |
+| 9 | 筛选栏放「左栏顶部」（plan.md §3.2 的示例把筛选栏画进左栏 div） | **筛选栏保持顶部全宽**，两栏在它下方 | ① 与 spec §6.1 的 ASCII 示意图一致（工具栏是横贯顶部的一行）；② e2e 的 `_filter_select` 按「搜索框所在 Space」的 xpath ancestor 定位，把工具栏挪进左栏等于换容器，风险没必要冒 |
+| 10 | （未提及）再点一次已选中节点 | **`onSelect` 收到空 keys 时直接 return，保持当前选中** | antd `Tree` 单选下再次点击会取消选中。若跟着清空 `selected`，详情面板会突然变空态——用户想看的是"刚才那个东西"，不是"没有东西" |
