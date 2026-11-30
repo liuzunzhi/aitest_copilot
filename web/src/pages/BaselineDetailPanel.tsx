@@ -219,19 +219,37 @@ function LabelTags({ types }: { types: LabelType[] }) {
   )
 }
 
+/**
+ * 把「补充说明」追加为表格最后一行的整行单元格。
+ *
+ * **为什么要做奇偶补齐**：antd 6 的 `useRow` 按 `span` 累加填行，
+ * 若当前行已有 1 格、下一个又是 `span: 2`，`count` 会超过 `column` →
+ * 打 dev 警告（`Sum of column 'span' in a line not match 'column'`），
+ * 并且**把这一项的 span 压成 1**，长文本被挤进半宽单元格。
+ *
+ * 所以先看现有项数是奇是偶：奇数说明最后一项独占半行，把它也撑满，
+ * 让「补充说明」能干净地从新一行开始。偶数则直接追加。
+ */
+function appendDescription(
+  items: DescriptionsItemType[],
+  description: string | null,
+): DescriptionsItemType[] {
+  if (items.length % 2 === 1) {
+    const last = items[items.length - 1]
+    items[items.length - 1] = { ...last, span: 2 }
+  }
+  items.push({
+    key: 'desc',
+    label: '补充说明',
+    span: 2,
+    children: <DescriptionText description={description} />,
+  })
+  return items
+}
+
 /** 模块详情。 */
 function moduleItems(module: BaselineModule): DescriptionsItemType[] {
   const items: DescriptionsItemType[] = [
-    {
-      key: 'desc',
-      label: '补充说明',
-      span: 2,
-      children: <DescriptionText description={module.description} />,
-    },
-  ]
-  // 12.7 期：三个结构化字段（值为空则整行不显示）
-  items.push(...structuredItems(module))
-  items.push(
     {
       key: 'source',
       label: '来源类型',
@@ -245,8 +263,11 @@ function moduleItems(module: BaselineModule): DescriptionsItemType[] {
       label: '创建时间',
       children: new Date(module.created_at).toLocaleString(),
     },
-  )
-  return items
+  ]
+  // 12.7 期：三个结构化字段（值为空则整行不显示）
+  items.push(...structuredItems(module))
+  // 补充说明固定在表格最下方
+  return appendDescription(items, module.description)
 }
 
 /**
@@ -269,7 +290,6 @@ function functionSourceItems(
       label: '来源类型',
       children: SOURCE_TYPE_LABELS[fn.source_type] ?? fn.source_type,
     },
-    { key: 'version', label: '版本', children: `第 ${fn.version_no} 版` },
   ]
 
   const documentName =
@@ -311,20 +331,16 @@ function functionItems(
   movedFromName: string | undefined,
 ): DescriptionsItemType[] {
   const items: DescriptionsItemType[] = [
-    {
-      key: 'desc',
-      label: '补充说明',
-      span: 2,
-      children: <DescriptionText description={fn.description} />,
-    },
+    // 版本放最上：一眼看出这是第几版
+    { key: 'version', label: '版本', children: `第 ${fn.version_no} 版` },
     { key: 'module', label: '所属模块', children: fn.module_name },
     { key: 'labels', label: '标签', children: <LabelTags types={fn.label_types} /> },
   ]
-  // 12.7 期：三个结构化字段（值为空则整行不显示）
-  items.push(...structuredItems(fn))
   if (movedFromName) {
     items.push({ key: 'moved', label: '来自模块', children: movedFromName })
   }
+  // 12.7 期：三个结构化字段（值为空则整行不显示）
+  items.push(...structuredItems(fn))
   items.push(
     { key: 'status', label: '状态', children: statusText(fn.status) },
     {
@@ -333,7 +349,9 @@ function functionItems(
       children: new Date(fn.created_at).toLocaleString(),
     },
   )
-  return items.concat(functionSourceItems(fn, documentNames))
+  items.push(...functionSourceItems(fn, documentNames))
+  // 补充说明固定在表格最下方
+  return appendDescription(items, fn.description)
 }
 
 /** 功能点详情。 */
@@ -342,12 +360,6 @@ function pointItems(
   functionName: string | undefined,
 ): DescriptionsItemType[] {
   const items: DescriptionsItemType[] = [
-    {
-      key: 'desc',
-      label: '补充说明',
-      span: 2,
-      children: <DescriptionText description={point.description} />,
-    },
     { key: 'function', label: '所属功能', children: functionName ?? '—' },
   ]
   // 12.7 期：三个结构化字段（值为空则整行不显示）
@@ -366,7 +378,8 @@ function pointItems(
       children: new Date(point.created_at).toLocaleString(),
     },
   )
-  return items
+  // 补充说明固定在表格最下方
+  return appendDescription(items, point.description)
 }
 
 export default function BaselineDetailPanel({ selected, documentNames }: Props) {
