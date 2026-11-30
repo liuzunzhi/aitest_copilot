@@ -151,6 +151,17 @@ class BaselineDeriveCandidate(Base):
     entity_type: Mapped[str] = mapped_column(String(16), nullable=False)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     description: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # 12.7 期：三个结构化字段。候选草稿也要有地方放——
+    # 否则三字段只能塞进 `description`，本期等于没做。
+    ui_elements: Mapped[str | None] = mapped_column(
+        String(500), nullable=True, comment="界面元素"
+    )
+    constraints: Mapped[str | None] = mapped_column(
+        String(500), nullable=True, comment="约束条件"
+    )
+    expected_results: Mapped[str | None] = mapped_column(
+        String(500), nullable=True, comment="预期结果"
+    )
     source_chapter_id: Mapped[int | None] = mapped_column(
         BIGINT(unsigned=True), nullable=True, comment="该候选从哪个章节抽出"
     )

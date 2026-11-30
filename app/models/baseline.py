@@ -56,6 +56,17 @@ class BaselineModule(Base):
     project_id: Mapped[int] = mapped_column(BIGINT(unsigned=True), nullable=False)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     description: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # 12.7 期：三个结构化字段。`description` 语义降级为「补充说明」，
+    # 三字段为空的存量对象在 05 期 prompt 里自动退回用 `description`。
+    ui_elements: Mapped[str | None] = mapped_column(
+        String(500), nullable=True, comment="界面元素"
+    )
+    constraints: Mapped[str | None] = mapped_column(
+        String(500), nullable=True, comment="约束条件"
+    )
+    expected_results: Mapped[str | None] = mapped_column(
+        String(500), nullable=True, comment="预期结果"
+    )
     sort_order: Mapped[int] = mapped_column(
         INTEGER(unsigned=True), nullable=False, server_default=text("0")
     )
@@ -92,6 +103,16 @@ class BaselineFunction(Base):
     module_id: Mapped[int] = mapped_column(BIGINT(unsigned=True), nullable=False)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     description: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # 12.7 期：三个结构化字段（见 `BaselineModule` 的同名注释）
+    ui_elements: Mapped[str | None] = mapped_column(
+        String(500), nullable=True, comment="界面元素"
+    )
+    constraints: Mapped[str | None] = mapped_column(
+        String(500), nullable=True, comment="约束条件"
+    )
+    expected_results: Mapped[str | None] = mapped_column(
+        String(500), nullable=True, comment="预期结果"
+    )
     version_no: Mapped[int] = mapped_column(
         INTEGER(unsigned=True), nullable=False, server_default=text("1")
     )
@@ -149,6 +170,16 @@ class BaselineFeaturePoint(Base):
     function_id: Mapped[int] = mapped_column(BIGINT(unsigned=True), nullable=False)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     description: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # 12.7 期：三个结构化字段（见 `BaselineModule` 的同名注释）
+    ui_elements: Mapped[str | None] = mapped_column(
+        String(500), nullable=True, comment="界面元素"
+    )
+    constraints: Mapped[str | None] = mapped_column(
+        String(500), nullable=True, comment="约束条件"
+    )
+    expected_results: Mapped[str | None] = mapped_column(
+        String(500), nullable=True, comment="预期结果"
+    )
     source_type: Mapped[str] = mapped_column(
         String(16), nullable=False, server_default=text("'manual'")
     )

@@ -1,0 +1,456 @@
+# 12.7 · 功能基线描述结构化 · 任务清单
+
+> 配套 [spec.md](./spec.md)（AC-248 ~ AC-257）与 [plan.md](./plan.md)。
+> 执行口径一律以 [specs/验证约定.md](../验证约定.md) 为准，本文件不重复展开。
+> 每个任务 = 一个提交，提交信息写清「做了什么 / 为什么」。
+> **未明确要求不推送、不打 tag。**
+> **细颗粒度交付红线**：每个任务改动文件数 **≤ 5**；
+> 纯后端接口 / 纯前端组件 / 表结构不混在一个 Task。
+
+## 0. 前置条件与基线（2026-11-30 核实）
+
+| 项 | 基线 |
+|---|---|
+| 12.6 收官 | T145 ~ T150 完成，两库 head `0028`；8 个提交已推到 `origin/main` |
+| 后端全量 | **1586 passed**（串行，e2e 默认 `-m "not e2e"`） |
+| e2e 全量 | **79 passed**（`scripts\run_e2e.py`） |
+| 前端 | `npm run build` 通过；lint 0 errors（36 warnings 为既有）；项目详情 **8 个 Tab** |
+| 迁移 head | 两库均 `0028` |
+| 用户拍板 | ① 描述拆成三个结构化字段 ② 严格按 Specs 模式，先出方案再写代码 |
+| AC 编号 | **AC-248 ~ AC-257**（12.6 期最后一号是 AC-247，必须连续） |
+| 任务号 | **T151 ~ T158**（12.6 期收尾是 T150） |
+| 迁移号 | **0029**（表结构）+ **0030**（推导模板升级）→ head `0030` |
+
+### 关键前置结论（动手前务必确认）
+
+| 问题 | 结论 |
+|---|---|
+| **表结构：加列还是建扩展表？** | **直接在三张表各加三列**（`ui_elements` / `constraints` / `expected_results`），**不建扩展表**。全项目取这三张表的地方**全是 `select(全实体)`**，三列自动带出；扩展表要改 9 处查询点，且 04 期删功能是**物理删除** → 扩展表必然留孤儿行（详见 plan.md §1.2） |
+| **旧的 `description` 怎么处理？** | **保留、不废弃**，语义降级为「补充说明」。prompt 侧「三字段有值就用三字段，没有就退回 `description`」——**存量数据零降级**，无三字段时的输出与 12.6 **逐字节相同** |
+| **要不要大模型自动解析旧 description？** | **不做**。模型编造的三字段「看起来像迁移过了」，比不迁移更危险；工程成本 ≥ 8 文件且跨三层。替代路径（弹窗内「从描述生成结构化字段」按钮）登记 Backlog |
+| **文档推导要不要产出三字段？** | **要**——这是「大幅提升比对准确率」的真正来源（多数基线是推导出来的，不是手敲的） |
+| **审核快照存不存三字段？** | **存**（`_collect_structure` 三层各加三键），但**审核树 UI 本期不展示**（登记 Backlog） |
+| **后端接口要改吗** | **要改**：六个写接口接受三字段、三个读接口返回三字段（`ReviewTreeNode` 顺带）。**零新增接口、零新增错误码** |
+| **`ModuleCreate` 有 `extra="allow"` 吗？** | **没有**（`schemas.py:59-62`）——多出的字段会被 Pydantic **静默忽略**。所以它**必须显式声明**三字段，否则前端传了也不生效 |
+| **既有测试会被打破吗？** | 只有 **3 处**迁移 head 断言（`assert row[0] == "0028"`）必须改——与 12.5 期先例一致。其余**一条不动**（详见 spec.md §7.2 逐条核对） |
+
+### 文件数预算（用户红线：单次改动 ≤ 5）
+
+| 任务 | 代码文件数 | 文件清单 |
+|---|---|---|
+| **T151** | 4 | `0029_structured_description.py`（新）、`0030_derive_structured_template.py`（新）、`app/models/baseline.py`（改）、`app/models/baseline_derive.py`（改） |
+| **T152** | 3 | `app/baselines/schemas.py`（改）、`app/baselines/service.py`（改）、`app/baselines/router.py`（改） |
+| **T153** | 3 | `app/baselines/derive.py`（改）、`app/llm/mock.py`（改）、`app/baselines/service.py`（改） |
+| **T154** | 1 | `app/incremental/context.py`（改） |
+| **T155** | 2 | `app/incremental/context2b.py`（改）、`app/incremental/second_pass.py`（改） |
+| **T156** | 3 | `web/src/api/index.ts`（改）、`web/src/pages/ProjectBaselineTreeDialogs.tsx`（改）、`web/src/pages/ProjectBaselineTree.tsx`（改） |
+| **T157** | 2 | `web/src/pages/BaselineDetailPanel.tsx`（改）、`web/src/pages/baselineTreeNodes.tsx`（改） |
+| **T158** | 0 | 新建 e2e + 后端用例 + 文档回填 |
+
+> **测试文件不计入「代码文件」红线**（12.6 期起本项目一直这样计）。
+> T153 与 T152 都改 `app/baselines/service.py`——**按 hunk 精确拆分**，
+> 保证单个提交可独立运行（T152 不落库推导链路的改动，T153 一次做完）。
+
+---
+
+## 1. 执行约定
+
+1. **开跑前自检**：`.\.venv\Scripts\python.exe scripts\dev_check.py`，任一 `[FAIL]` 先修环境。
+2. **定向 → 全量 → e2e → 构建**：
+   - 定向：`.\.venv\Scripts\python.exe -m pytest tests\baselines -q`
+   - 全量：`.\.venv\Scripts\python.exe -m pytest -m "not e2e"`（**不能用 `-o addopts=`**）
+   - e2e：`.\.venv\Scripts\python.exe scripts\run_e2e.py`
+   - 构建：`cd web; npm run build; npm run lint`
+3. **用例命名**：后端 `test_ac_<AC号>_<场景>`，e2e `test_ac_<AC号>_<场景>_ui`。
+4. **零真实 socket**：测试不得出现 `requests` / `urlopen` / `socket.socket`。
+5. **既有测试零改动**（除 spec §7.1 的 3 处迁移 head 断言）：
+   既有 1586 条 pytest + 79 条 e2e **一条不删、不改断言**。
+   > 若实现过程中发现某条既有断言真的破了，**先停下来向用户说明**，
+   > 确认是"契约真的变了"还是"实现写错了"，**严禁静默改断言**。
+6. **后端红线**：`app/baselines/service.py` 的**既有判定逻辑与错误码**不动；
+   `app/incremental/engine.py` **零改动**；`app/llm/mock.py` **只改 `[DERIVE_SYSTEM]` 分支**。
+7. **05 期判定逻辑不动**：字段校验、标签分类、越界丢弃（AC-79）、错误码全部原样。
+   本期只改「喂给模型什么」。
+8. **前端依赖不新增**：`web/package.json` 不动。
+9. **前台必须真点**：前端任务结束在浏览器走一遍，截图落 `.screenshots/<任务号>/`，文件名含 AC 编号。
+10. **强制节点汇报**：每个任务做完**停下汇报**，等用户确认再继续下一个——
+    **严禁一次性把所有任务做完**。
+
+---
+
+## 2. 任务拆分
+
+### T151 表结构：四张表各加三列 + 推导模板升级
+
+**前置**：`dev_check.py` 全 `[ OK ]`。
+
+**产出**（4 个代码文件）
+
+- `migrations/versions/0029_structured_description.py`（新建）：
+  - `revision = "0029"` / `down_revision = "0028"`
+  - 四张表各加三列（`ui_elements` / `constraints` / `expected_results`，
+    全部 `String(500)` 可空、**无 `server_default`**）
+  - 表：`baseline_modules` / `baseline_functions` / `baseline_feature_points` /
+    `baseline_derive_candidates`
+  - downgrade **严格反序**（先候选表，列按 `expected_results` → `constraints` → `ui_elements`）
+  - docstring 要写清「为什么加列不建扩展表」与「为什么不需要 `server_default` 回填」
+- `migrations/versions/0030_derive_structured_template.py`（新建）：
+  - `revision = "0030"` / `down_revision = "0029"`
+  - 把 `document_parse` 模板的 `system_prompt` 升级为带三字段的输出契约，
+    **`version_no` +1**
+  - **`OLD_SYSTEM_PROMPT` 必须从 `0020_baseline_derive.py:38-49` 一字不差复制**
+    （迁移用 `WHERE system_prompt = :old` 精确匹配，对不上会**静默不更新**）
+  - downgrade 反向改回并 `version_no` -1
+- `app/models/baseline.py`（改）：`BaselineModule` / `BaselineFunction` /
+  `BaselineFeaturePoint` 三个模型各加三列（`Mapped[str | None]`，
+  `String(500)` 可空，带中文 `comment`）
+- `app/models/baseline_derive.py`（改）：`BaselineDeriveCandidate` 加三列
+
+**验证**
+
+```powershell
+.\.venv\Scripts\python.exe -m alembic upgrade head
+.\.venv\Scripts\python.exe -m alembic downgrade 0028
+.\.venv\Scripts\python.exe -m alembic upgrade head
+.\.venv\Scripts\python.exe -m alembic current
+.\.venv\Scripts\python.exe -m pytest tests\baselines -q
+```
+
+> **实跑核对**（不是只看迁移成功）：
+> ① 查 `information_schema.columns` 确认四张表各有三列且 `IS_NULLABLE='YES'`；
+> ② **存量行的三列全为 `NULL`**（零数据迁移）；
+> ③ `0030` 之后 `prompt_templates` 里 `document_parse` 模板的
+> `version_no` **变成 2**、正文含新契约；
+> ④ 往返后 head 回到 `0030`、结构无损。
+
+---
+
+### T152 后端：写接口 + 读接口 + 快照
+
+**前置**：T151 完成。
+
+**产出**（3 个代码文件）
+
+- `app/baselines/schemas.py`（改）：
+  - 六个写模型各加三字段：`ModuleCreate` / `ModuleUpdate` / `FunctionCreate` /
+    `FunctionUpdate` / `FeaturePointCreate` / `FeaturePointUpdate`
+  - **注意 `ModuleCreate` 没有 `extra="allow"`**——必须显式声明，否则字段被静默忽略
+  - 四个读模型各加三字段：`ModuleOut` / `FunctionOut` / `FeaturePointOut` /
+    `ReviewTreeNode`
+- `app/baselines/service.py`（改）：
+  - 六个 create/update 各加三个参数，**写库口径与 `description` 完全对齐**
+    （创建直传；更新 `if x is not None` → 不传 = 不改；传空串 = 写空串；不 strip）
+  - **`update_function` 的 `content_changed` 要把三字段算进去**
+    → 改三字段 `version_no` +1
+  - 六个列表接口的 items dict 加三个键
+  - `_collect_structure` 三层各加三个键（快照存三字段）
+  - 审计的 `before_data` / `after_data` 加三字段
+- `app/baselines/router.py`（改）：
+  - 六个写接口各加三行传参
+  - **逐字段构造 `ModuleOut` / `FunctionOut` / `FeaturePointOut` 的地方各加三行**
+    （`ModuleOut(**item)` 这种展开写法**零改动**）
+
+> **红线**：`app/baselines/` 的**既有判定逻辑、错误码、校验顺序**
+> （`404 → 409 → 403 → 400`）**一个字节不动**。本期零新增错误码。
+
+**验证**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\baselines -q
+.\.venv\Scripts\python.exe -m pytest -m "not e2e"
+```
+
+> **实跑核对**：写一个带三字段的功能 → 读回逐字一致；
+> 只传 `constraints` 做局部更新 → 其余两字段**保持原值**；
+> 改 `constraints` → `version_no` 从 1 变 2 且审计里有前后值。
+
+---
+
+### T153 后端：文档推导产出结构化字段
+
+**前置**：T152 完成。
+
+**产出**（3 个代码文件）
+
+- `app/baselines/derive.py`（改）：
+  - `_normalize_node` 解析 `ui_elements` / `constraints` / `expected_results`，
+    **复用 `_clip`**（strip → 空串转 `None` → 截断到 `MAX_DESCRIPTION_LEN`）
+- `app/llm/mock.py`（改）：
+  - `[DERIVE_SYSTEM]` 分支的返回体**加**三个字段，既有键**一个不动**
+- `app/baselines/service.py`（改）：
+  - 候选落库带上三字段
+  - 三处 adopt 分支写入结构表（模块 `:2837` / 功能 `:2711` / 功能点 `:2745`）
+  - **`reuse` 分支不写三字段**（复用时不该被候选覆盖）
+
+> **红线**：`app/llm/mock.py` 的**其余七个分支一个字节不动**；
+> `app/llm/` 的其他文件零改动。
+
+**验证**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\baselines -q
+.\.venv\Scripts\python.exe -m pytest -m "not e2e"
+```
+
+> **实跑核对**：跑一次「从文档推导基线」，确认候选带三字段；
+> 采纳后结构表实体三字段**逐字一致**。
+
+---
+
+### T154 后端：05 期第一遍清单分项渲染
+
+**前置**：T151 完成（表结构必须先有，否则 `select` 不到新列）。
+
+**产出**（1 个代码文件）
+
+- `app/incremental/context.py`（改）：
+  - `BaselineTarget` 加三个字段——**带默认值且放末尾**
+    （`BaselineTarget(name=..., description=...)` 照常可用，dataclass 相等性不变）
+  - `baseline_index` 的 SELECT 多取三列，**key 集合完全不变**
+  - 新增 `STRUCTURED_LABELS` 与 `_structured_parts()`
+  - `_target_line` 分三种形态渲染：
+    - 有结构化字段 → `—— 界面元素：xxx；约束条件：yyy`
+    - 无结构化字段、有 `description` → `—— <description>`（**12.6 原形态，逐字节相同**）
+    - 全空 → `—— 未填写描述`（**12.6 原形态**）
+    - 有结构化字段、也有 `description` → `—— <三字段>；补充：<description>`
+  - 新增 `BASELINE_BRIEF_MAX_RATIO_WITH_STRUCTURED = 0.2`（第三档）；
+    **保留** `BASELINE_BRIEF_MAX_RATIO = 0.4` 与
+    `BASELINE_BRIEF_MAX_RATIO_WITH_DESC = 0.25` 不变
+  - 兜底截断逻辑**零改动**（`split(" —— ")[0]` 仍取到「类型#id 名字」）
+
+> **红线**：`app/incremental/engine.py` **零改动**；
+> `app/incremental/context.py` **不得 import `app.baselines.service`**
+> （循环依赖），只能 import `app.baselines.approval`。
+> AC-79 的 `key not in index` 语义**完全不变**。
+
+**验证**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\incremental -q
+.\.venv\Scripts\python.exe -m pytest tests\baselines -q
+```
+
+> **实跑核对**：跑一次第一遍，**把实际发给模型的 `user` prompt 打出来看**：
+> ① 有三字段的行是分项形态；
+> ② **无三字段的行与 12.6 逐字节相同**；
+> ③ 章节正文**没被清单挤没**（预算降到 0.2 后仍有余量）。
+
+---
+
+### T155 后端：05 期第二遍 prompt 带三字段
+
+**前置**：T154 完成。
+
+**产出**（2 个代码文件）
+
+- `app/incremental/context2b.py`（改）：
+  - `build_user_prompt` 增加 `structured` 参数（`Iterable[tuple[str, str]]`）
+  - 新增三行锚点：`## 目标界面元素：` / `## 目标约束条件：` / `## 目标预期结果：`
+  - **锚点行 `## {target_label}：{name}` 一字不改**（既有断言依赖）
+  - 三字段为空则**该行不出现**（与 12.6 的「无描述则不出现」同构）
+  - 截断复用 `MAX_DESCRIPTION_IN_PROMPT = 200`——**不改名、不改值**
+- `app/incremental/second_pass.py`（改）：
+  - 新增 `_structured_pairs()`，把目标的三字段转成 `[(label, value)]`
+  - `run_point_pass` 把 `structured=` 传给 `build_user_prompt`
+  - **`PointIndex.names` 类型不变**（`dict[key, str]`），
+    扩展信息走 12.6 已有的并行字段 `targets`
+
+> **父级上下文不带三字段**——父级的作用是定位上下文，不是判断依据。
+> 全带会让 prompt 长度翻三倍，`max_chars` 一超就截掉关联章节摘要（那才是证据）。
+
+**验证**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\incremental -q
+.\.venv\Scripts\python.exe -m pytest -m "not e2e"
+```
+
+> **实跑核对**：跑一次第二遍，把实际 prompt 打出来看：
+> ① 锚点行没变；② 三行都在；③ **关联章节摘要还在**（没被三字段挤掉）。
+
+---
+
+### T156 前端：表单录入三字段
+
+**前置**：T152 完成（后端接口先要能收）。
+
+**产出**（3 个代码文件）
+
+- `web/src/api/index.ts`（改）：
+  - 三个 interface 各加三字段：`BaselineModule` / `BaselineFunction` /
+    `BaselineFeaturePoint`
+  - 六个 body 类型加三字段（body 是内联匿名对象，**原样透传，无字段映射**）
+- `web/src/pages/ProjectBaselineTreeDialogs.tsx`（改）：
+  - `NameDescFormValues` 加三个可选字段
+  - **三个弹窗各加三个 `Input.TextArea`**（`rows={2}` + `maxLength={500}`），
+    label 固定「界面元素」「约束条件」「预期结果」，placeholder 带示例
+  - **`description` 下移到最后**，label 改「补充说明」
+  - **既有按钮与 testid 一个不动**；`stopPropagation` 逻辑不动
+  - 功能点弹窗**没有 `editing` 参数**（现状）→ 它的 `useEffect` 不用改
+- `web/src/pages/ProjectBaselineTree.tsx`（改）：
+  - 三个 submit 函数各加三字段（`?? null`，与既有 `description` 同款）
+
+> **新 testid**：`baseline-form-ui-elements` / `baseline-form-constraints` /
+> `baseline-form-expected-results`
+>
+> **既有 e2e 安全**：`description` 的 label 从「描述」改成「补充说明」——
+> 已逐条核对，**既有 12 条基线 e2e 没有一条定位「描述」输入框**
+> （唯一命中 `textarea` 的是 `test_baselines_ui.py:275` 的「备注」框，属清除标签弹窗）。
+
+**验证**
+
+```powershell
+cd web; npm run build; npm run lint
+.\.venv\Scripts\python.exe scripts\run_e2e.py -k baselines
+```
+
+> **实跑核对**：在浏览器里实际填一次三个框 → 保存 → 重开编辑弹窗，
+> 确认**三个值都回填**；再打开一个存量对象（三字段全空），
+> 确认三个框都是空的、**不报错**、保存后原值不变。
+
+---
+
+### T157 前端：详情面板与树节点展示三字段
+
+**前置**：T156 完成。
+
+**产出**（2 个代码文件）
+
+- `web/src/pages/BaselineDetailPanel.tsx`（改）：
+  - 三层各加三行（`Descriptions` 的 label + 值），**值为空则整行不显示**
+  - 新增 `StructuredText` 组件（`whiteSpace: pre-wrap`，不截断）
+  - `description` 的 label 改「补充说明」
+  - **值不用 `Tag`**（Tag 会挤成一行的省略；label 用 `Descriptions` 自带样式）
+- `web/src/pages/baselineTreeNodes.tsx`（改）：
+  - `DescriptionBrief` 的取值优先级：`description` > （界面元素 + 约束条件）
+  - **既有 testid `baseline-node-desc-{type}-{id}` 不变**
+  - **既有按钮与 `stopPropagation` 一个字节不动**
+
+> **新 testid**：`baseline-detail-ui-elements` / `baseline-detail-constraints` /
+> `baseline-detail-expected-results`
+>
+> **既有 e2e 安全**：`test_baseline_detail_ui.py` 的三处
+> `to_have_text(DESC)` **逐字**断言作用在 `baseline-detail-description` 上——
+> 那个 testid 与语义**都不变**（仍渲染 `description`），断言继续成立。
+> 详情面板新增内容**不含 `#`、不含裸 id**（`assert "#" not in panel_text` 不破）。
+
+**验证**
+
+```powershell
+cd web; npm run build; npm run lint
+.\.venv\Scripts\python.exe scripts\run_e2e.py -k baseline
+```
+
+> **实跑核对**：浏览器里点一个三字段齐全的功能 →
+> 详情面板出现「界面元素」「约束条件」「预期结果」三行且逐字正确；
+> 只填一个字段的对象 → 另两行**不出现**；
+> `description` 有值 → 「补充说明」行显示它。
+> 截图落 `.screenshots/T157/`。
+
+---
+
+### T158 e2e + 后端用例落库 + 收尾回填
+
+**前置**：T151 ~ T157 完成。
+
+**产出**（**0 个代码文件**）
+
+- `tests/baselines/test_structured_description.py`（新建）：
+  - AC-249（写读接口 / 局部更新 / 不传 = 不改）/ AC-250（`version_no` + 审计）/
+    快照存三字段 / 审核树带三字段
+- `tests/baselines/test_derive_structured.py`（新建）：AC-254（推导 + 采纳）
+- `tests/incremental/test_structured_prompt.py`（新建）：
+  - AC-255（第一遍分项渲染 / 回退逐字节相同 / 预算第三档）/
+    AC-256（第二遍三行 / 锚点不变 / 无三字段时不出现）/
+    AC-257（**越界丢弃不变**）
+- `tests/e2e/test_baseline_structured_ui.py`（新建）：
+  - AC-251（详情展示三字段）/ AC-252（空值整行不显示）/
+    AC-253（表单录入与回填）/ AC-248（迁移后存量行为不变）
+- `tests/incremental/test_chapter_link_migration.py`（改）：head 断言 `0028` → `0030`
+- `tests/incremental/test_chapter_link_review_migration.py`（改）：同上
+- `tests/process_baselines/test_migration.py`（改）：同上
+- 文档回填：`PROGRESS.md`（§2 / §3 / §6 Backlog）+ `specs/验证约定.md`（§1 + §5.18）+
+  `README.md`（测试条数）+ `specs/12.7-structured-description/收官总结.md`（新建）
+
+> **这 3 处既有断言的改动是本期唯一允许改的既有测试**——
+> 改的是「迁移到哪了」这个事实，与 12.5 期把 head 从 `0027` 改成 `0028` 的先例一致。
+> **不是业务断言的变更。**
+
+**验证**
+
+```powershell
+.\.venv\Scripts\python.exe scripts\run_e2e.py -k baseline
+.\.venv\Scripts\python.exe scripts\run_e2e.py                 # e2e 全量
+.\.venv\Scripts\python.exe -m pytest -m "not e2e"            # 后端全量
+cd web; npm run build; npm run lint
+```
+
+---
+
+## 3. 任务依赖
+
+```
+T151（表结构 + 模板）
+  │
+  ├──→ T152（写/读接口 + 快照）──→ T153（文档推导）
+  │                                    │
+  │                                    └──→ （独立可验）
+  ├──→ T154（05 第一遍）──→ T155（05 第二遍）
+  │
+  └──→ T156（前端表单）──→ T157（前端展示）
+
+以上四条链汇合 → T158（用例落库 + 收尾）
+```
+
+> **T153 / T154 / T156 相对独立**，但 `run_e2e.py` 会起服务占用端口，
+> **同一时刻只跑一个 e2e 任务**。
+
+---
+
+## 4. 红线自检清单（每任务完成时逐条核对）
+
+| # | 红线 | 怎么验 |
+|---|---|---|
+| 1 | **AC-79 越界丢弃口径不变** | 新用例断言 `INCREMENTAL_TARGET_OUT_OF_BASELINE` 仍生效；`baseline_index` 的 **key 集合不变** |
+| 2 | **`PointIndex.names` 类型未变** | `git diff app/incremental/second_pass.py` 中 `names:` 行不变 |
+| 3 | **`app/incremental/engine.py` 零改动** | `git diff --stat app/incremental/engine.py` 为空 |
+| 4 | **`app/incremental/context.py` 不 import `app.baselines.service`** | `grep "from app.baselines" app/incremental/context.py` 只有 `approval` |
+| 5 | **05 期第一遍无三字段时输出逐字节同 12.6** | 新用例断言 `brief == "- 功能#10096 用户扫码登录 —— 包含用户名/密码/登录按钮，仅支持手机号"` |
+| 6 | **05 期第二遍锚点行未变** | 新用例断言 `"## 功能点：提交订单" in call.user` |
+| 7 | **`description` 列零改动** | `git diff app/models/baseline.py` 只应看到**新增**三列，`description` 行不动 |
+| 8 | **既有判定逻辑与错误码零改动** | `git diff app/baselines/service.py` 的**删除行**只应是「加参数、加键、加条件」相关的行，无逻辑重写 |
+| 9 | **零新增错误码** | `git diff app/baselines/` 里不出现新的错误码字面量 |
+| 10 | **写接口校验顺序不变** | `404 → 409 → 403 → 400` 的顺序不动 |
+| 11 | **`app/llm/mock.py` 只改 derive 分支** | `git diff app/llm/mock.py` 的改动只在 `DERIVE_DEFAULT_RESPONSE` 块内 |
+| 12 | **既有测试零改动**（除 3 处迁移 head 断言） | `git diff tests/` 只应出现**新建**文件 + 3 处 head 断言 |
+| 13 | **树的既有按钮与 `stopPropagation` 一个字节没动** | `git diff -U0 web/src/pages/baselineTreeNodes.tsx` 的**删除行只有 import/签名相关**，其余全是新增 |
+| 14 | **既有 `baseline-detail-description` testid 与语义不变** | e2e 三处 `to_have_text(DESC)` 继续成立 |
+| 15 | **详情面板不出现 `#` 与裸 id** | e2e 的 `assert "#" not in panel_text` 继续成立 |
+| 16 | **前端零新依赖** | `git diff web/package.json` 为空 |
+| 17 | **`web/src/pages/baselineMeta.ts` 零改动** | `git diff --stat web/src/pages/baselineMeta.ts` 为空 |
+| 18 | **每任务改动文件 ≤ 5** | `git diff --stat` 数一下 |
+| 19 | **零真实 socket** | 全量 pytest 无网络访问 |
+| 20 | **表结构不新建扩展表** | `git diff --stat migrations/` 只应看到 0029 / 0030 两个新文件，**无 `CREATE TABLE`** |
+
+---
+
+## 5. 验证记录
+
+| 任务 | 验证命令 | 结果 |
+|---|---|---|
+| T151 | | |
+| T152 | | |
+| T153 | | |
+| T154 | | |
+| T155 | | |
+| T156 | | |
+| T157 | | |
+| T158 | | |
+
+---
+
+## 6. 实施中调整的地方（与原计划有出入，以本节为准）
+
+| # | 原计划 | 实际做法 | 原因 |
+|---|---|---|---|
+| | | | |

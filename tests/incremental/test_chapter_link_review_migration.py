@@ -149,8 +149,8 @@ def test_ac_229_status_unknown_value_rejected(db: Session):
     db.rollback()
 
 
-def test_migration_head_is_0028(db: Session):
-    """迁移 head 是 `0028`（0026 数据层 + 0027 模板层 + 0028 评审状态层）。"""
+def test_migration_head_is_0030(db: Session):
+    """迁移 head 是 `0030`（0026 数据层 + 0027 模板层 + 0028 评审状态层 + 0029 表结构层 + 0030 推导模板层）。"""
     row = db.execute(text("SELECT version_num FROM alembic_version")).first()
     assert row is not None
-    assert row[0] == "0028"
+    assert row[0] == "0030"
