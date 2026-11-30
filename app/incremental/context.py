@@ -51,16 +51,35 @@ BASELINE_BRIEF_MAX_RATIO = 0.4
 # 否则章节正文（模型判断的依据）会被挤没。
 BASELINE_BRIEF_MAX_RATIO_WITH_DESC = 0.25
 
+# 清单里**有结构化字段**时的比例上限：三个结构化字段让每行长度翻数倍，
+# 必须再降一档，否则章节正文（模型判断的依据）会被挤没。
+BASELINE_BRIEF_MAX_RATIO_WITH_STRUCTURED = 0.2
+
+# 三个结构化字段的属性名与展示名（渲染顺序即此顺序）。
+# 第一遍清单、第二遍 prompt、prompt 组装三处共用这一份定义——
+# 避免三处各写一份、漂移。
+STRUCTURED_LABELS = (
+    ("ui_elements", "界面元素"),
+    ("constraints", "约束条件"),
+    ("expected_results", "预期结果"),
+)
+
 
 @dataclass(frozen=True)
 class BaselineTarget:
-    """基线目标：名字 + 描述。
+    """基线目标：名字 + 描述 + 三个结构化字段。
 
-    描述是**可选上下文**，不是判定依据——AC-79 的越界丢弃只看
-    key 在不在索引里，与描述无关。
+    描述与结构化字段都是**可选上下文**，不是判定依据——AC-79 的越界丢弃只看
+    key 在不在索引里，与它们无关。
+
+    三个新字段**带默认值且放在末尾**：`BaselineTarget(name=..., description=...)`
+    这种既有构造照常可用，dataclass 的相等性语义也不变（既有断言依赖）。
     """
     name: str
     description: str | None = None
+    ui_elements: str | None = None
+    constraints: str | None = None
+    expected_results: str | None = None
 
 
 @dataclass(frozen=True)
@@ -92,21 +111,47 @@ def _as_target(value: BaselineTarget | str) -> BaselineTarget:
     return BaselineTarget(name=value)
 
 
+def _structured_parts(target: BaselineTarget) -> list[str]:
+    """目标的结构化字段 → `["界面元素：xxx", "约束条件：yyy"]`（只含有值的项）。
+
+    空字段**不渲染**——模型看到「约束条件：未填写」会误判成
+    「这个功能没有约束」。空 = 不出现，模型就知道这一项没填。
+    """
+    parts = []
+    for attr, label in STRUCTURED_LABELS:
+        value = getattr(target, attr, None)
+        if value:
+            parts.append(f"{label}：{value}")
+    return parts
+
+
 def _brief_ratio(targets: Mapping[tuple[str, int], BaselineTarget]) -> float:
-    """清单的预算比例：清单里有描述就降档。"""
+    """清单的预算比例：结构化字段 > 描述 > 什么都没有。"""
+    if any(_structured_parts(target) for target in targets.values()):
+        return BASELINE_BRIEF_MAX_RATIO_WITH_STRUCTURED
     if any(target.description for target in targets.values()):
         return BASELINE_BRIEF_MAX_RATIO_WITH_DESC
     return BASELINE_BRIEF_MAX_RATIO
 
 
 def _target_line(target_type: str, target_id: int, target: BaselineTarget) -> str:
-    """一行基线目标：`- 功能#10096 名字 —— 描述`。
+    """一行基线目标。
 
-    描述**追加在名字之后同一行**（不换行另起一段）：
-    换行会让描述行插在下一个目标行中间，渲染顺序失控。
+    12.6 形态：`- 功能#10096 名字 —— 描述`
+    12.7 形态：`- 功能#10096 名字 —— 界面元素：xxx；约束条件：yyy`
+
+    **描述与结构化字段都追加在名字之后同一行**（不换行另起一段）：
+    换行会让明细行插在下一个目标行中间，渲染顺序失控。
     """
     label = "功能" if target_type == "function" else "功能点"
     head = f"- {label}#{target_id} {target.name}"
+    parts = _structured_parts(target)
+    if parts:
+        text = "；".join(parts)
+        # 三字段与补充说明同时存在时都保留——信息不丢。
+        if target.description:
+            text += f"；补充：{target.description}"
+        return f"{head} —— {text}"
     if not target.description:
         return f"{head} —— 未填写描述"
     return f"{head} —— {target.description}"
@@ -191,8 +236,8 @@ def baseline_index(
     与快照冻结口径一致：归档模块及其下功能、功能点都不参与。
     这份索引就是 AC-79 的判定依据——目标不在索引里即越界。
 
-    **key 集合与改造前完全一致**，只是 value 从纯名字变成「名字 + 描述」，
-    所以越界判定、审核驳回过滤等逻辑都不受影响。
+    **key 集合与改造前完全一致**，只是 value 从纯名字变成
+    「名字 + 描述 + 三个结构化字段」，所以越界判定、审核驳回过滤等逻辑都不受影响。
     """
     module_ids = list(
         session.scalars(
@@ -210,6 +255,9 @@ def baseline_index(
             BaselineFunction.id,
             BaselineFunction.name,
             BaselineFunction.description,
+            BaselineFunction.ui_elements,
+            BaselineFunction.constraints,
+            BaselineFunction.expected_results,
         ).where(
             BaselineFunction.project_id == project_id,
             BaselineFunction.status == "active",
@@ -217,17 +265,33 @@ def baseline_index(
         )
     ).all()
     index: dict[tuple[str, int], BaselineTarget] = {
-        ("function", function_id): BaselineTarget(name=name, description=description)
-        for function_id, name, description in functions
+        ("function", function_id): BaselineTarget(
+            name=name,
+            description=description,
+            ui_elements=ui_elements,
+            constraints=constraints,
+            expected_results=expected_results,
+        )
+        for (
+            function_id,
+            name,
+            description,
+            ui_elements,
+            constraints,
+            expected_results,
+        ) in functions
     }
 
-    function_ids = [function_id for function_id, _, _ in functions]
+    function_ids = [function_id for function_id, _, _, _, _, _ in functions]
     if function_ids:
         points = session.execute(
             select(
                 BaselineFeaturePoint.id,
                 BaselineFeaturePoint.name,
                 BaselineFeaturePoint.description,
+                BaselineFeaturePoint.ui_elements,
+                BaselineFeaturePoint.constraints,
+                BaselineFeaturePoint.expected_results,
             ).where(
                 BaselineFeaturePoint.project_id == project_id,
                 BaselineFeaturePoint.status == "active",
@@ -237,9 +301,20 @@ def baseline_index(
         index.update(
             {
                 ("feature_point", point_id): BaselineTarget(
-                    name=name, description=description
+                    name=name,
+                    description=description,
+                    ui_elements=ui_elements,
+                    constraints=constraints,
+                    expected_results=expected_results,
                 )
-                for point_id, name, description in points
+                for (
+                    point_id,
+                    name,
+                    description,
+                    ui_elements,
+                    constraints,
+                    expected_results,
+                ) in points
             }
         )
 
@@ -325,6 +400,8 @@ def baseline_parents(
 __all__ = [
     "BASELINE_BRIEF_MAX_RATIO",
     "BASELINE_BRIEF_MAX_RATIO_WITH_DESC",
+    "BASELINE_BRIEF_MAX_RATIO_WITH_STRUCTURED",
+    "STRUCTURED_LABELS",
     "BaselineTarget",
     "ParentContext",
     "baseline_index",
