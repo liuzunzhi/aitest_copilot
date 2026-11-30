@@ -300,12 +300,13 @@ T145（详情面板）──→ T146（树节点 entity + 摘要）──→ T14
 | 7 | **`app/llm/mock.py` 零改动** | `git diff --stat app/llm/` 为空 |
 | 8 | **既有测试零改动** | `git diff tests/` 只应出现**新建**文件，无既有文件被修改 |
 | 9 | **树的既有按钮与 testid 全在** | e2e 8 条基线用例全绿 + 新增 AC-244 逐个断言 |
-| 10 | **`app/incremental/context.py` 不 import `app.baselines.service`** | `grep "from app.baselines" app/incremental/context.py` 只有 `approval` |
-| 11 | **前端零新依赖** | `git diff web/package.json` 为空 |
-| 12 | **`web/src/pages/baselineMeta.ts` 零改动** | `git diff --stat web/src/pages/baselineMeta.ts` 为空 |
-| 13 | **每任务改动文件 ≤ 5** | `git diff --stat` 数一下 |
-| 14 | **零真实 socket** | 全量 pytest 无网络访问 |
-| 15 | **内部 id 不进 UI** | 详情面板无 `#数字` / `source_document_id` 字样 |
+| 9 | **`app/incremental/context.py` 不 import `app.baselines.service`** | `grep "from app.baselines" app/incremental/context.py` 只有 `approval` |
+| 10 | **前端零新依赖** | `git diff web/package.json` 为空 |
+| 11 | **`web/src/pages/baselineMeta.ts` 零改动** | `git diff --stat web/src/pages/baselineMeta.ts` 为空 |
+| 12 | **每任务改动文件 ≤ 5** | `git diff --stat` 数一下 |
+| 13 | **零真实 socket** | 全量 pytest 无网络访问 |
+| 14 | **内部 id 不进 UI** | 详情面板无 `#数字` / `source_document_id` 字样 |
+| 15 | **树的既有按钮与 stopPropagation 一个字节没动** | `git diff -U0 web/src/pages/baselineTreeNodes.tsx` 的**删除行只有 2 行**（import 行 + 返回类型签名），其余全是新增 |
 
 ---
 
@@ -314,7 +315,7 @@ T145（详情面板）──→ T146（树节点 entity + 摘要）──→ T14
 | 任务 | 验证命令 | 结果 |
 |---|---|---|
 | T145 | `cd web; npm run build; npm run lint` | **构建通过**（`tsc -b` + `vite build` ✓ built in 1.71s）；**lint 0 errors / 36 warnings**（与 12.5 期同数，**零新增**——新文件无告警）；`tsc --listFiles` 确认 `BaselineDetailPanel.tsx` 已进编译程序 |
-| T146 | `cd web; npm run build; npm run lint` | 待填 |
+| T146 | `cd web; npm run build; npm run lint` + `run_e2e.py -k baselines` + 临时前台核对 | **构建通过**（✓ built in 1.67s）；**lint 0 errors / 36 warnings**（与基线同数，**零新增**）；**既有基线 e2e 10 passed**；临时前台核对 **1 passed**（三层摘要都渲染、8+2 个既有按钮全在、单行截断宽度 ≤245px、点「新增功能」仍正常弹窗）；截图 2 张落 `.screenshots/T146/` |
 | T147 | `cd web; npm run build; npm run lint` + `run_e2e.py -k baselines` | 待填 |
 | T148 | `pytest tests\incremental -q` + `pytest tests\baselines -q` | 待填 |
 | T149 | `pytest tests\incremental -q` + 全量 pytest | 待填 |
@@ -330,3 +331,6 @@ T145（详情面板）──→ T146（树节点 entity + 摘要）──→ T14
 | 2 | `DescriptionsItemType` 从 `antd` 根导入 | 改从 `antd/es/descriptions` 深导入 | 实读 `es/index.d.ts`：antd 根**只导出** `Descriptions` / `DescriptionsProps` / `DescriptionsRef`，**没有导出** `DescriptionsItemType` |
 | 3 | 详情面板的字段顺序：名称 → 描述 → … | **描述提到第一位**（`span: 2`） | antd 6 的 `useRow` 在一行内 `span` 之和超过 `column` 时会打 dev 警告（`Sum of column 'span' in a line not match 'column'`）。描述放第一位时它单独占满一行（`count` 正好等于 `column=2`，不触发警告），后续字段两两成行 |
 | 4 | `BaselineNodeEntity` 类型定义在 `baselineTreeNodes.tsx` | **改定义在 `BaselineDetailPanel.tsx`**，由它 `export` | T145 要能**独立编译**（不依赖 T146 的文件）。类型归属「被选中对象的消费方」——详情面板定义输入契约，树节点渲染只负责把原始对象挂上去 |
+| 5 | `DescriptionBrief` 定义在 `baselineTreeNodes.tsx`（plan.md §3.4 的示例代码） | **移到 `BaselineDetailPanel.tsx`** 并 export | 实测 lint 从 36 → **37 warnings**（新增 1 条 `react(only-export-components)`：该文件原本只导出非组件函数，混入组件定义后触发）。文件数红线不允许再开新文件，而 `BaselineDetailPanel.tsx` 里**已经有另一个描述渲染组件 `DescriptionText`**，两者语义同源，放一起最自然 |
+| 6 | 摘要用「手写 `textOverflow` 截断」 | 用 `Typography.Text` 的 `ellipsis` | antd 自带实现会加 `ant-typography-ellipsis-single-line` 类并配 `overflow:hidden` + `whiteSpace:nowrap` + `textOverflow:ellipsis`；手写容易漏类，样式与其它 antd 文本不一致 |
+| 7 | 摘要的 Tooltip 靠 `ellipsis` 内置 | **显式套 `<Tooltip>`** | antd 6 的 ellipsis 内置 Tooltip 只在**确实溢出**时启用（`isEllipsis` 为真）。显式套一层才能保证「截断时看全文」是确定行为。已实读 `@rc-component/tooltip/es/Tooltip.js`：用 `cloneElement` 实现，**不产生额外 DOM 包裹层**，树节点 DOM 结构不受影响 |
