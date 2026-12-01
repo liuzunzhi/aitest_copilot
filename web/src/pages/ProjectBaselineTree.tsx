@@ -118,32 +118,38 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
   /**
    * 右侧详情面板的容器（12.8 期 T162.5）。
    *
-   * 只用来在**切换树节点后把滚动位置复位**——树的节点多时，用户滚到底部
-   * 点一个节点，右侧内容已经换了，但页面还停在下半屏，
-   * 面板开头（标题、【来源】按钮、前几行字段）在视口外，
-   * 必须手动把页面拉回顶部才看得到。
+   * 它同时是**面板自己的滚动容器**：`position: sticky` + `max-height` +
+   * `overflow-y: auto`（见下方 return 里的 style）。
    */
   const panelRef = useRef<HTMLDivElement>(null)
 
   /**
-   * 切换节点后把详情面板的滚动位置归位。
+   * 切换节点后把**面板自己**的滚动位置归零。
    *
-   * **为什么不能只改 `scrollTop`**：右侧容器本身**不滚动**
-   * （`flex: 1 1 300px` + 内容撑高），真正滚动的是**页面**。
-   * 所以两步一起做：
-   * ① 容器自己有滚动条时先归零（防御性，当前布局下通常已是 0）；
-   * ② 用 `scrollIntoView` 把面板顶部拉进视口——这句才真正生效。
+   * **实测结论（别再改回 `scrollIntoView`）**：
+   * 用开发者工具把所有元素的 `overflow` / `scrollHeight` 打了一遍，
+   * 这页**没有任何内部滚动容器**——
+   * `html`（`document.scrollingElement`）是唯一的滚动者，
+   * 右侧 flex 容器与面板内部全是 `overflow: visible`，
+   * 先祖链（`.ant-card-body` / `.ant-tabs-*` …）也全是 `visible`。
    *
-   * **为什么用 `behavior: 'auto'`（瞬时）而不是 `'smooth'`**：
-   * 需求是「瞬间回到顶部」；而且平滑滚动会让元素在动画期间持续位移，
-   * 既有 e2e（`test_ac_240_241_244_detail_panel_ui` 会量树与面板的
-   * `bounding_box`）有可能读到动画中间帧。瞬时滚动没有这个风险。
+   * 所以：
+   * - 「给内部 div 设 `scrollTop = 0`」在**原结构下是空操作**；
+   * - `scrollIntoView` 会去滚**整页**，把左侧树一起滚走——
+   *   用户反而看不见自己刚点的是哪个节点（这是第一版的错误做法）。
+   *
+   * **现在的做法**：先让面板自己成为滚动容器
+   * （容器 style 里的 `sticky` + `maxHeight` + `overflowY: auto`），
+   * 于是 ① 页面向下滚时面板贴在视口里、左树照常滚，互不干扰；
+   * ② 面板内容超高时在**它自己内部**滚动；
+   * ③ 切换节点时只需把它的 `scrollTop` 归零，**页面纹丝不动**。
+   *
+   * 这里**只动 `panelRef.current.scrollTop`**，
+   * 绝不碰 `window` / `document.scrollingElement`。
    */
   const resetPanelScroll = useCallback(() => {
     const panel = panelRef.current
-    if (!panel) return
-    panel.scrollTo({ top: 0 })
-    panel.scrollIntoView({ block: 'start', behavior: 'auto' })
+    if (panel) panel.scrollTop = 0
   }, [])
 
   const reload = useCallback(async () => {
@@ -696,7 +702,21 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
 
         <div
           ref={panelRef}
-          style={{ flex: '1 1 300px', minWidth: 280, minHeight: 200 }}
+          style={{
+            flex: '1 1 300px',
+            minWidth: 280,
+            minHeight: 200,
+            // 12.8 期 T162.5：让面板自己成为滚动容器（理由见 resetPanelScroll 的注释）。
+            // `sticky` + `maxHeight` + `overflowY` 三者缺一不可：
+            // - sticky：页面向下滚时面板贴在视口里，左树照常滚，互不干扰；
+            // - maxHeight：面板比视口还高时留出边界，否则底部内容永远够不着；
+            // - overflowY：让超高内容在面板内部滚动，而不是把整页撑长。
+            position: 'sticky',
+            top: 8,
+            alignSelf: 'flex-start',
+            maxHeight: 'calc(100vh - 16px)',
+            overflowY: 'auto',
+          }}
         >
           <BaselineDetailPanel selected={selected} documentNames={documentNames} />
         </div>

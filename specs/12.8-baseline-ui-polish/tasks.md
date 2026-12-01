@@ -189,6 +189,10 @@ git diff --stat migrations/ app/models/ app/incremental/ app/process_baselines/
 > 左侧树节点多、滚到底部点节点时，右侧详情已切换，但页面滚动条还停在下面，
 > 面板开头（标题、【来源】按钮、前几行字段）在视口外，**必须手动拉回顶部**才看得到。
 > 用户要求「直接加到任务中并立即执行，只跑 build，不跑全量 e2e」。
+>
+> **⚠️ 第一版做反了，已返工**：第一版用 `scrollIntoView` 把面板拉进视口，
+> 结果**整页被拽回顶部、左树一起滚走**，用户反而看不见刚点的是哪个节点。
+> 用户当场打回，要求「绝对不要让整个页面滚动」。
 
 **前置**：无（与 T162 无依赖）。
 
@@ -196,15 +200,17 @@ git diff --stat migrations/ app/models/ app/incremental/ app/process_baselines/
 
 | 文件 | 改动 |
 |---|---|
-| `web/src/pages/ProjectBaselineTree.tsx` | 加 `panelRef`（挂右栏容器）；新增 `resetPanelScroll()`（容器 `scrollTo({top:0})` + `scrollIntoView({block:'start'})`）；`Tree` 的 `onSelect` 在 `setSelected` 之后调用它 |
+| `web/src/pages/ProjectBaselineTree.tsx` | ① 右栏容器改成**面板自己的滚动容器**（`position: sticky` + `maxHeight: calc(100vh - 16px)` + `overflowY: auto` + `alignSelf: flex-start`）；② `panelRef` 挂该容器；③ `resetPanelScroll()` 只写 `panel.scrollTop = 0`，**不碰 window**；④ `Tree` 的 `onSelect` 在 `setSelected` 之后调用它 |
 
-**关键技术判断**
+**关键技术判断（返工后定稿）**
 
 | 问题 | 结论 |
 |---|---|
-| 能不能只改容器的 `scrollTop` | **不能**。右栏容器 `flex: 1 1 300px` 且内容撑高，**它自己不滚动**，真正滚动的是页面。必须 `scrollIntoView` 把容器顶拉进视口 |
-| 用 `smooth` 还是瞬时 | **瞬时**（`behavior: 'auto'`）。需求原话是「瞬间回到顶部」；且平滑滚动期间元素持续位移，既有 e2e（`test_ac_240_241_244_detail_panel_ui` 会量树与面板的 `bounding_box`）可能读到动画中间帧。**这条要写进代码注释** |
-| 会不会破既有 e2e | `scrollIntoView` 只影响纵坐标；`test_ac_240` 的 `panel_box["x"] > tree_box["x"]` 不受影响，`abs(y 差) < 200` 因两者同步位移而保持成立 |
+| 滚动条到底在哪个元素上 | **先实测再改**：把所有元素的 `overflow` / `scrollHeight` 打了一遍，**没有任何内部滚动容器**——`html`（`document.scrollingElement`）是唯一滚动者，右栏 flex 容器、`baseline-detail-panel`、`.ant-card-body`、`.ant-tabs-*` 全是 `overflow: visible` |
+| 那能不能「给内部 div 设 scrollTop = 0」 | **原结构下是空操作**（没有可滚动容器）。必须先**让面板成为滚动容器**，`scrollTop = 0` 才有意义 |
+| 为什么**禁止** `scrollIntoView` | 它滚的是**整页**（`html`），会把左树一起滚走。用户明确要求「绝对不要让整个页面滚动」 |
+| 为什么 sticky + maxHeight + overflowY 三者缺一不可 | sticky：页面向下滚时面板贴视口；maxHeight：面板比视口高时留边界，否则底部够不着；overflowY：超高内容在面板内部滚，不把整页撑长 |
+| 会不会破既有 e2e | 选择器与文本断言全不受影响；唯一量坐标的 `test_ac_240_241_244_detail_panel_ui` 在页面未滚动时读 `bounding_box`，sticky 不改变自然位置，`x` 与 `y` 差均成立。**全量 e2e 回归留到 T163 统一跑** |
 
 **验证命令**
 
@@ -214,9 +220,12 @@ cd web; npm run build; npm run lint
 
 **实跑核对点**（按用户要求：**不跑全量 e2e**）
 
-- `npm run build` 通过；
+- `npm run build` 通过（1.55s）；
 - `npm run lint` 仍是 **36 warnings / 0 errors**（与 T159/T160/T161 基线持平）；
-- 手工：把树滚到底部点任一节点 → 页面瞬间回到面板顶部。
+- 浏览器实测（14 个模块的长树）：滚到页面底部（`windowScrollY=1574`）点最后一个节点
+  → `windowScrollY` **仍为 1574**、面板 `top=8` 在视口内、面板自身 `scrollTop=0`、标题切到「功能14」；
+- 面板超高场景（content 799 > client 784）：面板出现**自己的**滚动条，
+  切节点后 `panelScrollTop` 归零。
 
 ---
 
@@ -296,8 +305,11 @@ cd web; npm run build; npm run lint
 | T161 | 2026-12-01 | 气泡样式实测 | `placement="topRight"` + `maxWidth: 240` → 气泡折成两行、完整在视口内；截图 `.screenshots/T161/t161-tooltip-fullpage.png` |
 | T161 | 2026-12-01 | 文件行数 | `BaselineDetailPanel.tsx` **439 行**（T160 后一度到 514 行，拆分后回落）；新文件 75 / 72 行 |
 | T162 | 2026-12-01 | `run_e2e.py -k baseline_ui_polish` | **3 passed, 83 deselected**，exit 0，12.76s（AC-258/259 + AC-260 + AC-261/262） |
-| T162.5 | 2026-12-01 | `npm run build` | 通过（1.64s） |
+| T162.5 | 2026-12-01 | **返工记录** | 第一版用 `scrollIntoView` → 整页被拽回顶部、左树滚走，用户当场打回。已改为「面板自滚动 + sticky」，并实测确认 `html` 是原结构下唯一滚动者 |
+| T162.5 | 2026-12-01 | `npm run build`（返工后） | 通过（1.55s） |
 | T162.5 | 2026-12-01 | `npm run lint` | **36 warnings and 0 errors**（与 T159~T161 基线**持平**，零新增 warning） |
+| T162.5 | 2026-12-01 | 浏览器实测：长树（14 模块）滚到底 → 点最后一个节点 | `windowScrollY` **1574 → 1574（未动）**；面板 `top=8` 在视口内；面板 `scrollTop=0`；标题切到「功能14」。截图 `.screenshots/T162.5/after-click-bottom.png` |
+| T162.5 | 2026-12-01 | 浏览器实测：面板超高（799 > 784） | 面板出现**自己的**滚动条；切节点后 `panelScrollTop` **归零**、页面未因本功能产生位移（日志里的 `windowScrollY` 变化是 Playwright 点击前自动滚入目标元素所致，非本逻辑） |
 | T162.5 | 2026-12-01 | 未跑全量 e2e | 用户明确要求「只跑 build，不跑全量 e2e」；e2e 回归留到 T163 收尾统一跑 |
 | T163 | | | |
 
