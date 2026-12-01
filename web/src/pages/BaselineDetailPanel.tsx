@@ -26,6 +26,7 @@ import type {
   LabelType,
 } from '../api'
 import { LABEL_TYPE_META } from './baselineMeta'
+import StructuredPointList from './StructuredPointList'
 
 /** 被选中的树节点。
  *
@@ -101,33 +102,48 @@ function DescriptionText({ description }: { description: string | null }) {
  * **为什么单独一个组件而不是复用 `DescriptionText`**：
  * `DescriptionText` 的空值分支显示「未填写描述」，
  * 而三字段的空值分支是「整行不显示」——语义不同。
+ *
+ * **12.8 期**：值改成走 `StructuredPointList`——能拆成多条时逐条带序号渲染，
+ * 拆不出时**维持原来的单行纯文本**（保住既有 e2e 的逐字断言）。
  */
 function StructuredText({
   value,
   testId,
+  slug,
 }: {
   value: string
   testId: string
+  /** 字段短名，用于拼分点容器的 testid。 */
+  slug: string
 }) {
-  return (
-    <Typography.Text style={{ whiteSpace: 'pre-wrap' }} data-testid={testId}>
-      {value}
-    </Typography.Text>
-  )
+  return <StructuredPointList value={value} testId={testId} slug={slug} />
 }
 
 /** 三个结构化字段的 label 与 testid 后缀（12.7 期）。
  *
  * **与后端 `app/incremental/context.py` 的 `STRUCTURED_LABELS` 保持一致**——
  * 同一套展示名，前端详情面板与模型 prompt 里说的是同一种东西。
+ *
+ * **12.8 期**：多一个 `slug`——分点容器的 testid 用它（`baseline-detail-points-ui-elements`）。
  */
 const STRUCTURED_META = [
-  { key: 'ui_elements', label: '界面元素', testId: 'baseline-detail-ui-elements' },
-  { key: 'constraints', label: '约束条件', testId: 'baseline-detail-constraints' },
+  {
+    key: 'ui_elements',
+    label: '界面元素',
+    testId: 'baseline-detail-ui-elements',
+    slug: 'ui-elements',
+  },
+  {
+    key: 'constraints',
+    label: '约束条件',
+    testId: 'baseline-detail-constraints',
+    slug: 'constraints',
+  },
   {
     key: 'expected_results',
     label: '预期结果',
     testId: 'baseline-detail-expected-results',
+    slug: 'expected-results',
   },
 ] as const
 
@@ -148,7 +164,7 @@ function structuredItems(entity: {
     items.push({
       key: meta.key,
       label: meta.label,
-      children: <StructuredText value={value} testId={meta.testId} />,
+      children: <StructuredText value={value} testId={meta.testId} slug={meta.slug} />,
     })
   }
   return items

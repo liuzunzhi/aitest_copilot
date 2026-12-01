@@ -241,7 +241,13 @@ git diff --stat migrations/ app/models/ app/incremental/ app/process_baselines/
 | T159 | 2026-12-01 | `git diff --numstat` | `router.py 6/0`、`schemas.py 11/0`、`service.py 6/0` —— **删除行全为 0** |
 | T159 | 2026-12-01 | `git diff --stat migrations/ app/models/ app/incremental/ app/process_baselines/ app/common/errors.py` | **输出为空** |
 | T159 | 2026-12-01 | `git diff app/baselines/router.py \| Select-String "^\+.*@router"` | **输出为空**（零新增路由） |
-| T160 | | | |
+| T160 | 2026-12-01 | `npm run build` | 通过（tsc -b + vite build，1.83s） |
+| T160 | 2026-12-01 | `npm run lint` | **36 warnings and 0 errors**（与 T159 基线**持平**，新文件零新增 warning） |
+| T160 | 2026-12-01 | `run_e2e.py -k "baseline_structured or baseline_detail"` | **6 passed, 77 deselected**，exit 0，26.73s（12.7 期 4 条 + 12.6 期 2 条全绿） |
+| T160 | 2026-12-01 | `run_e2e.py`（全量） | **83 passed**，exit 0，277.59s，零回归 |
+| T160 | 2026-12-01 | node 直跑 `parseStructuredPoints` 18 条用例 | **ALL 18 CASES PASS**（含 `v2.0` / `3.5 秒` 反例、四种编号写法、跳号、空行缩进） |
+| T160 | 2026-12-01 | 浏览器实跑视觉核对 | 界面元素 4 条 / 约束条件 3 条 / 预期结果 2 条；胶囊 `rgb(251,227,201)` + `color=rgb(168,99,27)` + `radius=999px` + `18px×18px`；正文无残留编号；截图 `.screenshots/T160/t160-points.png` / `t160-badge.png` |
+| T160 | 2026-12-01 | 文件行数 | `BaselineDetailPanel.tsx` **418 行**（较 12.7 期 423 行**减少**）；新文件 79 / 84 行 |
 | T161 | | | |
 | T162 | | | |
 | T163 | | | |
@@ -256,3 +262,6 @@ git diff --stat migrations/ app/models/ app/incremental/ app/process_baselines/
 |---|---|---|---|
 | T159 | 采纳接口路径 `{base}/derive/{id}/adopt` | 首次写成 `{base}/{id}/adopt`，实测 404 | 推导路由前缀是 `/baselines/derive`（`router.py:788`），少了 `/derive` 段。与业务代码无关，纯用例笔误，已改正 |
 | T159 | `service.py` 改 +2 行 | 实际 **+6 行**（2 行代码 + 4 行注释） | 注释说明「两列早已存在、纯加法」的来由，避免后人误以为是新加的表结构 |
+| T160 | 一个文件 `structuredPoints.tsx`（解析 + 渲染同文件） | 拆成 **`structuredPoints.ts`**（纯逻辑）+ **`StructuredPointList.tsx`**（渲染） | 项目惯例是 camelCase 文件放逻辑、PascalCase 放组件；同文件混放会触发 `react/only-export-components` 的 fast-refresh warning |
+| T160 | 面板文件会增长 | `BaselineDetailPanel.tsx` 423 → **418 行**（反而**减了** 5 行） | 解析逻辑与序号样式都搬走了；`StructuredText` 缩成一行转发 |
+| T160 | 临时验证脚本放 `var/` 并在收尾时删除 | 实际写了 4 个临时脚本（造数 / 清理 / node 逻辑验证 / Playwright 视觉核对），**T160 结束时已全部删除** | `var/*` 已被 `.gitignore` 覆盖；临时项目 138230 已**归档**（平台不提供物理删除，与项目「不物理删除」口径一致） |
