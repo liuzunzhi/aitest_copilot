@@ -250,7 +250,7 @@ def test_ac_268_no_long_text_and_icons(admin_page: Page, api, shot) -> None:
     assert "上传按钮" not in tree_text, tree_text
 
     # 节点上不该有任何常驻文字按钮
-    for label in ("新增功能", "重命名", "迁移功能", "归档", "删除", "新增功能点", "标签"):
+    for label in ("新增功能", "编辑", "迁移功能", "归档", "删除", "新增功能点", "标签"):
         assert label not in tree_text, (label, tree_text)
 
     # 三级各有图标：按 testid 数，数字是接口返回的真实主键
@@ -312,11 +312,11 @@ def test_ac_270_ops_menu_and_readonly(admin_page: Page, api, shot) -> None:
     _expand_function(admin_page, function["id"])
     _wait_point(admin_page, point["id"])
 
-    # 三层的菜单项齐全（模块 5 / 功能 3 / 功能点 2）
+    # 三层的菜单项齐全（模块 5 / 功能 4 / 功能点 3；T168 三层都有「编辑」）
     expected = {
-        ("module", module["id"]): ("add-function", "rename", "migrate", "archive", "delete"),
-        ("function", function["id"]): ("add-point", "labels", "delete"),
-        ("feature_point", point["id"]): ("labels", "delete"),
+        ("module", module["id"]): ("add-function", "edit", "migrate", "archive", "delete"),
+        ("function", function["id"]): ("add-point", "edit", "labels", "delete"),
+        ("feature_point", point["id"]): ("edit", "labels", "delete"),
     }
     for (node_type, node_id), actions in expected.items():
         node = _node(admin_page, node_type, node_id)
@@ -336,7 +336,7 @@ def test_ac_270_ops_menu_and_readonly(admin_page: Page, api, shot) -> None:
     # 点菜单项**不改变选中**（stopPropagation 仍生效）
     _node(admin_page, "function", function["id"]).click()
     title_before = admin_page.get_by_test_id("baseline-detail-title").inner_text()
-    _node_op(admin_page, "module", module["id"], "rename")
+    _node_op(admin_page, "module", module["id"], "edit")
     expect(admin_page.get_by_label("模块名")).to_be_visible()
     admin_page.keyboard.press("Escape")
     expect(admin_page.locator(".ant-modal:visible")).to_have_count(0)

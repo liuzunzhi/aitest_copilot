@@ -3,6 +3,7 @@
 import { useEffect, useMemo } from 'react'
 import { Button, Form, Input, Modal, Select, Space, Tag, Typography } from 'antd'
 import type {
+  BaselineFeaturePoint,
   BaselineFunction,
   BaselineLabel,
   BaselineModule,
@@ -60,6 +61,8 @@ export interface PointDialogState {
   open: boolean
   functionId?: number
   functionName?: string
+  /** T168：有值 = 编辑该功能点；无值 = 在该功能下新增。 */
+  editing?: BaselineFeaturePoint
 }
 
 export interface LabelDialogState {
@@ -153,7 +156,7 @@ function StructuredFormItems() {
   )
 }
 
-/** 新增 / 重命名模块。 */
+/** 新增 / 编辑模块。 */
 function ModuleFormModal({
   open,
   editing,
@@ -191,7 +194,7 @@ function ModuleFormModal({
 
   return (
     <Modal
-      title={editing ? '重命名模块' : '新增模块'}
+      title={editing ? '编辑模块' : '新增模块'}
       open={open}
       onCancel={onCancel}
       onOk={handleOk}
@@ -201,7 +204,7 @@ function ModuleFormModal({
     >
       <Form form={form} layout="vertical">
         <Form.Item name="name" label="模块名" rules={[{ required: true, message: '请输入模块名' }]}>
-          <Input placeholder="如：支付模块" />
+          <Input placeholder="如：支付模块" data-testid="baseline-form-module-name" />
         </Form.Item>
         <StructuredFormItems />
         <Form.Item name="description" label="补充说明">
@@ -212,7 +215,7 @@ function ModuleFormModal({
   )
 }
 
-/** 新增 / 重命名功能。 */
+/** 新增 / 编辑功能。 */
 function FunctionFormModal({
   open,
   editing,
@@ -249,7 +252,7 @@ function FunctionFormModal({
 
   return (
     <Modal
-      title={editing ? '重命名功能' : '新增功能'}
+      title={editing ? '编辑功能' : '新增功能'}
       open={open}
       onCancel={onCancel}
       onOk={handleOk}
@@ -259,7 +262,7 @@ function FunctionFormModal({
     >
       <Form form={form} layout="vertical">
         <Form.Item name="name" label="功能名" rules={[{ required: true, message: '请输入功能名' }]}>
-          <Input placeholder="如：提交订单" />
+          <Input placeholder="如：提交订单" data-testid="baseline-form-function-name" />
         </Form.Item>
         <StructuredFormItems />
         <Form.Item name="description" label="补充说明">
@@ -270,24 +273,41 @@ function FunctionFormModal({
   )
 }
 
-/** 新增功能点。 */
+/** 新增 / 编辑功能点。
+ *
+ * T168：此前只支持「新增」，功能点建好后改不了名字与三字段。
+ * 现在与模块 / 功能弹窗同构——有 `editing` 就回填并改标题。
+ */
 function FeaturePointFormModal({
   open,
   functionName,
+  editing,
   onCancel,
   onSubmit,
 }: {
   open: boolean
   functionName?: string
+  editing?: BaselineFeaturePoint
   onCancel: () => void
   onSubmit: (values: NameDescFormValues) => Promise<void>
 }) {
   const [form] = Form.useForm<NameDescFormValues>()
 
+  // 编辑时回填（五个字段全带），新增时清空
   useEffect(() => {
     if (!open) return
-    form.resetFields()
-  }, [open, form])
+    if (editing) {
+      form.setFieldsValue({
+        name: editing.name,
+        description: editing.description,
+        ui_elements: editing.ui_elements,
+        constraints: editing.constraints,
+        expected_results: editing.expected_results,
+      })
+    } else {
+      form.resetFields()
+    }
+  }, [open, editing, form])
 
   async function handleOk() {
     const values = await form.validateFields().catch(() => null)
@@ -297,7 +317,9 @@ function FeaturePointFormModal({
 
   return (
     <Modal
-      title={`新增功能点 · ${functionName ?? ''}`}
+      title={
+        editing ? `编辑功能点 · ${functionName ?? ''}` : `新增功能点 · ${functionName ?? ''}`
+      }
       open={open}
       onCancel={onCancel}
       onOk={handleOk}
@@ -311,7 +333,7 @@ function FeaturePointFormModal({
           label="功能点名"
           rules={[{ required: true, message: '请输入功能点名' }]}
         >
-          <Input placeholder="如：填写收货地址" />
+          <Input placeholder="如：填写收货地址" data-testid="baseline-form-point-name" />
         </Form.Item>
         <StructuredFormItems />
         <Form.Item name="description" label="补充说明">
@@ -694,6 +716,7 @@ export function BaselineTreeDialogs({
       <FeaturePointFormModal
         open={pointModal.open}
         functionName={pointModal.functionName}
+        editing={pointModal.editing}
         onCancel={onCancelPoint}
         onSubmit={onSubmitPoint}
       />

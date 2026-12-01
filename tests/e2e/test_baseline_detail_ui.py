@@ -129,10 +129,12 @@ def test_ac_240_241_244_detail_panel_ui(admin_page: Page, api, shot) -> None:
         (
             "module",
             module["id"],
-            ("add-function", "rename", "migrate", "archive", "delete"),
+            # T168：模块的「重命名」升级为「编辑」（改全部字段）
+            ("add-function", "edit", "migrate", "archive", "delete"),
         ),
-        ("function", function["id"], ("add-point", "labels", "delete")),
-        ("feature_point", point["id"], ("labels", "delete")),
+        # T168：功能 / 功能点也补齐了编辑入口
+        ("function", function["id"], ("add-point", "edit", "labels", "delete")),
+        ("feature_point", point["id"], ("edit", "labels", "delete")),
     ):
         node = baseline_node(admin_page, node_type, node_id)
         expect(node).to_be_visible()

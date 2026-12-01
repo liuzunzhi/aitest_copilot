@@ -16,6 +16,7 @@ import {
   listBaselineRevisions,
   listDocuments,
   migrateBaselineFunctions,
+  updateBaselineFeaturePoint,
   updateBaselineFunction,
   updateBaselineModule,
 } from '../api'
@@ -331,15 +332,28 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
     async (values: NameDescFormValues) => {
       if (!pointModal.functionId) return
       const functionId = pointModal.functionId
+      const editing = pointModal.editing
       try {
-        await createBaselineFeaturePoint(projectId, functionId, {
-          name: values.name,
-          description: values.description ?? null,
-          ui_elements: values.ui_elements ?? null,
-          constraints: values.constraints ?? null,
-          expected_results: values.expected_results ?? null,
-        })
-        message.success('功能点已创建')
+        if (editing) {
+          // T168：功能点编辑走 PATCH（此前前端只有「新增」一条路）
+          await updateBaselineFeaturePoint(projectId, editing.id, {
+            name: values.name,
+            description: values.description ?? null,
+            ui_elements: values.ui_elements ?? null,
+            constraints: values.constraints ?? null,
+            expected_results: values.expected_results ?? null,
+          })
+          message.success('功能点已更新')
+        } else {
+          await createBaselineFeaturePoint(projectId, functionId, {
+            name: values.name,
+            description: values.description ?? null,
+            ui_elements: values.ui_elements ?? null,
+            constraints: values.constraints ?? null,
+            expected_results: values.expected_results ?? null,
+          })
+          message.success('功能点已创建')
+        }
         setPointModal({ open: false })
         const list = await listBaselineFeaturePoints(projectId, functionId)
         setPoints((prev) => ({ ...prev, [functionId]: list }))
@@ -348,7 +362,7 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
         message.error(errorMessage(error))
       }
     },
-    [projectId, pointModal.functionId, reload],
+    [projectId, pointModal.functionId, pointModal.editing, reload],
   )
 
   const removeModule = useCallback(
@@ -588,9 +602,12 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
     [],
   )
 
-  const openPointModal = useCallback((functionId: number, functionName: string) => {
-    setPointModal({ open: true, functionId, functionName })
-  }, [])
+  const openPointModal = useCallback(
+    (functionId: number, functionName?: string, editing?: BaselineFeaturePoint) => {
+      setPointModal({ open: true, functionId, functionName, editing })
+    },
+    [],
+  )
 
   const openMigrateModal = useCallback((module: BaselineModule) => {
     setMigrateModal({ open: true, module })
@@ -604,14 +621,22 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
         points,
         canWrite,
         onAddFunction: (module) => openFunctionModal(module.id),
-        onRenameModule: (module) => openModuleModal(module),
+        // T168：三层统一用「编辑」（原模块层的「重命名」已升级）
+        onEditModule: (module) => openModuleModal(module),
         onMigrateModule: (module) => openMigrateModal(module),
         // T164：归档与三个删除全部走二次确认（节点只发意图，确认在这里做）
         onToggleArchive: confirmToggleArchive,
         onDeleteModule: confirmRemoveModule,
         onAddPoint: (fn) => openPointModal(fn.id, fn.name),
+        onEditFunction: (fn) => openFunctionModal(fn.module_id, fn),
         onOpenLabels: (target) => void openLabels(target),
         onDeleteFunction: confirmRemoveFunction,
+        onEditPoint: (point, functionId) =>
+          openPointModal(
+            functionId,
+            functions.find((fn) => fn.id === functionId)?.name,
+            point,
+          ),
         onDeletePoint: confirmRemovePoint,
       }),
     [
@@ -625,6 +650,7 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
       confirmToggleArchive,
       confirmRemoveModule,
       openPointModal,
+      functions,
       openLabels,
       confirmRemoveFunction,
       confirmRemovePoint,
@@ -638,6 +664,39 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
     if (selected.kind === 'function') return `f-${selected.fn.id}`
     return `p-${selected.point.id}`
   }, [selected])
+
+  /**
+   * 右侧详情面板展示的对象：**每次渲染都从数据源取最新的一份**（T168）。
+   *
+   * **问题**：`selected` 存的是**点中那一刻的对象快照**。编辑走 PATCH 之后
+   * `modules` / `functions` / `points` 被换成新对象、左侧树立刻更新，
+   * 但 `selected` 仍指向旧快照——**右侧面板会一直显示编辑前的名字与描述**，
+   * 用户会以为没保存成功。
+   *
+   * **为什么在渲染期派生，而不是用 `useEffect` 回写 `selected`**：
+   * ① 派生是纯计算，不触发额外渲染；`useEffect` + `setState` 会多渲染一轮
+   *    （oxlint 的 `react(set-state-in-effect)` 也会告警）；
+   * ② 派生天然覆盖**所有**改数据的路径（编辑、归档后 reload、迁移后 reload），
+   *    不必在每处成功回调里手动同步一次。
+   *
+   * `kind` / `movedFromName` / `functionId` 等上下文原样保留，
+   * 只把那一份业务对象换成 id 相同的最新版。
+   */
+  const selectedEntity = useMemo<BaselineNodeEntity | null>(() => {
+    if (!selected) return null
+    if (selected.kind === 'module') {
+      const fresh = modules.find((module) => module.id === selected.module.id)
+      return fresh ? { ...selected, module: fresh } : selected
+    }
+    if (selected.kind === 'function') {
+      const fresh = functions.find((fn) => fn.id === selected.fn.id)
+      return fresh ? { ...selected, fn: fresh } : selected
+    }
+    const fresh = points[selected.functionId]?.find(
+      (point) => point.id === selected.point.id,
+    )
+    return fresh ? { ...selected, point: fresh } : selected
+  }, [selected, modules, functions, points])
 
   /**
    * 是否有「文档推导」来源的功能或功能点：没有就完全不发 listDocuments 请求。
@@ -809,7 +868,7 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
             overflowY: 'auto',
           }}
         >
-          <BaselineDetailPanel selected={selected} documentNames={documentNames} />
+          <BaselineDetailPanel selected={selectedEntity} documentNames={documentNames} />
         </div>
       </div>
 

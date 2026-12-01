@@ -167,8 +167,8 @@ def test_ac_253_form_records_and_refills_structured(admin_page: Page, api, shot)
     assert module["constraints"] == CS
     assert module["expected_results"] == ER
 
-    # 重开编辑弹窗 → 三个值回填
-    _node_op(admin_page, "module", module["id"], "rename")
+    # 重开编辑弹窗 → 三个值回填（T168：菜单项从「重命名」改为「编辑」）
+    _node_op(admin_page, "module", module["id"], "edit")
     expect(admin_page.get_by_label("模块名")).to_be_visible()
     admin_page.wait_for_timeout(400)
     assert admin_page.get_by_test_id("baseline-form-ui-elements").input_value() == UI
@@ -188,7 +188,7 @@ def test_ac_253_form_records_and_refills_structured(admin_page: Page, api, shot)
 
     admin_page.reload()
     _open_management(admin_page, project_id)
-    _node_op(admin_page, "module", legacy["id"], "rename")
+    _node_op(admin_page, "module", legacy["id"], "edit")
     expect(admin_page.get_by_label("模块名")).to_be_visible()
     admin_page.wait_for_timeout(400)
     assert admin_page.get_by_test_id("baseline-form-ui-elements").input_value() == ""

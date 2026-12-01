@@ -72,7 +72,15 @@ export function labelTags(types: LabelType[]) {
 
 /** 节点操作的类型集合（与菜单项的 key 一一对应）。 */
 type NodeType = 'module' | 'function' | 'feature_point'
-type OpAction = 'add-function' | 'add-point' | 'rename' | 'migrate' | 'archive' | 'labels' | 'delete'
+type OpAction =
+  | 'add-function'
+  | 'add-point'
+  | 'rename'
+  | 'edit'
+  | 'migrate'
+  | 'archive'
+  | 'labels'
+  | 'delete'
 
 /**
  * 节点标题容器 + `⋯` 操作菜单（**返回 JSX 的普通函数，不是组件**）。
@@ -207,13 +215,18 @@ export interface BaselineTreeNodeOptions {
   points: Record<number, BaselineFeaturePoint[]>
   canWrite: boolean
   onAddFunction: (module: BaselineModule) => void
-  onRenameModule: (module: BaselineModule) => void
+  /** 编辑模块（原名「重命名」，T168 起升级为能改全部字段的编辑弹窗）。 */
+  onEditModule: (module: BaselineModule) => void
   onMigrateModule: (module: BaselineModule) => void
   onToggleArchive: (module: BaselineModule) => void
   onDeleteModule: (module: BaselineModule) => void
   onAddPoint: (fn: BaselineFunction) => void
+  /** 编辑功能（T168 新增——此前功能层只能删、不能改）。 */
+  onEditFunction: (fn: BaselineFunction) => void
   onOpenLabels: (target: LabelTarget) => void
   onDeleteFunction: (fn: BaselineFunction) => void
+  /** 编辑功能点（T168 新增）。 */
+  onEditPoint: (point: BaselineFeaturePoint, functionId: number) => void
   onDeletePoint: (point: BaselineFeaturePoint, functionId: number) => void
 }
 
@@ -224,13 +237,15 @@ export function buildBaselineTreeData(options: BaselineTreeNodeOptions): Baselin
     points,
     canWrite,
     onAddFunction,
-    onRenameModule,
+    onEditModule,
     onMigrateModule,
     onToggleArchive,
     onDeleteModule,
     onAddPoint,
+    onEditFunction,
     onOpenLabels,
     onDeleteFunction,
+    onEditPoint,
     onDeletePoint,
   } = options
 
@@ -242,9 +257,10 @@ export function buildBaselineTreeData(options: BaselineTreeNodeOptions): Baselin
         label: opLabel('add-function', 'module', module.id, '新增功能'),
       },
       {
-        key: 'rename',
+        // T168：原名「重命名」，升级成能改 name / 补充说明 / 三字段的「编辑」
+        key: 'edit',
         icon: <EditOutlined />,
-        label: opLabel('rename', 'module', module.id, '重命名'),
+        label: opLabel('edit', 'module', module.id, '编辑'),
       },
       {
         key: 'migrate',
@@ -284,7 +300,7 @@ export function buildBaselineTreeData(options: BaselineTreeNodeOptions): Baselin
         items: moduleOps,
         onAction: (action) => {
           if (action === 'add-function') onAddFunction(module)
-          else if (action === 'rename') onRenameModule(module)
+          else if (action === 'edit') onEditModule(module)
           else if (action === 'migrate') onMigrateModule(module)
           else if (action === 'archive') onToggleArchive(module)
           else if (action === 'delete') onDeleteModule(module)
@@ -307,6 +323,12 @@ export function buildBaselineTreeData(options: BaselineTreeNodeOptions): Baselin
               key: 'add-point',
               icon: <PlusOutlined />,
               label: opLabel('add-point', 'function', fn.id, '新增功能点'),
+            },
+            {
+              // T168：功能层此前只能删不能改，补上编辑入口
+              key: 'edit',
+              icon: <EditOutlined />,
+              label: opLabel('edit', 'function', fn.id, '编辑'),
             },
             {
               key: 'labels',
@@ -340,6 +362,7 @@ export function buildBaselineTreeData(options: BaselineTreeNodeOptions): Baselin
               items: functionOps,
               onAction: (action) => {
                 if (action === 'add-point') onAddPoint(fn)
+                else if (action === 'edit') onEditFunction(fn)
                 else if (action === 'labels') {
                   onOpenLabels({
                     targetType: 'function',
@@ -382,6 +405,12 @@ export function buildBaselineTreeData(options: BaselineTreeNodeOptions): Baselin
             children: children?.map((point) => {
               const pointOps: MenuProps['items'] = [
                 {
+                  // T168：功能点此前只能打标 / 删，补上编辑入口
+                  key: 'edit',
+                  icon: <EditOutlined />,
+                  label: opLabel('edit', 'feature_point', point.id, '编辑'),
+                },
+                {
                   key: 'labels',
                   icon: <TagOutlined />,
                   label: opLabel('labels', 'feature_point', point.id, '标签'),
@@ -410,7 +439,8 @@ export function buildBaselineTreeData(options: BaselineTreeNodeOptions): Baselin
                   canWrite,
                   items: pointOps,
                   onAction: (action) => {
-                    if (action === 'labels') {
+                    if (action === 'edit') onEditPoint(point, fn.id)
+                    else if (action === 'labels') {
                       onOpenLabels({
                         targetType: 'feature_point',
                         targetId: point.id,
