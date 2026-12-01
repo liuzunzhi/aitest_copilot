@@ -10,7 +10,7 @@
 import pytest
 from playwright.sync_api import Page, expect
 
-from tests.e2e.helpers import tree_node as _tree_node
+from tests.e2e.helpers import baseline_node, node_op, tree_node as _tree_node
 from tests.e2e.support import USER_PASSWORD, token_for
 
 pytestmark = pytest.mark.e2e
@@ -84,7 +84,7 @@ def test_ac_240_241_244_detail_panel_ui(admin_page: Page, api, shot) -> None:
     expect(admin_page.get_by_test_id("baseline-detail-empty")).to_be_visible()
 
     # ---- AC-240：点功能 → 描述逐字完整展示 ----
-    admin_page.get_by_test_id(f"baseline-node-desc-function-{function['id']}").click()
+    baseline_node(admin_page, "function", function["id"]).click()
     expect(admin_page.get_by_test_id("baseline-detail-title")).to_have_text(FUNCTION)
     expect(admin_page.get_by_test_id("baseline-detail-description")).to_have_text(
         FUNCTION_DESC
@@ -99,15 +99,18 @@ def test_ac_240_241_244_detail_panel_ui(admin_page: Page, api, shot) -> None:
     shot(admin_page, "ac240-detail-function")
 
     # ---- AC-241：模块 / 功能 / 功能点三层都能看详情 ----
-    admin_page.get_by_test_id(f"baseline-node-desc-module-{module['id']}").click()
+    baseline_node(admin_page, "module", module["id"]).click()
     expect(admin_page.get_by_test_id("baseline-detail-title")).to_have_text(MODULE)
     expect(admin_page.get_by_test_id("baseline-detail-description")).to_have_text(
         MODULE_DESC
     )
 
     _tree_node(admin_page, FUNCTION).locator("> .ant-tree-switcher").first.click()
-    admin_page.wait_for_timeout(1200)
-    admin_page.get_by_test_id(f"baseline-node-desc-feature_point-{point['id']}").click()
+    # 功能点是懒加载的：等节点真的进 DOM（空 locator 的 to_be_visible 会误判）
+    expect(baseline_node(admin_page, "feature_point", point["id"])).to_have_count(
+        1, timeout=15000
+    )
+    baseline_node(admin_page, "feature_point", point["id"]).click()
     expect(admin_page.get_by_test_id("baseline-detail-title")).to_have_text(POINT)
     expect(admin_page.get_by_test_id("baseline-detail-description")).to_have_text(
         POINT_DESC
@@ -116,29 +119,41 @@ def test_ac_240_241_244_detail_panel_ui(admin_page: Page, api, shot) -> None:
     expect(panel).to_contain_text(FUNCTION)
     shot(admin_page, "ac241-detail-point")
 
-    # ---- AC-244：既有操作按钮与 testid 一个不少 ----
-    for testid in (
-        f"add-function-{module['id']}",
-        f"baseline-module-rename-{module['id']}",
-        f"migrate-{module['id']}",
-        "baseline-module-archive",
-        f"delete-module-{module['id']}",
-        f"add-point-{function['id']}",
-        f"baseline-labels-function-{function['id']}",
-        f"baseline-function-delete-{function['id']}",
-        f"baseline-labels-point-{point['id']}",
-        f"baseline-point-delete-{point['id']}",
+    # ---- AC-244：既有操作一个不少（T164 起全部收进 ⋯ 菜单）----
+    #
+    # 断言意图不变：三层该有的操作**一项都不能少**。
+    # 只是从「节点上铺着的按钮」变成「⋯ 菜单里的菜单项」，
+    # 所以逐个打开菜单核对（每个菜单打开→核对→按 Esc 收起）。
+    for node_type, node_id, actions in (
+        (
+            "module",
+            module["id"],
+            ("add-function", "rename", "migrate", "archive", "delete"),
+        ),
+        ("function", function["id"], ("add-point", "labels", "delete")),
+        ("feature_point", point["id"], ("labels", "delete")),
     ):
-        expect(admin_page.get_by_test_id(testid)).to_be_visible()
+        node = baseline_node(admin_page, node_type, node_id)
+        expect(node).to_be_visible()
+        node.hover()
+        admin_page.get_by_test_id(f"baseline-ops-{node_type}-{node_id}").click()
+        dropdown = admin_page.locator(".ant-dropdown:visible")
+        expect(dropdown).to_be_visible()
+        for action in actions:
+            expect(
+                admin_page.get_by_test_id(f"baseline-op-{action}-{node_type}-{node_id}")
+            ).to_be_visible()
+        admin_page.keyboard.press("Escape")
+        expect(admin_page.locator(".ant-dropdown:visible")).to_have_count(0)
 
-    # 点按钮不能把选中改掉（stopPropagation 仍生效）
+    # 点菜单项不能把选中改掉（stopPropagation 仍生效）
     title_before = admin_page.get_by_test_id("baseline-detail-title").inner_text()
-    admin_page.get_by_test_id(f"add-function-{module['id']}").click()
+    node_op(admin_page, "module", module["id"], "add-function")
     expect(admin_page.get_by_label("功能名")).to_be_visible()
     admin_page.keyboard.press("Escape")
     admin_page.wait_for_timeout(400)
     assert admin_page.get_by_test_id("baseline-detail-title").inner_text() == title_before
-    shot(admin_page, "ac244-buttons-preserved")
+    shot(admin_page, "ac244-actions-preserved")
 
 
 def _upload_and_activate(api, project_id: int) -> dict:

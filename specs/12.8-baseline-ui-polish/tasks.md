@@ -397,6 +397,10 @@ cd web; npm run build; npm run lint
 | T162.5 | 2026-12-01 | 浏览器实测：长树（14 模块）滚到底 → 点最后一个节点 | `windowScrollY` **1574 → 1574（未动）**；面板 `top=8` 在视口内；面板 `scrollTop=0`；标题切到「功能14」。截图 `.screenshots/T162.5/after-click-bottom.png` |
 | T162.5 | 2026-12-01 | 浏览器实测：面板超高（799 > 784） | 面板出现**自己的**滚动条；切节点后 `panelScrollTop` **归零**、页面未因本功能产生位移（日志里的 `windowScrollY` 变化是 Playwright 点击前自动滚入目标元素所致，非本逻辑） |
 | T162.5 | 2026-12-01 | 未跑全量 e2e | 用户明确要求「只跑 build，不跑全量 e2e」；e2e 回归留到 T163 收尾统一跑 |
+| T164 | 2026-12-01 | `npm run build` | 通过（2.45s） |
+| T164 | 2026-12-01 | `npm run lint` | **36 warnings and 0 errors**（与基线持平；新增的 `only-export-components` 通过「`NodeTitle` 改成返回 JSX 的函数」消掉） |
+| T164 | 2026-12-01 | 浏览器自测 | 树上无长文本/无文字按钮；`⋯` 悬浮 `opacity 0→1`；模块菜单 5 项齐全；归档确认框文案带模块名；**取消后模块仍在、确认后消失**；功能点行不含来源 Tag。截图 `.screenshots/T164/` |
+| T165 | 2026-12-01 | `run_e2e.py` 4 个受影响文件 | **86 passed**，exit 0，292.53s（首轮 2 红：漏改 `get_by_role(name="新增功能")` 与「删非空模块紧接着弹第二个弹窗」的断言，已修） |
 | T163 | | | |
 
 ---
@@ -417,3 +421,5 @@ cd web; npm run build; npm run lint
 | T161 | Tooltip 用默认 `placement` | 改为 `placement="topRight"` + `maxWidth: 240` | 默认的 `top` 是**居中对齐**，按钮贴着面板右边缘 → 气泡右半截跑出视口（1600 宽实测被裁）。antd 只在 `title` 传字符串时套默认 `maxWidth`，传 React 节点必须自己限宽，否则长文案拉成一行 |
 | T161 | 开发环境后端直接可用 | 发现开发后端**没带 `--reload`**，跑的还是 T159 之前的代码（功能点响应缺字段） | 已 `taskkill` 后用后台任务重启 8000 端口，加载了 T159 的代码。**后续期注意：开发后端改了后端代码必须重启** |
 | T161 | 视觉核对按文本定位树节点 | 改用「文档解析」Tag + 「N 个功能」Tag 组合定位 | Mock 推导产出的**模块名与功能名同名**（都是「文件上传」），按文本 `.first` 会点到模块；模块层没有 `source_document_id`，会显示降级文案，**看起来像 bug 实则是正确行为**。另：antd 6 的树节点**不再有 `data-key` 属性** |
+| T165 | 只改 4 个文件里的 17 处定位 | 额外改了 `helpers.py`（新增 `baseline_node` / `node_op` / `confirm_modal` 三个 helper，共 5 个文件） | 17 处「hover → 点 ⋯ → 点菜单项」三步操作若各抄一遍，下一期必然再抄；提到公共模块符合 `helpers.py` 的既有定位（「下一个页面用例必然再抄一遍」） |
+| T165 | 首轮预期 0 红 | 实跑 **2 红**：① `test_ac_62` 用 `get_by_role("button", name="新增功能")` 取按钮，按 testid 检索时漏掉了这种按名字取的写法；② `confirm_modal` 里断言「确认后弹窗必关」，而**删非空模块**是 409 → 紧接着弹「先迁移或删除功能」的框 | ① 改成先查 API 拿 id 再 `node_op`；② 去掉 `confirm_modal` 的收尾断言，理由写进 helper 注释——「确认后的结果可能是关掉一个框再弹另一个框」 |

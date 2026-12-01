@@ -17,7 +17,7 @@ from playwright.sync_api import Page, expect
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
-from tests.e2e.helpers import expand_tree_node, tree_node
+from tests.e2e.helpers import baseline_node, expand_tree_node, tree_node
 from tests.e2e.support import _e2e_dsn
 
 pytestmark = pytest.mark.e2e
@@ -62,7 +62,7 @@ def _open_function_baselines(page: Page, project_id: int) -> None:
     expect(page.get_by_test_id("baseline-keyword")).to_be_visible()
 
 
-def _open_feature_point(page: Page, function_name: str, point_name: str) -> None:
+def _open_feature_point(page: Page, function_name: str, point_id: int) -> None:
     """展开功能节点并点中其下的功能点。
 
     **为什么要显式等**：功能点是**懒加载**的（`Tree` 的 `loadData`）——
@@ -71,17 +71,18 @@ def _open_feature_point(page: Page, function_name: str, point_name: str) -> None
     这里改用 `expect` 等节点真的进来（约定：不许硬等）。
 
     **为什么用 `to_have_count(1)` 而不是 `to_be_visible()`**：
-    `tree_node()` 的定位是 `.first`——匹配到 **0** 个时，
+    按 testid 取到的 locator 在匹配到 **0** 个时，
     `to_be_visible()` 会**误判为通过**（空 locator 也算「可见」），
     实测就是这么漏过去的。`to_have_count(1)` 才是真的断言「它出现了」。
 
-    **按节点文本定位，不用 `baseline-node-desc-*`**：功能点那个 testid
-    只在功能点**有描述**时才渲染（`DescriptionBrief` 无文本时返回 null）。
+    **按节点 id 定位**（T164 起的 `baseline-node-feature_point-{id}`）：
+    比按名字稳——模块与功能可能同名，功能点也都是小词（如「扫码入口」），
+    文本匹配迟早撞车。
     """
     expand_tree_node(page, function_name)
-    node = tree_node(page, point_name)
+    node = baseline_node(page, "feature_point", point_id)
     expect(node).to_have_count(1, timeout=15000)
-    node.locator(".ant-tree-title").click()
+    node.click()
 
 
 def _open_source_tooltip(page: Page) -> str:
@@ -150,9 +151,7 @@ def test_ac_258_259_points_rendering_ui(admin_page: Page, api, shot) -> None:
     )
 
     _open_function_baselines(admin_page, project_id)
-    admin_page.get_by_test_id(
-        f"baseline-node-desc-function-{function['id']}"
-    ).click()
+    baseline_node(admin_page, "function", function["id"]).click()
 
     # ---- AC-258：能拆成多条 → 逐条带序号 ----
     points = admin_page.get_by_test_id("baseline-detail-points-ui-elements")
@@ -208,16 +207,14 @@ def test_ac_260_manual_source_tooltip_ui(admin_page: Page, api, shot) -> None:
         {
             "module_id": module["id"],
             "name": "手工功能",
-            # 必须有描述：树节点上的 `baseline-node-desc-*` testid
-            # 只在有描述时才渲染（`DescriptionBrief` 无文本时返回 null）
+            # 描述只是数据（右侧面板会展示）；T164 起树上不再渲染摘要，
+            # 节点定位走 `baseline-node-function-{id}`，与有没有描述无关
             "description": "手工录入的功能",
         },
     )
 
     _open_function_baselines(admin_page, project_id)
-    admin_page.get_by_test_id(
-        f"baseline-node-desc-function-{function['id']}"
-    ).click()
+    baseline_node(admin_page, "function", function["id"]).click()
 
     # 按钮在标题行右侧
     button = admin_page.get_by_test_id("baseline-detail-source-btn")
@@ -342,9 +339,7 @@ def test_ac_261_262_derived_and_incremental_tooltip_ui(
     assert derived_point["source_method"] == "baseline_reverse"
 
     _open_function_baselines(admin_page, project_id)
-    admin_page.get_by_test_id(
-        f"baseline-node-desc-function-{derived_fn['id']}"
-    ).click()
+    baseline_node(admin_page, "function", derived_fn["id"]).click()
 
     # ---- AC-261：文档推导 → 《文档名》+ 文档推导生成 + 时间 ----
     text = _open_source_tooltip(admin_page)
@@ -357,7 +352,7 @@ def test_ac_261_262_derived_and_incremental_tooltip_ui(
     shot(admin_page, "ac261-derived-tooltip")
 
     # 功能点层：气泡与功能级一致（同源）
-    _open_feature_point(admin_page, derived_fn["name"], derived_point["name"])
+    _open_feature_point(admin_page, derived_fn["name"], derived_point["id"])
     point_text = _open_source_tooltip(admin_page)
     assert point_text == text, (point_text, text)
     shot(admin_page, "ac261-point-tooltip")
@@ -366,7 +361,7 @@ def test_ac_261_262_derived_and_incremental_tooltip_ui(
     _set_source_method(derived_point["id"], "incremental_new")
     admin_page.reload()
     _open_function_baselines(admin_page, project_id)
-    _open_feature_point(admin_page, derived_fn["name"], derived_point["name"])
+    _open_feature_point(admin_page, derived_fn["name"], derived_point["id"])
     incremental_text = _open_source_tooltip(admin_page)
     assert "增量分析补充" in incremental_text, incremental_text
     assert "文档推导生成" not in incremental_text, incremental_text

@@ -9,7 +9,7 @@
 import pytest
 from playwright.sync_api import Page, expect
 
-from tests.e2e.helpers import tree_node as _tree_node
+from tests.e2e.helpers import baseline_node as _node, node_op as _node_op, tree_node as _tree_node
 
 pytestmark = pytest.mark.e2e
 
@@ -67,7 +67,7 @@ def test_ac_251_detail_panel_shows_structured(admin_page: Page, api, shot) -> No
     _open_management(admin_page, project_id)
 
     # 功能：三个字段逐字展示
-    admin_page.get_by_test_id(f"baseline-node-desc-function-{function['id']}").click()
+    _node(admin_page, "function", function["id"]).click()
     expect(admin_page.get_by_test_id("baseline-detail-ui-elements")).to_have_text(UI)
     expect(admin_page.get_by_test_id("baseline-detail-constraints")).to_have_text(CS)
     expect(admin_page.get_by_test_id("baseline-detail-expected-results")).to_have_text(ER)
@@ -78,7 +78,7 @@ def test_ac_251_detail_panel_shows_structured(admin_page: Page, api, shot) -> No
     shot(admin_page, "ac251-detail-structured")
 
     # 模块：三个字段也展示
-    admin_page.get_by_test_id(f"baseline-node-desc-module-{module['id']}").click()
+    _node(admin_page, "module", module["id"]).click()
     expect(admin_page.get_by_test_id("baseline-detail-ui-elements")).to_have_text(
         "手机号输入框"
     )
@@ -111,8 +111,9 @@ def test_ac_252_empty_structured_rows_hidden(admin_page: Page, api, shot) -> Non
 
     _open_management(admin_page, project_id)
     _tree_node(admin_page, "账号密码登录").locator("> .ant-tree-switcher").first.click()
-    admin_page.wait_for_timeout(1200)
-    admin_page.get_by_test_id(f"baseline-node-desc-feature_point-{point['id']}").click()
+    # 功能点懒加载：等节点真的进 DOM（空 locator 的 to_be_visible 会误判）
+    expect(_node(admin_page, "feature_point", point["id"])).to_have_count(1, timeout=15000)
+    _node(admin_page, "feature_point", point["id"]).click()
 
     expect(admin_page.get_by_test_id("baseline-detail-ui-elements")).to_have_text(
         "扫一扫图标"
@@ -162,7 +163,7 @@ def test_ac_253_form_records_and_refills_structured(admin_page: Page, api, shot)
     assert module["expected_results"] == ER
 
     # 重开编辑弹窗 → 三个值回填
-    admin_page.get_by_test_id(f"baseline-module-rename-{module['id']}").click()
+    _node_op(admin_page, "module", module["id"], "rename")
     expect(admin_page.get_by_label("模块名")).to_be_visible()
     admin_page.wait_for_timeout(400)
     assert admin_page.get_by_test_id("baseline-form-ui-elements").input_value() == UI
@@ -182,7 +183,7 @@ def test_ac_253_form_records_and_refills_structured(admin_page: Page, api, shot)
 
     admin_page.reload()
     _open_management(admin_page, project_id)
-    admin_page.get_by_test_id(f"baseline-module-rename-{legacy['id']}").click()
+    _node_op(admin_page, "module", legacy["id"], "rename")
     expect(admin_page.get_by_label("模块名")).to_be_visible()
     admin_page.wait_for_timeout(400)
     assert admin_page.get_by_test_id("baseline-form-ui-elements").input_value() == ""
@@ -217,7 +218,7 @@ def test_ac_257_panel_has_no_hash_or_id(admin_page: Page, api) -> None:
     )
 
     _open_management(admin_page, project_id)
-    admin_page.get_by_test_id(f"baseline-node-desc-function-{function['id']}").click()
+    _node(admin_page, "function", function["id"]).click()
     panel_text = admin_page.get_by_test_id("baseline-detail-panel").inner_text()
     assert "#" not in panel_text, panel_text
     assert str(function["id"]) not in panel_text, panel_text

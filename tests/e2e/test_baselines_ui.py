@@ -8,10 +8,13 @@ import pytest
 from playwright.sync_api import Locator, Page, expect
 
 from tests.e2e.helpers import (
+    baseline_node as _node,
     click_save as _save,
+    confirm_modal as _confirm,
     expect_form_error as _form_error,
     expand_tree_node as _expand,
     modal_titled as _modal_titled,
+    node_op as _node_op,
     pick_select_option as _pick,
     tree_node as _tree_node,
     unique_name as _name,
@@ -134,14 +137,23 @@ def test_ac_62_three_level_structure_ui(admin_page: Page, api, shot) -> None:
     # 模块层默认展开，功能行直接可见
     module_node = _tree_node(admin_page, "支付模块")
     expect(module_node).to_be_visible()
-    module_node.get_by_role("button", name="新增功能").click()
+    # T164：节点操作收进 ⋯ 菜单，先取模块 id 再走 node_op
+    modules = api.ctx.get(
+        f"/api/projects/{project['id']}/baselines/modules", headers=_headers(api)
+    ).json()["items"]
+    module_id = next(m["id"] for m in modules if m["name"] == "支付模块")
+    _node_op(admin_page, "module", module_id, "add-function")
     admin_page.get_by_label("功能名").fill("提交订单")
     _save(admin_page)
     expect(admin_page.locator(".ant-message")).to_contain_text("功能已创建")
 
     function_node = _tree_node(admin_page, "提交订单")
     expect(function_node).to_be_visible()
-    function_node.get_by_role("button", name="新增功能点").click()
+    functions = api.ctx.get(
+        f"/api/projects/{project['id']}/baselines/functions", headers=_headers(api)
+    ).json()["items"]
+    function_id = next(f["id"] for f in functions if f["name"] == "提交订单")
+    _node_op(admin_page, "function", function_id, "add-point")
     admin_page.get_by_label("功能点名").fill("填写收货地址")
     _save(admin_page)
     expect(admin_page.locator(".ant-message")).to_contain_text("功能点已创建")
@@ -166,9 +178,9 @@ def test_ac_64_module_not_empty_gives_two_actions(admin_page: Page, api, shot) -
     admin_page.reload()
     _open_management(admin_page, project["name"])
 
-    node = _tree_node(admin_page, "待删模块")
-    node.get_by_test_id(f"delete-module-{module['id']}").click()
-    admin_page.locator(".ant-popover:visible").get_by_role("button", name="删除").click()
+    _node_op(admin_page, "module", module["id"], "delete")
+    # T164：删除从节点 Popconfirm 改成居中的 modal.confirm
+    _confirm(admin_page, "删除")
 
     expect(admin_page.get_by_text("模块下还有功能")).to_be_visible()
     expect(admin_page.get_by_test_id("not-empty-migrate")).to_be_visible()
@@ -192,7 +204,7 @@ def test_ac_65_migrate_functions_ui(admin_page: Page, api, shot) -> None:
     admin_page.reload()
     _open_management(admin_page, project["name"])
 
-    _tree_node(admin_page, "源模块").get_by_test_id(f"migrate-{source['id']}").click()
+    _node_op(admin_page, "module", source["id"], "migrate")
     _pick(admin_page, "目标模块", "目标模块")
     _pick(admin_page, "要迁移的功能", "要迁移的功能")
     _modal(admin_page).get_by_role("button", name="迁移").click()
@@ -234,7 +246,7 @@ def test_ac_66_67_label_and_clear_ui(
     _open_management(admin_page, project["name"])
 
     # 给功能打「变更」
-    _tree_node(admin_page, "被打标的功能").get_by_role("button", name="标签").click()
+    _node_op(admin_page, "function", function["id"], "labels")
     _pick(admin_page, "标签类型", "变更")
     admin_page.get_by_test_id("submit-label").click()
     expect(admin_page.locator(".ant-message")).to_contain_text("标签已打上")
@@ -243,7 +255,8 @@ def test_ac_66_67_label_and_clear_ui(
 
     # 给功能点打「新增」
     _expand(admin_page, "被打标的功能")
-    _tree_node(admin_page, "被打标的功能点").get_by_role("button", name="标签").click()
+    expect(_node(admin_page, "feature_point", point["id"])).to_have_count(1, timeout=15000)
+    _node_op(admin_page, "feature_point", point["id"], "labels")
     _pick(admin_page, "标签类型", "新增")
     admin_page.get_by_test_id("submit-label").click()
     expect(admin_page.locator(".ant-message")).to_contain_text("标签已打上")
@@ -257,7 +270,7 @@ def test_ac_66_67_label_and_clear_ui(
     shot(admin_page, "label-two-levels")
 
     # AC-67：清除必须选原因
-    fn_node.get_by_role("button", name="标签").click()
+    _node_op(admin_page, "function", function["id"], "labels")
     label_modal = _modal_titled(admin_page, "标签 ·")
     clear_modal = _modal_titled(admin_page, "清除标签")
     label_modal.get_by_role("button", name="清除").first.click()
@@ -640,7 +653,8 @@ def test_ac_74_permission_matrix_ui(api, make_user, page_as, shot) -> None:
         expect(_tree_node(page, module["name"])).to_be_visible()
         expect(_tree_node(page, function["name"])).to_be_visible()
         expect(page.get_by_test_id("add-module")).to_have_count(0)
-        expect(page.get_by_role("button", name="标签")).to_have_count(0)
+        # T164：写入口全部收进 ⋯，只读身份一个都不该有
+        expect(page.locator("[data-testid^='baseline-ops-']")).to_have_count(0)
         expect(page.get_by_role("button", name="清除")).to_have_count(0)
         shot(page, f"readonly-{label}")
 
@@ -675,29 +689,38 @@ def test_spec_23_archived_module_hidden_ui(admin_page: Page, api, shot) -> None:
 
     node = _tree_node(admin_page, module["name"])
     expect(node).to_be_visible()
-    node.get_by_test_id("baseline-module-archive").click()
+    # T164：归档必须二次确认（此前点一下直接执行）
+    _node_op(admin_page, "module", module["id"], "archive")
+    _confirm(admin_page, "归档")
     expect(admin_page.locator(".ant-message")).to_contain_text("模块已归档")
     # 默认「在用」视图里归档模块消失
     expect(admin_page.locator(".ant-tree-treenode", has_text=module["name"])).to_have_count(0)
     shot(admin_page, "archived-hidden")
 
     status_filter = admin_page.get_by_test_id("baseline-status-filter")
-    # 切「全部」→ 归档模块重新出现，操作变成「取消归档」
+    # 切「全部」→ 归档模块重新出现，菜单项变成「取消归档」
     status_filter.click()
     admin_page.locator(
         ".ant-select-dropdown:visible .ant-select-item-option", has_text="全部"
     ).first.click()
     expect(admin_page.locator(".ant-select-dropdown:visible")).to_have_count(0)
-    node = _tree_node(admin_page, module["name"])
-    expect(node).to_be_visible()
-    expect(node.get_by_role("button", name="取消归档")).to_be_visible()
+    expect(_node(admin_page, "module", module["id"])).to_be_visible()
+    # 菜单项文案随状态变：已归档 → 「取消归档」（T164：断言从按钮挪到菜单项）
+    _node(admin_page, "module", module["id"]).hover()
+    admin_page.get_by_test_id(f"baseline-ops-module-{module['id']}").click()
+    expect(
+        admin_page.get_by_test_id(f"baseline-op-archive-module-{module['id']}")
+    ).to_have_text("取消归档")
+    admin_page.keyboard.press("Escape")
+    expect(admin_page.locator(".ant-dropdown:visible")).to_have_count(0)
     shot(admin_page, "archived-in-all")
 
-    node.get_by_test_id("baseline-module-archive").click()
+    _node_op(admin_page, "module", module["id"], "archive")
+    _confirm(admin_page, "取消归档")
     expect(admin_page.locator(".ant-message")).to_contain_text("模块已取消归档")
     expect(_tree_node(admin_page, module["name"])).to_be_visible()
 
-    # 回到「在用」视图：模块可见且操作恢复为「归档」
+    # 回到「在用」视图：模块可见且菜单项恢复为「归档」
     status_filter.click()
     admin_page.locator(
         ".ant-select-dropdown:visible .ant-select-item-option", has_text="在用"
@@ -705,5 +728,11 @@ def test_spec_23_archived_module_hidden_ui(admin_page: Page, api, shot) -> None:
     expect(admin_page.locator(".ant-select-dropdown:visible")).to_have_count(0)
     active_node = _tree_node(admin_page, module["name"])
     expect(active_node).to_be_visible()
-    expect(active_node.get_by_role("button", name="归档")).to_be_visible()
+    active_node.hover()
+    admin_page.get_by_test_id(f"baseline-ops-module-{module['id']}").click()
+    expect(
+        admin_page.get_by_test_id(f"baseline-op-archive-module-{module['id']}")
+    ).to_have_text("归档")
+    admin_page.keyboard.press("Escape")
+    expect(admin_page.locator(".ant-dropdown:visible")).to_have_count(0)
     shot(admin_page, "unarchived-active")

@@ -97,6 +97,62 @@ def wait_modal_closed(page: Page) -> None:
     expect(page.locator(".ant-modal:visible")).to_have_count(0)
 
 
+def baseline_node(page: Page, node_type: str, node_id: int) -> Locator:
+    """基线树节点标题（12.8 期 T164 起的稳定 testid）。
+
+    `node_type` = `module` / `function` / `feature_point`。
+
+    **为什么不再用 `baseline-node-desc-{type}-{id}`**：树上的描述摘要已被
+    删掉（T164 视觉瘦身），那个 testid 已下线。新 testid 挂在标题容器上，
+    与「有没有描述」无关，比按文本定位也稳——模块与功能可能同名。
+    """
+    return page.get_by_test_id(f"baseline-node-{node_type}-{node_id}")
+
+
+def node_op(page: Page, node_type: str, node_id: int, action: str) -> None:
+    """打开节点的 `⋯` 菜单并点某一项。
+
+    T164 把「铺在节点上的文字按钮」全部收进了 hover 才显形的下拉菜单，
+    所以原来一句 `get_by_test_id("delete-module-3").click()` 变成三步：
+    悬浮节点 → 点 `⋯` → 点菜单项。
+
+    `action` = `add-function` / `add-point` / `rename` / `migrate` /
+    `archive` / `labels` / `delete`。
+
+    **点菜单项之后菜单要自己收起**——不收的话下一步点页面元素会被浮层挡住，
+    这类失败表现为「元素可见但点击超时」，很难查。
+    """
+    node = baseline_node(page, node_type, node_id)
+    expect(node).to_be_visible()
+    # hover 让 CSS 把 `⋯` 从 opacity:0 变成 1（键盘/触屏场景下点击也能触发）
+    node.hover()
+    ops = page.get_by_test_id(f"baseline-ops-{node_type}-{node_id}")
+    expect(ops).to_be_visible()
+    ops.click()
+    item = page.locator(".ant-dropdown:visible").get_by_test_id(
+        f"baseline-op-{action}-{node_type}-{node_id}"
+    )
+    expect(item).to_be_visible()
+    item.click()
+    expect(page.locator(".ant-dropdown:visible")).to_have_count(0)
+
+
+def confirm_modal(page: Page, ok_text: str) -> None:
+    """点二次确认框（`modal.confirm`）上的确认按钮。
+
+    **必须 `exact=True`**：T164 的确认按钮文案是「归档」「取消归档」「删除」，
+    而「取消归档」里含「归档」、页面别处还有「取消」——模糊匹配会命中多个。
+
+    **不在这里断言「弹窗已关闭」**：确认后的业务结果可能是「关掉确认框、
+    紧接着又弹另一个弹窗」——删非空模块就是这条路（409 → `MODULE_NOT_EMPTY`
+    → 弹出「先迁移或删除功能」的那个框）。断言关闭会把正常业务当成失败，
+    收尾状态交给各自用例按自己的预期断言。
+    """
+    modal = page.locator(".ant-modal:visible")
+    expect(modal).to_be_visible()
+    modal.get_by_role("button", name=ok_text, exact=True).click()
+
+
 def wait_drawer_settled(page: Page, anchor: Locator, timeout: float = 5.0) -> None:
     """等抽屉滑入动画结束。
 
