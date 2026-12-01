@@ -16,8 +16,10 @@
 | **后端接口改不改** | **要改，但是最小面**：`FeaturePointOut` 加 2 个只读字段（`source_document_id` / `source_method`）+ `list_feature_points` 的 dict 加 2 个键 + 路由 2 处构造透传。**零迁移、零表结构、零业务逻辑、零新路由、零新错误码** |
 | **表结构改不改** | **不改**。迁移 head 保持 **`0030`**，本期**零迁移文件** |
 | **前端要额外请求吗** | **不需要**。文档 id → 文档名的映射**早已存在**：`ProjectBaselineTree.tsx:529-543` 已用一次 `listDocuments` 建好 `documentNames` 传给面板。本期不新增任何 `GET` |
-| **AC 编号** | **AC-258 ~ AC-270**（12.7 期最后一号是 AC-257，必须连续；**AC-265 是 T162.5 热修**、**AC-266~270 是 T164 树瘦身**，均为用户 2026-12-01 体验后追加） |
-| **任务号** | **T159 ~ T166 + T162.5**（12.7 期收尾是 T158） |
+| **AC 编号** | **AC-258 ~ AC-271**（12.7 期最后一号是 AC-257，必须连续；**AC-265 是 T162.5 热修**、**AC-266~270 是 T164 树瘦身**、**AC-271 是 T168 三层编辑**，均为用户 2026-12-01 体验后追加） |
+| **任务号** | **T159 ~ T168 + T162.5**（12.7 期收尾是 T158；T167 补 testid、T168 三层编辑） |
+| **操作入口补测点**（T167） | 树上的**交互元素全部挂动态 testid**（展开箭头 `tree-expand-{type}-{id}` / 节点图标 `baseline-icon-{type}-{id}` / 树容器 `baseline-tree` / 来源 Tag / 快照结构树）。**e2e 不再依赖 `.ant-tree-switcher` 等 antd 内部类名，也不再爬 DOM**。零后端改动 |
+| **三层编辑**（T168） | 模块 / 功能 / 功能点的 `⋯` 菜单统一为【编辑】，弹**完整编辑弹窗**（名称 + 补充说明 + 三字段），保存走各自既有 `PATCH`。**零后端改动**（三个 `*Update` schema 本就支持全部 5 个字段） |
 | **迁移号** | **无**（`alembic heads` 仍为 `0030`） |
 
 ---
@@ -116,6 +118,8 @@ source_method: Mapped[str | None] = mapped_column(
 | **归档/删除二次确认**（T164） | 左树【归档】【删除】一律走 `Modal.confirm`，取消即不执行。见 AC-266 / AC-267 |
 | **树视觉瘦身**（T164） | 三级各配图标；**树上不再显示任何 description / 摘要长文本**；功能点不再重复挂来源 Tag。见 AC-268 / AC-269 |
 | **操作收纳进 ⋯ 菜单**（T164） | 节点上铺的 9 类文字按钮全部移除，改为悬浮出现的 `⋯` Dropdown。见 AC-270 |
+| **交互元素全挂动态 testid**（T167） | 展开箭头 `tree-expand-{type}-{id}`（走 `switcherIcon` 回调）、三级图标、来源 Tag、树容器、快照结构树。**e2e 不再用 `.ant-tree-switcher` 等 antd 内部类名、不再爬 DOM**（`.trae/rules.md` §4） |
+| **三层统一【编辑】**（T168） | 模块的【重命名】升级为【编辑】，功能层与功能点层新补【编辑】；弹窗复用新增表单（5 字段全可改），保存走各自既有 `PATCH`。见 AC-271 |
 
 ### 2.2 本期不做（红线，违反即返工）
 
@@ -524,11 +528,16 @@ const INLINE_NO = /(?:\d{1,2}[.．]\s+|\d{1,2}、|[（(]\d{1,2}[)）])/g
 **给定** 本期改动
 **当** 跑全量验证
 **则** 后端 `.\.venv\Scripts\python.exe -m pytest` **≥ 1620 passed**（基线 1616 + 本期新增），
-e2e `.\.venv\Scripts\python.exe scripts\run_e2e.py` **≥ 86 passed**（基线 83 + 本期新增），
+e2e `.\.venv\Scripts\python.exe scripts\run_e2e.py` **≥ 95 passed**（基线 83 + 本期新增 12），
 `npm run build` 通过、`npm run lint` **0 errors**；
 且迁移 head 仍为 `0030`（`git diff --stat migrations/ app/models/` 为空），
 `app/incremental/`、`app/process_baselines/`、`app/models/` 零改动，
 既有测试断言**零修改**。
+
+**收官实跑（2026-12-01，T163）**：后端 **1620 passed / 95 deselected / exit 0 / 475.26s**；
+e2e **95 passed / exit 0 / 349.49s**；`npm run build` 通过；
+lint **36 warnings / 0 errors**（整期零新增）；迁移 **30 个** / head `0030`；
+后端改动面 **3 文件 / +23 / −0**（删除行 0）。
 
 ### AC-265 切换树节点后详情面板滚动复位（T162.5 热修）
 
@@ -594,12 +603,31 @@ e2e `.\.venv\Scripts\python.exe scripts\run_e2e.py` **≥ 86 passed**（基线 8
 **则** 节点上**不再有任何常驻文字按钮**（新增功能 / 重命名 / 迁移功能 / 归档 / 删除 / 新增功能点 / 标签全部不见），
 只有一个悬浮才显形的 `⋯`；
 **当** 点 `⋯`
-**则** 下拉菜单按层级给出全部操作（模块 5 项 / 功能 3 项 / 功能点 2 项），
+**则** 下拉菜单按层级给出全部操作（**模块 5 项 / 功能 4 项 / 功能点 3 项**，T168 起三层都有【编辑】），
 点菜单项**不会改变当前选中节点**；
 **当** 点节点本身
 **则** 右侧详情切到该对象，**页面滚动位置不变**、面板自身滚动条归零（AC-265 继续成立）；
 **当** 只读成员 / 访客
 **则** **看不到** `⋯`（`canWrite=false` 时不渲染），树照常可读。
+
+### AC-271 三层【编辑】与详情同步刷新（T168）
+
+**给定** 项目管理员对模块 / 功能 / 功能点任一层的 `⋯` 菜单
+**当** 点【编辑】
+**则** 弹出**完整编辑弹窗**（标题 `编辑模块` / `编辑功能` / `编辑功能点 · {功能名}`），
+与「新增」同一个表单组件，**五个字段全部回填旧值**：
+名称、补充说明（`description`）、界面元素、约束条件、预期结果；
+**当** 改完点【保存】
+**则** 调用该层级既有的 `PATCH` 接口（`/baselines/modules/{id}`、`/baselines/functions/{id}`、
+`/baselines/feature-points/{id}`），提示 `模块已更新` / `功能已更新` / `功能点已更新`；
+**且** **左侧树节点立刻显示新名称**、**右侧详情面板同步刷新**（标题 / 补充说明 / 三字段全部是新值）——
+面板展示的是**按 id 从最新数据源派生**的对象，不是点中那一刻的旧快照；
+**当** 编辑的是**功能**且内容确实变化
+**则** `version_no` +1（`service.update_function` 的既有规则，三字段变更同样算内容变更），
+树上的「第 N 版」Tag 跟着变。
+
+**红线**：只改「前端给不给入口、弹窗怎么填、面板怎么同步」，**后端一行不动**——
+三个 `*Update` schema（`ModuleUpdate` / `FunctionUpdate` / `FeaturePointUpdate`）本就支持这 5 个字段。
 
 ---
 
@@ -639,10 +667,18 @@ e2e `.\.venv\Scripts\python.exe scripts\run_e2e.py` **≥ 86 passed**（基线 8
 | `web/src/api/index.ts` | 改：`BaselineFeaturePoint` +2 字段 | T161 |
 | `web/src/pages/ProjectBaselineTree.tsx` | 改：`hasSourceDocument` 兼顾已加载功能点 | T161 |
 | `tests/e2e/test_baseline_ui_polish_ui.py` | **新建**：3 条前台用例 | T162 |
+| `web/src/pages/baselineTreeNodes.tsx` | 改：三级 `icon` / 删树上长文本 / 功能点去来源 Tag / `⋯` 菜单；**T167** 再给图标与 `switcherIcon` 挂 testid、**T168** 三层补【编辑】 | T164 / T167 / T168 |
+| `web/src/pages/ProjectBaselineTree.tsx` | 改：`showIcon` + `modal.confirm` 二次确认；**T167** 挂 `baseline-tree` 与 `switcherIcon`；**T168** 功能点编辑分支 + 面板改为渲染期派生 | T164 / T167 / T168 |
+| `web/src/pages/baselineTree.css` | **新建**：`⋯` 悬浮显形（`opacity` 过渡） | T164 |
+| `web/src/pages/ProjectBaselineTreeDialogs.tsx` | 改：**T168** 功能点弹窗支持 `editing`、模块/功能弹窗标题改「编辑 XX」、三个名称框补 testid | T168 |
+| `web/src/pages/ProjectBaselineSnapshots.tsx` | 改：**T167** 快照结构树挂 `baseline-snapshot-structure-tree` | T167 |
+| `web/package.json` | 改：`dependencies` 加 `@ant-design/icons`（T164，本地已有，不下载新包） | T164 |
+| `tests/e2e/helpers.py` | 改：`baseline_node` / `node_op` / `confirm_modal`；**T167** 改 `tree_switcher` / `expand_node`，**删除** `expand_tree_node` / `treenode_of`（DOM 爬树违规） | T165 / T167 |
+| `tests/e2e/test_baseline_tree_slim_ui.py` | **新建**：6 条（AC-266 ~ AC-270） | T166 |
+| `tests/e2e/test_baseline_tree_edit_ui.py` | **新建**：3 条（AC-271 三层编辑 + 详情同步） | T168 |
 | `PROGRESS.md` / `specs/验证约定.md` / 本目录 | 改：收尾回填 | T163 |
 | `app/models/*`、`migrations/*` | **零改动** | — |
 | `app/incremental/*`、`app/process_baselines/*`、`app/llm/*` | **零改动** | — |
-| `web/src/pages/baselineTreeNodes.tsx`、`ProjectBaselineTreeDialogs.tsx` | **零改动** | — |
 
 ---
 

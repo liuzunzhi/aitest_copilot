@@ -1,6 +1,6 @@
 # 12.8 · 功能基线详情面板体验优化 · 技术方案
 
-> 配套 `spec.md`（AC-258 ~ AC-264）。本文回答「怎么做」与「动哪些文件」。
+> 配套 `spec.md`（AC-258 ~ AC-271）。本文回答「怎么做」与「动哪些文件」。
 > 三件套未确认前不写一行业务代码。
 
 ---
@@ -79,6 +79,17 @@ useEffect(() => {
 | 写入链路零改动 | `git diff -U0 app/baselines/service.py` 不含 `_trace_kwargs` / `adopt` / `derive` 相关 hunk |
 | 判定逻辑零改动 | `git diff --stat app/incremental/` 为空 |
 | 错误码零新增 | `git diff app/common/errors.py` 为空 |
+
+### 1.5 后续追加的两个任务对「要不要动后端」的结论没有影响
+
+用户在 2026-12-01 又追加了两批前端需求，**都不涉及后端**：
+
+| 任务 | 内容 | 后端 |
+|---|---|---|
+| **T167** | 按 `.trae/rules.md` §4 给树上所有交互元素挂**动态 testid**（含展开箭头） | 零改动：纯前端 `switcherIcon` 回调 + `data-*` 透传 |
+| **T168** | 三层统一【编辑】（模块的【重命名】升级，功能层与功能点层新补） | 零改动：`ModuleUpdate` / `FunctionUpdate` / `FeaturePointUpdate` 三个 schema **本就支持** name / description / 三字段；`updateBaselineFeaturePoint` 在 `api/index.ts` 里早已存在（只是从未被调用） |
+
+所以 §1.3 的结论（**只需 T159 那 10 行**）对整期成立。
 
 ---
 
@@ -199,6 +210,25 @@ rc-tooltip 默认 `forceRender=false` → **未悬浮时气泡不在 DOM 里**�
 | `PROGRESS.md` / `specs/验证约定.md` / 本目录三件套 | 改 | 收尾回填 | T163 |
 
 **合计：新建 4 个文件（含 1 个 pytest、1 个 e2e），改 7 个既有文件，业务代码净增 < 200 行。**
+
+### 3.1 收官后的实际改动面（2026-12-01 实测）
+
+计划只覆盖 T159 ~ T162 + T163；中途追加的 T162.5 / T164 ~ T168 另计。
+**整期实际**：代码与测试合计 **23 个文件**、**+2712 / −452**（不含文档）。
+
+| 部分 | 实际 |
+|---|---|
+| 后端 `app/` | **3 文件 / 4 处 / +23 −0**（`router.py +6`、`schemas.py +11`、`service.py +6`）——比计划多 3 行注释，逻辑一行不多 |
+| 前端 `web/` | **12 文件 / +1128 −342**：新建 5（`structuredPoints.ts` 83 / `StructuredPointList.tsx` 90 / `baselineSourceTrace.ts` 103 / `BaselineSourceTraceButton.tsx` 75 / `baselineTree.css` 36）、改 7（`BaselineDetailPanel.tsx` 419 / `baselineTreeNodes.tsx` 472 / `ProjectBaselineTree.tsx` 927 / `ProjectBaselineTreeDialogs.tsx` 761 / `ProjectBaselineSnapshots.tsx` / `api/index.ts` / `package.json`） |
+| 测试 `tests/` | **8 文件 / +1561 −110**：新建 1 pytest + 3 e2e；改 `helpers.py` + 4 个既有 e2e |
+| 迁移 | **零**（head 保持 `0030`，迁移文件 30 个） |
+
+> **计划与实际的偏离**：
+> - 逻辑与组件**分文件**（`structuredPoints.ts` / `StructuredPointList.tsx`、
+>   `baselineSourceTrace.ts` / `BaselineSourceTraceButton.tsx`）——同文件混放会触发
+>   oxlint 的 `react/only-export-components`；
+> - `ProjectBaselineTree.tsx`(927) 与 `ProjectBaselineTreeDialogs.tsx`(761) **超 400 行阈值**，
+>   本期只做加法不重构（已登记 Backlog）。
 
 ---
 
