@@ -17,7 +17,7 @@
  * 后面的字段两两成行，最后一行不足时 antd 会自动把末项的 span 补满。
  */
 
-import { Descriptions, Empty, Space, Tag, Tooltip, Typography } from 'antd'
+import { Descriptions, Empty, Space, Tag, Typography } from 'antd'
 import type { DescriptionsItemType } from 'antd/es/descriptions'
 import type {
   BaselineFeaturePoint,
@@ -174,53 +174,12 @@ function structuredItems(entity: {
 }
 
 /**
- * 树节点上的描述摘要：**单行截断**，Tooltip 看全文。
+ * 树节点上的描述摘要 —— **12.8 期 T164 已删除**。
  *
- * **完整描述在右侧详情面板**——树上只做"扫一眼知道有没有写描述"，
- * 不塞全文（节点上已经有 4~6 个 Tag，再塞全文会把树撑爆）。
- *
- * **取值优先级（12.7 期）**：`description` > （界面元素 + 约束条件）。
- * 用户填了新字段但没填 `description` 时，树上仍要能看出
- * 「这个节点有结构化描述」——否则新功能在树上完全看不出来。
- *
- * **为什么用 `Typography.Text` 的 `ellipsis` 而不是手写 `textOverflow`**：
- * antd 自带的实现会给宿主元素加 `ant-typography-ellipsis-single-line` 类，
- * 并配 `overflow: hidden` + `whiteSpace: nowrap` + `textOverflow: ellipsis`
- * ——手写容易漏掉这些类，导致样式与其它 antd 文本不一致。
- *
- * **为什么显式套一层 `Tooltip`**：antd 6 的 ellipsis 内置 Tooltip 只在
- * **确实溢出**时才启用（`isEllipsis` 为真），不溢出时不会出现提示。
- * 这里显式套 Tooltip，保证「摘要被截断时能看全文」这个行为是确定的。
- * rc-tooltip 用 `cloneElement` 实现（`@rc-component/tooltip/es/Tooltip.js`），
- * **不会多出 DOM 包裹层**——树节点的 DOM 结构不受影响，既有 e2e 定位不受干扰。
+ * 用户 2026-12-01 要求「树上不要显示 description 或长摘要文字，保持绝对清爽，
+ * 看详情去右侧面板」。摘要组件连同它的 testid `baseline-node-desc-*` 一起下线，
+ * 节点定位改用 `baseline-node-{type}-{id}`（见 `baselineTreeNodes.tsx`）。
  */
-export function DescriptionBrief({
-  description,
-  type,
-  id,
-  structured,
-}: {
-  description: string | null
-  type: string
-  id: number
-  /** 12.7 期：结构化字段摘要（界面元素 + 约束条件）。`description` 为空时用它。 */
-  structured?: string | null
-}) {
-  const text = description || structured
-  if (!text) return null
-  return (
-    <Tooltip title={text}>
-      <Typography.Text
-        type="secondary"
-        ellipsis
-        style={{ maxWidth: 240 }}
-        data-testid={`baseline-node-desc-${type}-${id}`}
-      >
-        {text}
-      </Typography.Text>
-    </Tooltip>
-  )
-}
 
 /** 标签区：功能级 / 功能点级通用，互不汇总（AC-66）。 */
 function LabelTags({ types }: { types: LabelType[] }) {

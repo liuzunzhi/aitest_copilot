@@ -16,8 +16,8 @@
 | **后端接口改不改** | **要改，但是最小面**：`FeaturePointOut` 加 2 个只读字段（`source_document_id` / `source_method`）+ `list_feature_points` 的 dict 加 2 个键 + 路由 2 处构造透传。**零迁移、零表结构、零业务逻辑、零新路由、零新错误码** |
 | **表结构改不改** | **不改**。迁移 head 保持 **`0030`**，本期**零迁移文件** |
 | **前端要额外请求吗** | **不需要**。文档 id → 文档名的映射**早已存在**：`ProjectBaselineTree.tsx:529-543` 已用一次 `listDocuments` 建好 `documentNames` 传给面板。本期不新增任何 `GET` |
-| **AC 编号** | **AC-258 ~ AC-265**（12.7 期最后一号是 AC-257，必须连续；**AC-265 是 T162.5 热修**，用户 2026-12-01 体验时追加） |
-| **任务号** | **T159 ~ T163 + T162.5**（12.7 期收尾是 T158） |
+| **AC 编号** | **AC-258 ~ AC-270**（12.7 期最后一号是 AC-257，必须连续；**AC-265 是 T162.5 热修**、**AC-266~270 是 T164 树瘦身**，均为用户 2026-12-01 体验后追加） |
+| **任务号** | **T159 ~ T166 + T162.5**（12.7 期收尾是 T158） |
 | **迁移号** | **无**（`alembic heads` 仍为 `0030`） |
 
 ---
@@ -113,6 +113,9 @@ source_method: Mapped[str | None] = mapped_column(
 | **功能点来源字段透出** | `FeaturePointOut` +2 只读字段，`list_feature_points` dict +2 键 |
 | **文档名缺失降级** | 取不到文档名时**不带书名号**，绝不出现裸 id |
 | **切换节点滚动复位**（T162.5 热修） | 面板改为自身滚动容器（sticky + maxHeight + overflow），切节点只复位面板内部滚动条，**页面不动**。见 AC-265 |
+| **归档/删除二次确认**（T164） | 左树【归档】【删除】一律走 `Modal.confirm`，取消即不执行。见 AC-266 / AC-267 |
+| **树视觉瘦身**（T164） | 三级各配图标；**树上不再显示任何 description / 摘要长文本**；功能点不再重复挂来源 Tag。见 AC-268 / AC-269 |
+| **操作收纳进 ⋯ 菜单**（T164） | 节点上铺的 9 类文字按钮全部移除，改为悬浮出现的 `⋯` Dropdown。见 AC-270 |
 
 ### 2.2 本期不做（红线，违反即返工）
 
@@ -124,13 +127,14 @@ source_method: Mapped[str | None] = mapped_column(
 | **不改任何既有错误码与校验顺序** | `404 → 409 → 403 → 400` 原样；本期**零新增错误码** |
 | **不改 05 期 prompt 与判定逻辑** | 12.7 已定稿，本期一个字都不碰（`app/incremental/` 零改动） |
 | **不改表单（三个弹窗）** | 用户诉求是「详情面板」；表单录入体验不在本期（登记 Backlog） |
-| **不改树节点摘要与树的 DOM** | `baselineTreeNodes.tsx` 零改动。树上塞分点会撑爆节点 |
+| **不改树节点摘要与树的 DOM** | ⚠️ **已被 T164 取代**：用户 2026-12-01 明确要求「视觉大瘦身」——摘要要删、按钮要收进 ⋯ 菜单。本节原口径作废，改由 AC-268 / AC-270 约束 |
+| **不改右侧详情面板的渲染结构** | 面板是 12.6 / 12.7 / 12.8 三期定稿的东西，T164 只动**树**，不动面板（T162.5 的 sticky 是面板容器，属面板侧，保持） |
 | **不改审核树 / 审核抽屉** | 12.7 已登记「审核树不展示三字段」，本期不动 |
 | **不动流程基线（10 期）** | `app/process_baselines/` 与 `ProjectProcessBaselineTab.tsx` 全零改动。流程基线没有这三个字段 |
 | **不删掉表格里的来源四行** | 既有 e2e `test_baseline_detail_ui.py:266-275` 断言「文档解析」文案 + `baseline-detail-source-chapter` + `baseline-detail-source-document` 全部可见。删行 = 破断言（§3.6） |
 | **不做富文本 / Markdown 渲染** | 只做「编号与换行 → 条目」。**不引入** `react-markdown`（`web/package.json` 不动） |
 | **不做来源编辑** | 来源是只读追溯字段（AC-63），本期只展示 |
-| **不改既有测试断言** | §7.1 结论：**零处**。若实施中发现必须改，先停下来汇报 |
+| **不改既有测试断言** | 仅**§7.1 列出的那 4 个 e2e 文件**允许改（T164 的树结构变更必然影响它们，用户 2026-12-01 已批准），**其余一条不动** |
 
 ### 2.3 与上游的兼容约束
 
@@ -356,7 +360,10 @@ const INLINE_NO = /(?:\d{1,2}[.．]\s+|\d{1,2}、|[（(]\d{1,2}[)）])/g
 | `web/src/pages/baselineSourceTrace.ts` | **新建** | 纯函数 `buildSourceTooltip(entity, documentNames)` + `formatTraceTime(iso)` |
 | `web/src/pages/BaselineDetailPanel.tsx` | **改** | `StructuredText` 接入分点渲染；标题行加【来源】按钮 + `Tooltip` |
 | `web/src/api/index.ts` | **改** | `BaselineFeaturePoint` 加两个字段（类型对齐 §5.1） |
-| `web/src/pages/ProjectBaselineTree.tsx` | **改** | `hasSourceDocument` 兼顾「已加载的功能点」（1 处判断）；**T162.5 热修**：`onSelect` 后把详情面板滚回视口顶部 |
+| `web/src/pages/ProjectBaselineTree.tsx` | **改** | `hasSourceDocument` 兼顾「已加载的功能点」（1 处判断）；**T162.5 热修**：`onSelect` 后把详情面板滚回视口顶部；**T164**：`Tree` 开 `showIcon`、归档 / 删除改走 `Modal.confirm` |
+| `web/src/pages/baselineTreeNodes.tsx` | **改（T164 核心）** | 节点渲染重写：三级图标、删长摘要、功能点去来源 Tag、操作收进 `⋯` `Dropdown`、节点 testid 改为 `baseline-node-{type}-{id}` |
+| `web/src/pages/baselineTree.css` | **新建（T164）** | 约 15 行：`⋯` 默认透明、悬浮/聚焦该行时显形 |
+| `web/package.json` | **改（T164）** | 显式声明 `@ant-design/icons`（随 antd 已装 6.3.4，**不下载新包**） |
 
 > 为什么把两个纯函数拆出去：`BaselineDetailPanel.tsx` 已 423 行，再塞解析正则与文案模板
 > 会破 400 行阈值（`specs/验证约定.md` §4.3）。拆出的两个文件都是**无状态纯函数 + 无副作用渲染**，
@@ -403,13 +410,37 @@ const INLINE_NO = /(?:\d{1,2}[.．]\s+|\d{1,2}、|[（(]\d{1,2}[)）])/g
 
 ### 7.1 既有测试的主动更新清单
 
-**零处。** 依据：
+#### 7.1.1 T159 ~ T162.5 部分：**零处**
+
+依据：
 
 - 本期**无迁移** → 12.7 §7.1 那三条「迁移 head 断言」不需要动（head 仍是 `0030`）；
 - 既有 pytest **没有任何一条**断言三个结构化字段的**响应键集合**（已用
   `set(...keys())` / `== {...}` 全仓检索，唯一命中是 `tests/test_cases/test_run_log.py:98`，
   与基线无关）；
 - 既有 e2e 的断言全部落在 §7.2 的核对范围内，逐条不破。
+
+#### 7.1.2 T164 树瘦身部分：**4 个文件、6 条用例、17 处定位**（用户 2026-12-01 已批准）
+
+树的结构变了（按钮收进 ⋯ 菜单、摘要删除），这些断言**必然过期**，必须同步改：
+
+| # | 文件 | 过期原因 | 改成 |
+|---|---|---|---|
+| 1 | `tests/e2e/test_baseline_detail_ui.py` | 10 个按钮 testid 可见性断言（`add-function-*` / `baseline-module-rename-*` / `migrate-*` / `baseline-module-archive` / `delete-module-*` / `add-point-*` / `baseline-labels-function-*` / `baseline-function-delete-*` / `baseline-labels-point-*` / `baseline-point-delete-*`）；3 处 `baseline-node-desc-*` 点击；「点按钮不改选中」 | 按钮改为「先开 `baseline-ops-{type}-{id}`，再点菜单项 `baseline-op-{action}-{id}`」；节点点击改 `baseline-node-{type}-{id}`；确认框场景补 `Modal.confirm` 的「确定」 |
+| 2 | `tests/e2e/test_baselines_ui.py` | 归档 ×2（且新增了确认框）；「取消归档」「归档」按钮可见性断言；删除模块；迁移；`get_by_role("button", name="标签")` ×3 | 同上；归档后要多点一次确认框的「归档 / 取消归档」 |
+| 3 | `tests/e2e/test_baseline_structured_ui.py` | 4 处 `baseline-node-desc-*` 点击 + 2 处 `baseline-module-rename-*` | 改 `baseline-node-*` 与 ⋯ 菜单 |
+| 4 | `tests/e2e/test_baseline_ui_polish_ui.py` | 3 处 `baseline-node-desc-function-*` 点击（T162 刚写的） | 改 `baseline-node-function-{id}` |
+
+**保留不动的断言**（已逐条核对，树瘦身不影响）：
+
+| 断言 | 为什么不破 |
+|---|---|
+| `test_baselines_ui.py:204` `migrated_node.to_contain_text("来自源模块")` | 迁移 Tag **保留** |
+| `test_baselines_ui.py:253-256` 功能行 `.ant-tag` 的 `变更` / `新增` 计数 | 功能行**保留**标签 Tags，且标签只来自功能自身（AC-66 口径不变） |
+| `test_baselines_ui.py:444` `.ant-tag` 的「第 1 版」计数 | 版本 Tag **保留** |
+| `test_baselines_ui.py:475/590` 按文本选「来源筛选 → 文档解析」 | 那是**筛选下拉**，不是树节点 Tag |
+| `test_baseline_detail_ui.py:266` 面板含「文档解析」 | 面板的来源行**没动** |
+| `_tree_node(page, "名字")` 的 `has_text` 定位 | 节点文本里仍有名字（只是删了摘要） |
 
 ### 7.2 逐条核对：既有断言是否受影响
 
@@ -423,7 +454,7 @@ const INLINE_NO = /(?:\d{1,2}[.．]\s+|\d{1,2}、|[（(]\d{1,2}[)）])/g
 | `test_baseline_detail_ui.py:88-90 / 103-106 / 111-114` `baseline-detail-description` `to_have_text` | **不破** | `description` 的渲染路径（`DescriptionText`）**本期零改动** |
 | `test_baseline_detail_ui.py:266-275` 面板含「文档解析」、`-source-chapter` 可见、`-source-document` = 「支付需求」 | **不破** | §3.6 裁决：来源四行**保留**，一个字段都没删 |
 | `test_baseline_detail_ui.py:276-278` `str(source_document_id) not in panel_text`、`"#" not in panel_text` | **不破** | 气泡未悬浮不进 DOM；按钮文案「来源」不含数字；推导用例的 `ui_elements` 来自 Mock（`app/llm/mock.py:39` = `"mock 界面元素"`，无换行无编号）→ 不新增序号数字 |
-| `test_baselines_ui.py` 树节点 `.ant-tag` 计数、`has_text` 子串匹配 | **不破** | 树节点渲染（`baselineTreeNodes.tsx`）**零改动**；详情面板不在树节点内 |
+| `test_baselines_ui.py` 树节点 `.ant-tag` 计数、`has_text` 子串匹配 | **T164 后需复核** | 树节点渲染**本轮要改**（删摘要、功能点去来源 Tag）：标签计数只在功能行，不受影响；`has_text` 子串匹配仍成立。逐条见 §7.1.2 |
 | `tests/baselines/test_derive.py:463-479` 功能点来源字段落库断言 | **不破** | 这两列本来就写了；本期只让它们出现在响应里 |
 | `tests/baselines/test_functions.py:99-135` 写接口传追溯字段 → 400 `TRACE_FIELDS_READONLY` | **不破** | `TRACE_FIELDS`（`schemas.py:15-22`）与 `ensure_no_trace_fields` **不动**；响应加字段不影响入参校验 |
 | `tests/baselines/test_modules.py:28` 手工功能 `source_document_id is None` | **不破** | 行为不变 |
@@ -518,6 +549,57 @@ e2e `.\.venv\Scripts\python.exe scripts\run_e2e.py` **≥ 86 passed**（基线 8
 | **禁止** `scrollIntoView` / 任何作用于 `window`、`document.scrollingElement` 的滚动 | 实测这页**没有任何内部滚动容器**，`html` 是唯一滚动者。第一版用了 `scrollIntoView`，结果整页被拽回顶部、左树一起滚走，用户反而看不见刚点的节点 |
 | 面板容器必须 `position: sticky` + `maxHeight` + `overflowY: auto` | 三者缺一不可：sticky 让面板跟随视口；maxHeight 给超高内容留边界；overflowY 让内容在面板内部滚，而不是撑长整页 |
 | 复位只写 `panelRef.current.scrollTop = 0` | 面板自己成了滚动容器后，这一句才真正有意义；页面纹丝不动 |
+
+### AC-266 归档必须二次确认（T164）
+
+**给定** 项目管理员在左树把鼠标移到某模块行
+**当** 点 `⋯` → 「归档」
+**则** 弹出确认框（标题含模块名，正文说明「归档后在『在用』视图下不再显示」），
+**不点「归档」就绝不改任何数据**；
+**当** 点「取消」
+**则** 弹窗关闭、模块状态**仍是「在用」**、列表不变；
+**当** 点「归档」
+**则** 模块变为归档态（「在用」视图下消失），与改造前行为一致；
+**当** 对已归档模块点「取消归档」
+**则** 同样先弹确认框，确认后才恢复。
+
+### AC-267 删除必须二次确认（T164）
+
+**给定** 项目管理员对模块 / 功能 / 功能点任一层的 `⋯` 菜单
+**当** 点「删除」
+**则** 弹出 `danger` 确认框（标题含对象名），**取消即不删**；
+**当** 删除的是「还有功能的模块」
+**则** 确认后仍走既有 `MODULE_NOT_EMPTY` 口径（弹「先迁移或删除功能」的两个入口），语义不变。
+
+### AC-268 树上不再有长文本，三级有图标（T164）
+
+**给定** 一个有 `description`（或三字段）的模块 / 功能 / 功能点
+**当** 看左树
+**则** 节点上**不出现**任何描述正文或摘要文本（`description` / `ui_elements` 的内容一个字都不上树）；
+**且** 三级节点各自带图标（模块=文件夹、功能=文档、功能点=文件），层级靠缩进 + 图标区分；
+**当** 想看描述
+**则** 点节点，右侧详情面板完整展示（面板侧零改动）。
+
+### AC-269 来源 Tag 不重复挂（T164）
+
+**给定** 一个「文档解析」来源的功能，其下有三个同源功能点
+**当** 看左树
+**则** **功能行**显示「文档解析」Tag，**三个功能点行都不再显示**该 Tag（不重复三次）；
+**且** 功能行的「第 N 版」「来自X模块」、三层各自的**标签 Tag**（新增/变更/受影响/无变化）**全部保留**。
+
+### AC-270 操作收进 ⋯ 菜单，切节点不跳页（T164）
+
+**给定** 项目管理员
+**当** 看任意节点
+**则** 节点上**不再有任何常驻文字按钮**（新增功能 / 重命名 / 迁移功能 / 归档 / 删除 / 新增功能点 / 标签全部不见），
+只有一个悬浮才显形的 `⋯`；
+**当** 点 `⋯`
+**则** 下拉菜单按层级给出全部操作（模块 5 项 / 功能 3 项 / 功能点 2 项），
+点菜单项**不会改变当前选中节点**；
+**当** 点节点本身
+**则** 右侧详情切到该对象，**页面滚动位置不变**、面板自身滚动条归零（AC-265 继续成立）；
+**当** 只读成员 / 访客
+**则** **看不到** `⋯`（`canWrite=false` 时不渲染），树照常可读。
 
 ---
 

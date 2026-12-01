@@ -1,0 +1,36 @@
+/**
+ * 基线树节点的「⋯」操作入口样式（12.8 期 T164）。
+ *
+ * **为什么需要 CSS 文件**：内联 style 写不了 `:hover` 伪类。
+ * 用 CSS 而不是 React state（`onMouseEnter` + `setState`）的原因：
+ * 后者的每个节点一句 state，鼠标划过整行就触发一次树重渲染，
+ * 几百个节点时明显卡顿；CSS 由合成器直接处理，零 JS 开销。
+ *
+ * `opacity: 0` 而非 `display: none`：保留布局位置，避免悬浮时
+ * 节点宽度突然变化导致文字抖动。
+ */
+
+.baseline-node-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+
+/* 节点名过长时省略，避免把树撑出横向滚动条 */
+.baseline-node-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.baseline-node-ops {
+  opacity: 0;
+  transition: opacity 0.12s ease-in-out;
+}
+
+/* 悬浮该行、或键盘 Tab 到「⋯」上时显形（键盘用户也要能用） */
+.ant-tree-treenode:hover .baseline-node-ops,
+.baseline-node-ops:focus-within {
+  opacity: 1;
+}

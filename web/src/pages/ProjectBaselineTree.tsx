@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Button, Input, Select, Space, Tree, Typography, message } from 'antd'
+import { App as AntdApp, Button, Input, Select, Space, Tree, Typography, message } from 'antd'
 import {
   clearBaselineLabel,
   createBaselineFeaturePoint,
@@ -63,6 +63,13 @@ interface Props {
 }
 
 export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
+  /**
+   * T164：归档 / 删除的二次确认用 `modal.confirm`。
+   *
+   * 从 `AntdApp.useApp()` 拿而不是用静态 `Modal.confirm`——
+   * 静态方法读不到 `ConfigProvider` 的主题与中文 locale（antd v6 会告警）。
+   */
+  const { modal } = AntdApp.useApp()
   const [modules, setModules] = useState<BaselineModule[]>([])
   const [functions, setFunctions] = useState<BaselineFunction[]>([])
   const [revisions, setRevisions] = useState<BaselineRevision[]>([])
@@ -434,6 +441,80 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
     [projectId, reload],
   )
 
+  /**
+   * 归档 / 取消归档的**二次确认**（12.8 期 T164）。
+   *
+   * 用户手滑点【归档】时系统直接执行了——树的归档是不可见的「状态切换」，
+   * 一点就把模块从「在用」视图里藏掉，没有确认等于没有后悔药。
+   *
+   * **为什么用 `modal.confirm` 而不是节点里的 `Popconfirm`**：
+   * 操作已经收进 `⋯` 下拉菜单，Popconfirm 的气泡会叠在 Dropdown 上，
+   * 既难点中也容易被 Dropdown 关闭时一起带走。用居中确认框最稳。
+   *
+   * 用 `AntdApp.useApp()` 拿 `modal`（不是静态 `Modal.confirm`）——
+   * 静态方法拿不到 `ConfigProvider` 的主题与 locale 上下文，antd v6 会告警。
+   */
+  const confirmToggleArchive = useCallback(
+    (module: BaselineModule) => {
+      const archiving = module.status !== 'archived'
+      modal.confirm({
+        title: archiving ? `归档模块「${module.name}」？` : `取消归档「${module.name}」？`,
+        content: archiving
+          ? '归档后该模块在「在用」视图下不再显示（功能与功能点一并隐藏），可随时取消归档。'
+          : '取消归档后该模块会重新出现在「在用」视图下。',
+        okText: archiving ? '归档' : '取消归档',
+        cancelText: '取消',
+        onOk: () => toggleModuleArchive(module),
+      })
+    },
+    [modal, toggleModuleArchive],
+  )
+
+  /** 删除模块的二次确认（T164：从节点 Popconfirm 搬到这里统一口径）。 */
+  const confirmRemoveModule = useCallback(
+    (module: BaselineModule) => {
+      modal.confirm({
+        title: `删除模块「${module.name}」？`,
+        content: '模块下若还有功能，需要先迁移或删除功能。',
+        okText: '删除',
+        cancelText: '取消',
+        okButtonProps: { danger: true },
+        onOk: () => removeModule(module),
+      })
+    },
+    [modal, removeModule],
+  )
+
+  /** 删除功能的二次确认（T164）。 */
+  const confirmRemoveFunction = useCallback(
+    (fn: BaselineFunction) => {
+      modal.confirm({
+        title: `删除功能「${fn.name}」？`,
+        content: '功能下的功能点与标签会一并删除，删除后不可恢复。',
+        okText: '删除',
+        cancelText: '取消',
+        okButtonProps: { danger: true },
+        onOk: () => removeFunction(fn),
+      })
+    },
+    [modal, removeFunction],
+  )
+
+  /** 删除功能点的二次确认（T164）。 */
+  const confirmRemovePoint = useCallback(
+    (point: BaselineFeaturePoint, functionId: number) => {
+      modal.confirm({
+        title: `删除功能点「${point.name}」？`,
+        content: '功能点上的标签会一并清除，删除后不可恢复。',
+        okText: '删除',
+        cancelText: '取消',
+        okButtonProps: { danger: true },
+        onOk: () => removePoint(point, functionId),
+      })
+    },
+    [modal, removePoint],
+  )
+
   const submitLabel = useCallback(
     async (values: LabelFormValues) => {
       if (!labelModal.target) return
@@ -525,12 +606,13 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
         onAddFunction: (module) => openFunctionModal(module.id),
         onRenameModule: (module) => openModuleModal(module),
         onMigrateModule: (module) => openMigrateModal(module),
-        onToggleArchive: (module) => void toggleModuleArchive(module),
-        onDeleteModule: (module) => void removeModule(module),
+        // T164：归档与三个删除全部走二次确认（节点只发意图，确认在这里做）
+        onToggleArchive: confirmToggleArchive,
+        onDeleteModule: confirmRemoveModule,
         onAddPoint: (fn) => openPointModal(fn.id, fn.name),
         onOpenLabels: (target) => void openLabels(target),
-        onDeleteFunction: (fn) => void removeFunction(fn),
-        onDeletePoint: (point, functionId) => void removePoint(point, functionId),
+        onDeleteFunction: confirmRemoveFunction,
+        onDeletePoint: confirmRemovePoint,
       }),
     [
       modules,
@@ -540,12 +622,12 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
       openFunctionModal,
       openModuleModal,
       openMigrateModal,
-      toggleModuleArchive,
-      removeModule,
+      confirmToggleArchive,
+      confirmRemoveModule,
       openPointModal,
       openLabels,
-      removeFunction,
-      removePoint,
+      confirmRemoveFunction,
+      confirmRemovePoint,
     ],
   )
 
@@ -668,6 +750,8 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
           ) : (
             <Tree
               treeData={treeData}
+              // T164：三级节点各带图标（文件夹 / 文档 / 文件），层级更直观
+              showIcon
               selectedKeys={selectedKey ? [selectedKey] : []}
               onSelect={(keys, info) => {
                 // 再点一次已选中的节点时 antd 给的是空 keys——保持当前选中不动，

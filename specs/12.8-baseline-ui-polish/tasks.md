@@ -229,6 +229,89 @@ cd web; npm run build; npm run lint
 
 ---
 
+### T164 树视觉瘦身 + 防误触 + 操作收纳（AC-266 ~ AC-270）
+
+> 来源：用户 2026-12-01 体验后提出「功能基线界面（左树）视觉大瘦身」——
+> 手滑点【归档】直接执行无确认；节点上铺满文字按钮与长摘要，视觉噪音大。
+
+**前置**：T161 / T162.5 已收（面板侧稳定）。
+
+**产出（5 个文件）**
+
+| 文件 | 改动 |
+|---|---|
+| `web/src/pages/baselineTreeNodes.tsx` | 重写节点渲染：三级 `icon`、删 `DescriptionBrief`、功能点去来源 Tag、`⋯` `Dropdown`、节点 testid 改 `baseline-node-{type}-{id}`、菜单项 testid `baseline-op-{action}-{id}` |
+| `web/src/pages/ProjectBaselineTree.tsx` | `Tree` 开 `showIcon`；归档 / 取消归档 / 删模块 / 删功能 / 删功能点 走 `AntdApp.useApp().modal.confirm` |
+| `web/src/pages/baselineTree.css` | **新建**：`⋯` 默认 `opacity: 0`，`.ant-tree-treenode:hover` 与 `:focus-within` 时显形 |
+| `web/src/pages/BaselineDetailPanel.tsx` | 删掉已无人使用的 `DescriptionBrief`（约 −30 行，避免死代码） |
+| `web/package.json` | `dependencies` 加 `@ant-design/icons`（本地已有 6.3.4，不下载新包） |
+
+**验证命令**
+
+```powershell
+cd web; npm run build; npm run lint
+```
+
+**实跑核对点**
+
+- `npm run build` 通过；`npm run lint` 仍 **36 warnings / 0 errors**；
+- 浏览器自测：归档弹确认、取消不生效、确认才生效；节点无文字按钮、无长文本；
+  `⋯` 菜单项齐全；只读账号看不到 `⋯`；点节点页面不跳。
+
+---
+
+### T165 既有 e2e 适配（4 个文件 / 17 处）
+
+**前置**：T164。
+
+**产出（4 个文件，只改定位与交互顺序，不改断言意图）**
+
+| 文件 | 改什么 |
+|---|---|
+| `tests/e2e/test_baseline_detail_ui.py` | 10 个按钮断言 → 「开 `baseline-ops-*` + 菜单项」；3 处节点点击 → `baseline-node-*` |
+| `tests/e2e/test_baselines_ui.py` | 归档 / 删除 / 迁移 / 标签 全部改成「开 ⋯ → 点菜单项（→ 确认框）」 |
+| `tests/e2e/test_baseline_structured_ui.py` | 4 处节点点击 + 2 处 rename |
+| `tests/e2e/test_baseline_ui_polish_ui.py` | 3 处 `baseline-node-desc-function-*` |
+
+**验证命令**
+
+```powershell
+.\.venv\Scripts\python.exe scripts\run_e2e.py -k "baseline"
+```
+
+**实跑核对点**
+
+- 上述 4 个文件的用例全绿；
+- 断言**意图不变**（AC-62/64/65/66/240~244/251~253/258~262 的语义一条不改）。
+
+---
+
+### T166 新增树瘦身用例（AC-266 ~ AC-270）
+
+**前置**：T164 + T165。
+
+**产出（1 个文件）**
+
+`tests/e2e/test_baseline_tree_slim_ui.py`：5 条
+
+| 用例 | 覆盖 |
+|---|---|
+| 归档确认（取消 / 确认） | AC-266 |
+| 删除确认（取消 / 确认 + 模块非空仍走 409 口径） | AC-267 |
+| 树上无长文本 + 三级有图标 | AC-268 |
+| 功能点不重复挂来源 Tag（功能行仍在） | AC-269 |
+| `⋯` 菜单项齐全 + 只读看不到 + 切节点不跳页 | AC-270 |
+
+**验证命令**
+
+```powershell
+.\.venv\Scripts\python.exe scripts\run_e2e.py -k baseline_tree_slim
+```
+
+**实跑核对点**：5 条全绿；e2e 总数在 T162 的 86 基础上只增不减。
+
+---
+
 ## 3. 任务依赖
 
 ```
@@ -240,6 +323,8 @@ cd web; npm run build; npm run lint
         （T161 依赖 T159）
 
         T162.5 滚动复位热修 ── 独立，可随时插入
+
+        T164 树瘦身实现 ──> T165 既有 e2e 适配 ──> T166 新增用例 ──> T163 收尾
 ```
 
 - **T159 ∥ T160**：一个后端、一个前端，无交集，可并行；
@@ -247,7 +332,8 @@ cd web; npm run build; npm run lint
 - **T161 与 T160 都改 `BaselineDetailPanel.tsx`**：并行时注意冲突，建议 T160 先落、T161 再改（同一文件的两次改动不并发）；
 - **T162 必须在 T160 + T161 之后**；
 - **T162.5 独立**：只改 `ProjectBaselineTree.tsx` 的 `onSelect` 与右栏容器，与其它任务无文件交集；
-- **T163 收尾**。
+- **T164 → T165 → T166 串行**：树结构一变，e2e 定位就同时失效，必须按序做；
+- **T163 收尾**（T164~T166 全部收口之后）。
 
 ---
 
