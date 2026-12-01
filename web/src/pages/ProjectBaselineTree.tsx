@@ -520,10 +520,22 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
     return `p-${selected.point.id}`
   }, [selected])
 
-  /** 是否有「文档推导」来源的功能：没有就完全不发 listDocuments 请求。 */
+  /**
+   * 是否有「文档推导」来源的功能或功能点：没有就完全不发 listDocuments 请求。
+   *
+   * **12.8 期**：功能点也可能有文档来源（功能点层现在也返回 `source_document_id`），
+   * 所以判断要兼顾**已加载的功能点**——否则「功能是手工建的、功能点由文档推导」
+   * 这种边角数据下，功能点气泡会缺文档名。
+   *
+   * 映射本身是幂等的，最多多跑一次 `GET /documents`；正常数据下**零新增请求**。
+   */
   const hasSourceDocument = useMemo(
-    () => functions.some((fn) => fn.source_document_id !== null),
-    [functions],
+    () =>
+      functions.some((fn) => fn.source_document_id !== null) ||
+      Object.values(points).some((list) =>
+        list.some((point) => point.source_document_id !== null),
+      ),
+    [functions, points],
   )
 
   useEffect(() => {

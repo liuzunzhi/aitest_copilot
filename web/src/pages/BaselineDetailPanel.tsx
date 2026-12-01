@@ -27,6 +27,9 @@ import type {
 } from '../api'
 import { LABEL_TYPE_META } from './baselineMeta'
 import StructuredPointList from './StructuredPointList'
+import BaselineSourceTraceButton from './BaselineSourceTraceButton'
+import { pickSourceTrace } from './baselineSourceTrace'
+import type { SourceTraceFields } from './baselineSourceTrace'
 
 /** 被选中的树节点。
  *
@@ -413,26 +416,44 @@ export default function BaselineDetailPanel({ selected, documentNames }: Props) 
 
   let title: string
   let items: DescriptionsItemType[]
+  /** 【来源】按钮的气泡数据（12.8 期）。模块层没有追溯列，字段全空。 */
+  let traceFields: SourceTraceFields
   if (selected.kind === 'module') {
     title = selected.module.name
     items = moduleItems(selected.module)
+    traceFields = pickSourceTrace(selected.module)
   } else if (selected.kind === 'function') {
     title = selected.fn.name
     items = functionItems(selected.fn, documentNames, selected.movedFromName)
+    traceFields = pickSourceTrace(selected.fn)
   } else {
     title = selected.point.name
     items = pointItems(selected.point, selected.functionName)
+    traceFields = pickSourceTrace(selected.point)
   }
 
   return (
     <div data-testid="baseline-detail-panel">
-      <Typography.Title
-        level={5}
-        style={{ marginTop: 0 }}
-        data-testid="baseline-detail-title"
+      {/* 标题行：左边标题、右边【来源】按钮。
+          按钮是标题的**兄弟节点**（不塞进 Title 里）——
+          `baseline-detail-title` 被既有 e2e 用 `to_have_text(名字)` 精确断言。 */}
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          gap: 8,
+        }}
       >
-        {title}
-      </Typography.Title>
+        <Typography.Title
+          level={5}
+          style={{ marginTop: 0, marginBottom: 8 }}
+          data-testid="baseline-detail-title"
+        >
+          {title}
+        </Typography.Title>
+        <BaselineSourceTraceButton entity={traceFields} documentNames={documentNames} />
+      </div>
       <Descriptions size="small" column={2} bordered items={items} />
     </div>
   )

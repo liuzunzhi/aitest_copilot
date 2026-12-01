@@ -248,7 +248,13 @@ git diff --stat migrations/ app/models/ app/incremental/ app/process_baselines/
 | T160 | 2026-12-01 | node 直跑 `parseStructuredPoints` 18 条用例 | **ALL 18 CASES PASS**（含 `v2.0` / `3.5 秒` 反例、四种编号写法、跳号、空行缩进） |
 | T160 | 2026-12-01 | 浏览器实跑视觉核对 | 界面元素 4 条 / 约束条件 3 条 / 预期结果 2 条；胶囊 `rgb(251,227,201)` + `color=rgb(168,99,27)` + `radius=999px` + `18px×18px`；正文无残留编号；截图 `.screenshots/T160/t160-points.png` / `t160-badge.png` |
 | T160 | 2026-12-01 | 文件行数 | `BaselineDetailPanel.tsx` **418 行**（较 12.7 期 423 行**减少**）；新文件 79 / 84 行 |
-| T161 | | | |
+| T161 | 2026-12-01 | `npm run build` | 通过（1.67s） |
+| T161 | 2026-12-01 | `npm run lint` | **36 warnings and 0 errors**（与 T159/T160 基线**持平**，零新增 warning） |
+| T161 | 2026-12-01 | node 直跑 `buildSourceTooltip` / `formatTraceTime` 12 条用例 | **ALL 12 CASES PASS**（三形态 + 无文档名降级 + `baseline_reverse` 归一 + 时间补零 + 坏时间不崩 + 文案无 id） |
+| T161 | 2026-12-01 | `run_e2e.py`（全量） | **83 passed**，exit 0，285.28s，零回归 |
+| T161 | 2026-12-01 | 浏览器实跑四层气泡 | 手工功能 → `手工添加`；文档推导功能 → `由《需求变更_V3.3_Matrix系统》文档推导生成 · 12-01 03:48`；功能点 → **与功能级一致**；模块层 → `由文档推导生成 · 12-01 03:48`（无书名号）；悬浮前气泡**不在 DOM**（懒挂载生效） |
+| T161 | 2026-12-01 | 气泡样式实测 | `placement="topRight"` + `maxWidth: 240` → 气泡折成两行、完整在视口内；截图 `.screenshots/T161/t161-tooltip-fullpage.png` |
+| T161 | 2026-12-01 | 文件行数 | `BaselineDetailPanel.tsx` **439 行**（T160 后一度到 514 行，拆分后回落）；新文件 75 / 72 行 |
 | T162 | | | |
 | T163 | | | |
 
@@ -265,3 +271,8 @@ git diff --stat migrations/ app/models/ app/incremental/ app/process_baselines/
 | T160 | 一个文件 `structuredPoints.tsx`（解析 + 渲染同文件） | 拆成 **`structuredPoints.ts`**（纯逻辑）+ **`StructuredPointList.tsx`**（渲染） | 项目惯例是 camelCase 文件放逻辑、PascalCase 放组件；同文件混放会触发 `react/only-export-components` 的 fast-refresh warning |
 | T160 | 面板文件会增长 | `BaselineDetailPanel.tsx` 423 → **418 行**（反而**减了** 5 行） | 解析逻辑与序号样式都搬走了；`StructuredText` 缩成一行转发 |
 | T160 | 临时验证脚本放 `var/` 并在收尾时删除 | 实际写了 4 个临时脚本（造数 / 清理 / node 逻辑验证 / Playwright 视觉核对），**T160 结束时已全部删除** | `var/*` 已被 `.gitignore` 覆盖；临时项目 138230 已**归档**（平台不提供物理删除，与项目「不物理删除」口径一致） |
+| T161 | `baselineSourceTrace.ts` 里同时放文案函数与按钮组件 | 拆成 **`baselineSourceTrace.ts`**（纯逻辑）+ **`BaselineSourceTraceButton.tsx`**（组件） | 同 T160 的理由：camelCase 放逻辑、PascalCase 放组件，同文件混放会触发 fast-refresh warning |
+| T161 | 面板改后 < 450 行（spec §8 承诺） | 改完一度 **514 行**（超了），拆分 + 抽出 `pickSourceTrace` 后回落 **439 行** | 按钮的渲染 + 长注释约 60 行，直接塞进面板会破 400 行阈值。**发现即拆**，不带着超标交付 |
+| T161 | Tooltip 用默认 `placement` | 改为 `placement="topRight"` + `maxWidth: 240` | 默认的 `top` 是**居中对齐**，按钮贴着面板右边缘 → 气泡右半截跑出视口（1600 宽实测被裁）。antd 只在 `title` 传字符串时套默认 `maxWidth`，传 React 节点必须自己限宽，否则长文案拉成一行 |
+| T161 | 开发环境后端直接可用 | 发现开发后端**没带 `--reload`**，跑的还是 T159 之前的代码（功能点响应缺字段） | 已 `taskkill` 后用后台任务重启 8000 端口，加载了 T159 的代码。**后续期注意：开发后端改了后端代码必须重启** |
+| T161 | 视觉核对按文本定位树节点 | 改用「文档解析」Tag + 「N 个功能」Tag 组合定位 | Mock 推导产出的**模块名与功能名同名**（都是「文件上传」），按文本 `.first` 会点到模块；模块层没有 `source_document_id`，会显示降级文案，**看起来像 bug 实则是正确行为**。另：antd 6 的树节点**不再有 `data-key` 属性** |

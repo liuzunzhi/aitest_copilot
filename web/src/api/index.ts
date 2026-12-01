@@ -407,6 +407,12 @@ export interface BaselineFeaturePoint {
   expected_results: string | null
   source_type: string
   status: string
+  /**
+   * 12.8 期：来源追溯字段（只读）。
+   * 功能点层的【来源】气泡要靠它们拿「出自哪份文档」与「怎么生成的」。
+   */
+  source_document_id: number | null
+  source_method: string | null
   label_types: LabelType[]
   created_at: string
 }
