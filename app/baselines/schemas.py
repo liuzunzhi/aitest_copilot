@@ -180,6 +180,17 @@ class FeaturePointOut(BaseModel):
     expected_results: str | None = None
     source_type: str
     status: str
+    # 12.8 期：两个**只读**来源追溯字段。
+    #
+    # **为什么之前不给**：`BaselineFeaturePoint` 表上这两列一直存在（04 期建的），
+    # 采纳链路（`service._trace_kwargs`）也确实写入了，但 `list_feature_points`
+    # 的返回 dict 没把它们挑出来 → 功能点层拿不到「出自哪份文档」。
+    # 本期只把「库里已有的值」读出来，**写入侧一行不改**。
+    #
+    # **只读口径不变**：这两个字段名在 `TRACE_FIELDS` 里，写接口传了仍按
+    # `TRACE_FIELDS_READONLY` 拒（AC-63）。
+    source_document_id: int | None = None
+    source_method: str | None = None
     label_types: list[str] = Field(default_factory=list)
     created_at: datetime
 

@@ -832,6 +832,12 @@ def list_feature_points(
             "expected_results": point.expected_results,
             "source_type": point.source_type,
             "status": point.status,
+            # 12.8 期：来源追溯字段（只读）。
+            # 两列在 `baseline_feature_points` 上早就存在，采纳时由
+            # `_trace_kwargs` 写入——这里只是把已落库的值挑出来给前端。
+            # **纯加法**：不改 SQL、不改写入逻辑。
+            "source_document_id": point.source_document_id,
+            "source_method": point.source_method,
             "label_types": sorted(labels.get(point.id, [])),
             "created_at": point.created_at,
         }

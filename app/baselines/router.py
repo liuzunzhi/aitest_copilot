@@ -391,6 +391,9 @@ def create_feature_point(
         expected_results=point.expected_results,
         source_type=point.source_type,
         status=point.status,
+        # 12.8 期：来源追溯字段（只读）。新建的点没有来源，两项为 None。
+        source_document_id=point.source_document_id,
+        source_method=point.source_method,
         created_at=point.created_at,
     )
 
@@ -429,6 +432,9 @@ def update_feature_point(
         expected_results=point.expected_results,
         source_type=point.source_type,
         status=point.status,
+        # 12.8 期：来源追溯字段（只读）。编辑不写追溯列，这里只是原样带回。
+        source_document_id=point.source_document_id,
+        source_method=point.source_method,
         created_at=point.created_at,
     )
 
