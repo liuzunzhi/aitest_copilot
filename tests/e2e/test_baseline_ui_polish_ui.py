@@ -17,7 +17,7 @@ from playwright.sync_api import Page, expect
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
-from tests.e2e.helpers import baseline_node, expand_tree_node, tree_node
+from tests.e2e.helpers import baseline_node, expand_node
 from tests.e2e.support import _e2e_dsn
 
 pytestmark = pytest.mark.e2e
@@ -62,11 +62,12 @@ def _open_function_baselines(page: Page, project_id: int) -> None:
     expect(page.get_by_test_id("baseline-keyword")).to_be_visible()
 
 
-def _open_feature_point(page: Page, function_name: str, point_id: int) -> None:
+def _open_feature_point(page: Page, function_id: int, point_id: int) -> None:
     """展开功能节点并点中其下的功能点。
 
     **为什么要显式等**：功能点是**懒加载**的（`Tree` 的 `loadData`）——
-    `expand_tree_node` 只等 switcher 变成 `open`，**子节点那一刻还没到**。
+    `expand_node` 只等展开箭头变成 `aria-expanded="true"`，
+    **子节点那一刻还没到**。
     12.7 期那条用例用固定 `wait_for_timeout(1200)` 绕过，那是硬等；
     这里改用 `expect` 等节点真的进来（约定：不许硬等）。
 
@@ -75,11 +76,11 @@ def _open_feature_point(page: Page, function_name: str, point_id: int) -> None:
     `to_be_visible()` 会**误判为通过**（空 locator 也算「可见」），
     实测就是这么漏过去的。`to_have_count(1)` 才是真的断言「它出现了」。
 
-    **按节点 id 定位**（T164 起的 `baseline-node-feature_point-{id}`）：
+    **按节点 id 定位**（`baseline-node-feature_point-{id}`）：
     比按名字稳——模块与功能可能同名，功能点也都是小词（如「扫码入口」），
-    文本匹配迟早撞车。
+    文本匹配迟早撞车。**id 一律来自接口返回的真实主键**。
     """
-    expand_tree_node(page, function_name)
+    expand_node(page, "function", function_id)
     node = baseline_node(page, "feature_point", point_id)
     expect(node).to_have_count(1, timeout=15000)
     node.click()
@@ -352,7 +353,7 @@ def test_ac_261_262_derived_and_incremental_tooltip_ui(
     shot(admin_page, "ac261-derived-tooltip")
 
     # 功能点层：气泡与功能级一致（同源）
-    _open_feature_point(admin_page, derived_fn["name"], derived_point["id"])
+    _open_feature_point(admin_page, derived_fn["id"], derived_point["id"])
     point_text = _open_source_tooltip(admin_page)
     assert point_text == text, (point_text, text)
     shot(admin_page, "ac261-point-tooltip")
@@ -361,7 +362,7 @@ def test_ac_261_262_derived_and_incremental_tooltip_ui(
     _set_source_method(derived_point["id"], "incremental_new")
     admin_page.reload()
     _open_function_baselines(admin_page, project_id)
-    _open_feature_point(admin_page, derived_fn["name"], derived_point["id"])
+    _open_feature_point(admin_page, derived_fn["id"], derived_point["id"])
     incremental_text = _open_source_tooltip(admin_page)
     assert "增量分析补充" in incremental_text, incremental_text
     assert "文档推导生成" not in incremental_text, incremental_text

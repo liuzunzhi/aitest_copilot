@@ -468,6 +468,10 @@ export default function ProjectBaselineSnapshots({ projectId, canWrite }: Props)
       >
         {detail?.structure?.length ? (
           <Tree
+            // T167：给快照结构树挂 testid——e2e 原来只能按
+            // `.ant-modal .ant-tree` 这种 antd 内部类名组合去猜
+            // 「哪个树是快照结构树」（页面别处还有别的树）。
+            data-testid="baseline-snapshot-structure-tree"
             treeData={detail.structure.map((module) => ({
               key: `m-${module.id}`,
               title: module.name,

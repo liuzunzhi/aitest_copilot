@@ -36,7 +36,7 @@ import {
   STATUS_FILTER_OPTIONS,
 } from './baselineMeta'
 import type { LabelTarget } from './baselineShared'
-import { buildBaselineTreeData } from './baselineTreeNodes'
+import { buildBaselineTreeData, renderBaselineSwitcher } from './baselineTreeNodes'
 import type { BaselineDataNode } from './baselineTreeNodes'
 import BaselineDetailPanel from './BaselineDetailPanel'
 import type { BaselineNodeEntity } from './BaselineDetailPanel'
@@ -750,8 +750,15 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
           ) : (
             <Tree
               treeData={treeData}
+              // T167：给树挂 testid——e2e 要断言「树上没有长文本」
+              // 时只能取整棵树的 inner_text，原来靠 `.ant-tree` 这个
+              // antd 内部类名定位。
+              data-testid="baseline-tree"
               // T164：三级节点各带图标（文件夹 / 文档 / 文件），层级更直观
               showIcon
+              // T167：展开箭头挂 testid（`tree-expand-{type}-{真实主键}`），
+              // e2e 不必再爬 `.ant-tree-switcher` 这种脆弱的 DOM 路径
+              switcherIcon={renderBaselineSwitcher}
               selectedKeys={selectedKey ? [selectedKey] : []}
               onSelect={(keys, info) => {
                 // 再点一次已选中的节点时 antd 给的是空 keys——保持当前选中不动，

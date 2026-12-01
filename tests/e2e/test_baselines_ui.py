@@ -12,11 +12,10 @@ from tests.e2e.helpers import (
     click_save as _save,
     confirm_modal as _confirm,
     expect_form_error as _form_error,
-    expand_tree_node as _expand,
+    expand_node as _expand,
     modal_titled as _modal_titled,
     node_op as _node_op,
     pick_select_option as _pick,
-    tree_node as _tree_node,
     unique_name as _name,
     visible_modal as _modal,
     wait_modal_closed as _wait_modal_closed,
@@ -135,37 +134,42 @@ def test_ac_62_three_level_structure_ui(admin_page: Page, api, shot) -> None:
     expect(admin_page.locator(".ant-message")).to_contain_text("模块已创建")
 
     # 模块层默认展开，功能行直接可见
-    module_node = _tree_node(admin_page, "支付模块")
-    expect(module_node).to_be_visible()
     # T164：节点操作收进 ⋯ 菜单，先取模块 id 再走 node_op
     modules = api.ctx.get(
         f"/api/projects/{project['id']}/baselines/modules", headers=_headers(api)
     ).json()["items"]
     module_id = next(m["id"] for m in modules if m["name"] == "支付模块")
+    expect(_node(admin_page, "module", module_id)).to_be_visible()
     _node_op(admin_page, "module", module_id, "add-function")
     admin_page.get_by_label("功能名").fill("提交订单")
     _save(admin_page)
     expect(admin_page.locator(".ant-message")).to_contain_text("功能已创建")
 
-    function_node = _tree_node(admin_page, "提交订单")
-    expect(function_node).to_be_visible()
     functions = api.ctx.get(
         f"/api/projects/{project['id']}/baselines/functions", headers=_headers(api)
     ).json()["items"]
     function_id = next(f["id"] for f in functions if f["name"] == "提交订单")
+    expect(_node(admin_page, "function", function_id)).to_be_visible()
     _node_op(admin_page, "function", function_id, "add-point")
     admin_page.get_by_label("功能点名").fill("填写收货地址")
     _save(admin_page)
     expect(admin_page.locator(".ant-message")).to_contain_text("功能点已创建")
 
-    expect(_tree_node(admin_page, "支付模块")).to_be_visible()
-    expect(_tree_node(admin_page, "提交订单")).to_be_visible()
+    expect(_node(admin_page, "module", module_id)).to_be_visible()
+    expect(_node(admin_page, "function", function_id)).to_be_visible()
     # AC-63：来源只展示（手工），不可编辑
-    expect(admin_page.locator(".ant-tree-treenode", has_text="手工").first).to_be_visible()
+    expect(
+        admin_page.get_by_test_id(f"baseline-source-tag-function-{function_id}")
+    ).to_have_text("手工")
     shot(admin_page, "three-level")
 
-    _expand(admin_page, "提交订单")
-    expect(_tree_node(admin_page, "填写收货地址")).to_be_visible()
+    _expand(admin_page, "function", function_id)
+    points = api.ctx.get(
+        f"/api/projects/{project['id']}/baselines/functions/{function_id}/feature-points",
+        headers=_headers(api),
+    ).json()
+    point_id = next(p["id"] for p in points if p["name"] == "填写收货地址")
+    expect(_node(admin_page, "feature_point", point_id)).to_be_visible()
     shot(admin_page, "feature-point")
 
 
@@ -190,7 +194,7 @@ def test_ac_64_module_not_empty_gives_two_actions(admin_page: Page, api, shot) -
     # 走「删除功能并删除模块」这条路，模块最终消失
     admin_page.get_by_test_id("not-empty-delete-functions").click()
     expect(admin_page.locator(".ant-message")).to_contain_text("模块已删除")
-    expect(admin_page.locator(".ant-tree-treenode", has_text="待删模块")).to_have_count(0)
+    expect(_node(admin_page, "module", module["id"])).to_have_count(0)
     shot(admin_page, "module-deleted")
 
 
@@ -200,7 +204,7 @@ def test_ac_65_migrate_functions_ui(admin_page: Page, api, shot) -> None:
     project = api.create_project(_name("bl-migrate"))
     source = _create_module(api, project["id"], "源模块")
     target = _create_module(api, project["id"], "目标模块")
-    _create_function(api, project["id"], source["id"], "要迁移的功能")
+    migrated = _create_function(api, project["id"], source["id"], "要迁移的功能")
     admin_page.reload()
     _open_management(admin_page, project["name"])
 
@@ -211,9 +215,8 @@ def test_ac_65_migrate_functions_ui(admin_page: Page, api, shot) -> None:
 
     expect(admin_page.locator(".ant-message")).to_contain_text("功能已迁移")
     # 功能节点是独立的 treenode（不在模块行里），断言落在功能行上。
-    migrated_node = _tree_node(admin_page, "要迁移的功能")
-    expect(migrated_node).to_be_visible()
-    expect(migrated_node).to_contain_text("来自源模块")
+    expect(_node(admin_page, "function", migrated["id"])).to_be_visible()
+    expect(_node(admin_page, "function", migrated["id"])).to_contain_text("来自源模块")
     shot(admin_page, "migrated")
 
 
@@ -254,7 +257,7 @@ def test_ac_66_67_label_and_clear_ui(
     _wait_modal_closed(admin_page)
 
     # 给功能点打「新增」
-    _expand(admin_page, "被打标的功能")
+    _expand(admin_page, "function", function["id"])
     expect(_node(admin_page, "feature_point", point["id"])).to_have_count(1, timeout=15000)
     _node_op(admin_page, "feature_point", point["id"], "labels")
     _pick(admin_page, "标签类型", "新增")
@@ -263,8 +266,7 @@ def test_ac_66_67_label_and_clear_ui(
     _wait_modal_closed(admin_page)
 
     # AC-66：功能行的标签只来自功能自身，不汇总功能点标签
-    fn_node = _tree_node(admin_page, "被打标的功能")
-    fn_tags = fn_node.locator(".ant-tag")
+    fn_tags = _node(admin_page, "function", function["id"]).locator(".ant-tag")
     expect(fn_tags.filter(has_text="变更")).to_have_count(1)
     expect(fn_tags.filter(has_text="新增")).to_have_count(0)
     shot(admin_page, "label-two-levels")
@@ -346,7 +348,7 @@ def test_ac_69_70_review_and_snapshot_ui(
     admin_page.reload()
     admin_page.get_by_role("tab", name="基线管理").click()
     admin_page.get_by_role("button", name="查看结构").first.click()
-    structure = admin_page.locator(".ant-modal").locator(".ant-tree")
+    structure = admin_page.get_by_test_id("baseline-snapshot-structure-tree")
     expect(structure).to_contain_text("审核模块")
     expect(structure).to_contain_text("审核功能")
     shot(admin_page, "snapshot-structure")
@@ -457,15 +459,15 @@ def test_ac_73_filter_ui(admin_page: Page, api, make_user, shot) -> None:
     version_tags = admin_page.locator(".ant-tag", has_text="第 1 版")
 
     # 不加筛选：两条功能都在，命中 2 条
-    expect(_tree_node(admin_page, changed["name"])).to_be_visible()
-    expect(_tree_node(admin_page, plain["name"])).to_be_visible()
+    expect(_node(admin_page, "function", changed["id"])).to_be_visible()
+    expect(_node(admin_page, "function", plain["id"])).to_be_visible()
     expect(version_tags).to_have_count(2)
     shot(admin_page, "filter-initial")
 
     # 标签类型 = 变更 → 只剩打过标的那条
     _pick_filter(admin_page, label_select, "变更")
-    expect(_tree_node(admin_page, changed["name"])).to_be_visible()
-    expect(_tree_node(admin_page, plain["name"])).to_have_count(0)
+    expect(_node(admin_page, "function", changed["id"])).to_be_visible()
+    expect(_node(admin_page, "function", plain["id"])).to_have_count(0)
     expect(version_tags).to_have_count(1)
     shot(admin_page, "filter-label")
 
@@ -473,13 +475,13 @@ def test_ac_73_filter_ui(admin_page: Page, api, make_user, shot) -> None:
     search.fill(plain["name"])
     search.press("Enter")
     expect(version_tags).to_have_count(0)
-    expect(_tree_node(admin_page, changed["name"])).to_have_count(0)
+    expect(_node(admin_page, "function", changed["id"])).to_have_count(0)
     shot(admin_page, "filter-label-keyword")
 
     # 清掉标签，只留关键词 → 命中未变更的那条
     _clear_filter(label_select)
-    expect(_tree_node(admin_page, plain["name"])).to_be_visible()
-    expect(_tree_node(admin_page, changed["name"])).to_have_count(0)
+    expect(_node(admin_page, "function", plain["id"])).to_be_visible()
+    expect(_node(admin_page, "function", changed["id"])).to_have_count(0)
     expect(version_tags).to_have_count(1)
 
     # 清掉关键词 → 两条都回来；再按来源类型筛选
@@ -488,13 +490,13 @@ def test_ac_73_filter_ui(admin_page: Page, api, make_user, shot) -> None:
     _pick_filter(admin_page, source_select, "文档解析")
     # 两条都是手工添加 → 功能行全部被过滤，模块骨架保留
     expect(version_tags).to_have_count(0)
-    expect(_tree_node(admin_page, module["name"])).to_be_visible()
+    expect(_node(admin_page, "module", module["id"])).to_be_visible()
     shot(admin_page, "filter-source")
 
     # 清空筛选 → 两条功能都回来
     _clear_filter(source_select)
-    expect(_tree_node(admin_page, changed["name"])).to_be_visible()
-    expect(_tree_node(admin_page, plain["name"])).to_be_visible()
+    expect(_node(admin_page, "function", changed["id"])).to_be_visible()
+    expect(_node(admin_page, "function", plain["id"])).to_be_visible()
     expect(version_tags).to_have_count(2)
     shot(admin_page, "filter-cleared")
 
@@ -601,14 +603,14 @@ def test_ac_73_source_filter_document_derived(admin_page: Page, api, shot) -> No
 
     # 文档解析 → 只剩推导出来的那条功能
     _pick_filter(admin_page, source_select, "文档解析")
-    expect(_tree_node(admin_page, derived[0]["name"])).to_be_visible()
-    expect(_tree_node(admin_page, manual["name"])).to_have_count(0)
+    expect(_node(admin_page, "function", derived[0]["id"])).to_be_visible()
+    expect(_node(admin_page, "function", manual["id"])).to_have_count(0)
     shot(admin_page, "filter-document-derived")
 
     # 手工添加 → 只剩手工建的那条
     _pick_filter(admin_page, source_select, "手工添加")
-    expect(_tree_node(admin_page, manual["name"])).to_be_visible()
-    expect(_tree_node(admin_page, derived[0]["name"])).to_have_count(0)
+    expect(_node(admin_page, "function", manual["id"])).to_be_visible()
+    expect(_node(admin_page, "function", derived[0]["id"])).to_have_count(0)
     shot(admin_page, "filter-manual")
 
 
@@ -650,8 +652,8 @@ def test_ac_74_permission_matrix_ui(api, make_user, page_as, shot) -> None:
     for user, label in ((member, "member"), (guest, "guest")):
         page = page_as(user["username"])
         _open_tree_readonly(page, project["name"])
-        expect(_tree_node(page, module["name"])).to_be_visible()
-        expect(_tree_node(page, function["name"])).to_be_visible()
+        expect(_node(page, "module", module["id"])).to_be_visible()
+        expect(_node(page, "function", function["id"])).to_be_visible()
         expect(page.get_by_test_id("add-module")).to_have_count(0)
         # T164：写入口全部收进 ⋯，只读身份一个都不该有
         expect(page.locator("[data-testid^='baseline-ops-']")).to_have_count(0)
@@ -687,14 +689,13 @@ def test_spec_23_archived_module_hidden_ui(admin_page: Page, api, shot) -> None:
     admin_page.reload()
     _open_management(admin_page, project["name"])
 
-    node = _tree_node(admin_page, module["name"])
-    expect(node).to_be_visible()
+    expect(_node(admin_page, "module", module["id"])).to_be_visible()
     # T164：归档必须二次确认（此前点一下直接执行）
     _node_op(admin_page, "module", module["id"], "archive")
     _confirm(admin_page, "归档")
     expect(admin_page.locator(".ant-message")).to_contain_text("模块已归档")
     # 默认「在用」视图里归档模块消失
-    expect(admin_page.locator(".ant-tree-treenode", has_text=module["name"])).to_have_count(0)
+    expect(_node(admin_page, "module", module["id"])).to_have_count(0)
     shot(admin_page, "archived-hidden")
 
     status_filter = admin_page.get_by_test_id("baseline-status-filter")
@@ -718,7 +719,7 @@ def test_spec_23_archived_module_hidden_ui(admin_page: Page, api, shot) -> None:
     _node_op(admin_page, "module", module["id"], "archive")
     _confirm(admin_page, "取消归档")
     expect(admin_page.locator(".ant-message")).to_contain_text("模块已取消归档")
-    expect(_tree_node(admin_page, module["name"])).to_be_visible()
+    expect(_node(admin_page, "module", module["id"])).to_be_visible()
 
     # 回到「在用」视图：模块可见且菜单项恢复为「归档」
     status_filter.click()
@@ -726,7 +727,7 @@ def test_spec_23_archived_module_hidden_ui(admin_page: Page, api, shot) -> None:
         ".ant-select-dropdown:visible .ant-select-item-option", has_text="在用"
     ).first.click()
     expect(admin_page.locator(".ant-select-dropdown:visible")).to_have_count(0)
-    active_node = _tree_node(admin_page, module["name"])
+    active_node = _node(admin_page, "module", module["id"])
     expect(active_node).to_be_visible()
     active_node.hover()
     admin_page.get_by_test_id(f"baseline-ops-module-{module['id']}").click()

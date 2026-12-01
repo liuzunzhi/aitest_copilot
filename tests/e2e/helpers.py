@@ -3,9 +3,12 @@
 这些 helper 原来散在 `test_baselines_ui.py` 里，按「下一个页面用例必然再抄一遍」
 提到公共模块。业务相关的造数（建模块/功能/功能点）仍留在各自用例文件里。
 
-约定：
-- 定位优先 `get_by_test_id`，antd 内部类名兜底时必须限定 `:visible`；
-- 不做 `wait_for_timeout` 硬等，一律用 `expect(...)` 等状态变化。
+约定（与 `.trae/rules.md` §4 一致）：
+- **定位只用 testid**：`.ant-tree-switcher` 这类 antd 内部类名一律不用，
+  DOM 爬树（`node.locator("> div")`）也不用——
+  需要什么 testid 就去前端组件里加，别在测试里猜 DOM；
+- **不做 `wait_for_timeout` 硬等**，一律用 `expect(...)` 等状态变化；
+- **id 一律来自接口返回的真实主键**，测试脚本里不写死数字。
 """
 
 from __future__ import annotations
@@ -22,24 +25,88 @@ def unique_name(prefix: str) -> str:
     return f"e2e-{prefix}-{uuid.uuid4().hex[:6]}"
 
 
-def tree_node(page: Page, node_text: str) -> Locator:
-    """按可见文本定位树节点（只取标题节点，避免命中祖先容器）。"""
-    return page.locator(".ant-tree-treenode", has_text=node_text).first
+def baseline_node(page: Page, node_type: str, node_id: int) -> Locator:
+    """基线树节点标题（12.8 期 T164 起的稳定 testid）。
 
+    `node_type` = `module` / `function` / `feature_point`。
 
-def expand_tree_node(page: Page, node_text: str) -> None:
-    """展开某个树节点。
+    **为什么不再用 `baseline-node-desc-{type}-{id}`**：树上的描述摘要已被
+    删掉（T164 视觉瘦身），那个 testid 已下线。新 testid 挂在标题容器上，
+    与「有没有描述」无关，比按文本定位也稳——模块与功能可能同名。
 
-    antd v6 的 DOM 是 `.ant-tree-treenode > .ant-tree-switcher`，
-    收起/展开状态类是 `ant-tree-switcher_close` / `ant-tree-switcher_open`。
+    **`node_id` 必须是后端返回的真实主键**：测试脚本先调 API 造数、
+    拿到返回的 id，再拿这个 id 来定位前端。
     """
-    switcher = tree_node(page, node_text).locator("> .ant-tree-switcher").first
-    if switcher.count() == 0:
+    return page.get_by_test_id(f"baseline-node-{node_type}-{node_id}")
+
+
+def tree_switcher(page: Page, node_type: str, node_id: int) -> Locator:
+    """基线树节点的展开箭头（`tree-expand-{type}-{id}`）。
+
+    **这个 testid 是 T167 加的**：展开箭头是 rc-tree **内部生成**的
+    `<span class="ant-tree-switcher">`，业务侧拿不到那个元素，
+    e2e 以前只能去爬 `.ant-tree-switcher` 这种脆弱的 DOM 路径
+    （antd 改个版就废）。现在前端用 `switcherIcon` 把 testid 挂到了图标上。
+
+    **`node_id` 必须是后端返回的真实主键**。
+    """
+    return page.get_by_test_id(f"tree-expand-{node_type}-{node_id}")
+
+
+def expand_node(page: Page, node_type: str, node_id: int, timeout: float = 15.0) -> None:
+    """展开一个树节点（按 testid 定位展开箭头）。
+
+    **必须先等节点真的渲染出来**：树数据是异步回来的
+    （`GET /baselines/functions`），用例进页面后往往树还没到。
+    早先这里是「取不到 switcher 就**静默 return**」——展开从未发生，
+    功能点（懒加载）永远不会出现，调用方接着等 15 秒
+    `to_have_count(1)` 也只能等到超时。
+
+    表现是「**同样的用例每次跑的失败集合都不一样**」——典型的竞态，
+    机器一慢就暴露（跑全量 e2e 时必现，单跑有时能过）。
+
+    所以这里改成**等节点出现**再点：节点没出来就是明确的失败，
+    而不是悄悄跳过展开。
+
+    **已展开就不点**（否则会折叠回去，是反效果）：展开状态用图标上的
+    标准 ARIA 属性 `aria-expanded` 判断，不用 antd 内部类名。
+    """
+    switcher = tree_switcher(page, node_type, node_id)
+    expect(switcher).to_have_count(1, timeout=int(timeout * 1000))
+    if switcher.get_attribute("aria-expanded") == "true":
         return
-    classes = switcher.get_attribute("class") or ""
-    if "ant-tree-switcher_close" in classes:
-        switcher.click()
-        expect(switcher).to_have_class(re.compile("ant-tree-switcher_open"))
+    switcher.click()
+    expect(switcher).to_have_attribute("aria-expanded", "true")
+
+
+def node_op(page: Page, node_type: str, node_id: int, action: str) -> None:
+    """打开节点的 `⋯` 菜单并点某一项。
+
+    T164 把「铺在节点上的文字按钮」全部收进了 hover 才显形的下拉菜单，
+    所以原来一句 `get_by_test_id("delete-module-3").click()` 变成三步：
+    悬浮节点 → 点 `⋯` → 点菜单项。
+
+    `action` = `add-function` / `add-point` / `rename` / `migrate` /
+    `archive` / `labels` / `delete`。
+
+    **点菜单项之后菜单要自己收起**——不收的话下一步点页面元素会被浮层挡住，
+    这类失败表现为「元素可见但点击超时」，很难查。
+
+    **`node_id` 必须是后端返回的真实主键**。
+    """
+    node = baseline_node(page, node_type, node_id)
+    expect(node).to_be_visible()
+    # hover 让 CSS 把 `⋯` 从 opacity:0 变成 1（键盘/触屏场景下点击也能触发）
+    node.hover()
+    ops = page.get_by_test_id(f"baseline-ops-{node_type}-{node_id}")
+    expect(ops).to_be_visible()
+    ops.click()
+    item = page.locator(".ant-dropdown:visible").get_by_test_id(
+        f"baseline-op-{action}-{node_type}-{node_id}"
+    )
+    expect(item).to_be_visible()
+    item.click()
+    expect(page.locator(".ant-dropdown:visible")).to_have_count(0)
 
 
 def pick_select_option(page: Page, label: str, option: str) -> None:
@@ -95,46 +162,6 @@ def expect_form_error(page: Page, text: str) -> None:
 def wait_modal_closed(page: Page) -> None:
     """等弹窗关掉——弹窗的遮罩会挡住底下的树节点。"""
     expect(page.locator(".ant-modal:visible")).to_have_count(0)
-
-
-def baseline_node(page: Page, node_type: str, node_id: int) -> Locator:
-    """基线树节点标题（12.8 期 T164 起的稳定 testid）。
-
-    `node_type` = `module` / `function` / `feature_point`。
-
-    **为什么不再用 `baseline-node-desc-{type}-{id}`**：树上的描述摘要已被
-    删掉（T164 视觉瘦身），那个 testid 已下线。新 testid 挂在标题容器上，
-    与「有没有描述」无关，比按文本定位也稳——模块与功能可能同名。
-    """
-    return page.get_by_test_id(f"baseline-node-{node_type}-{node_id}")
-
-
-def node_op(page: Page, node_type: str, node_id: int, action: str) -> None:
-    """打开节点的 `⋯` 菜单并点某一项。
-
-    T164 把「铺在节点上的文字按钮」全部收进了 hover 才显形的下拉菜单，
-    所以原来一句 `get_by_test_id("delete-module-3").click()` 变成三步：
-    悬浮节点 → 点 `⋯` → 点菜单项。
-
-    `action` = `add-function` / `add-point` / `rename` / `migrate` /
-    `archive` / `labels` / `delete`。
-
-    **点菜单项之后菜单要自己收起**——不收的话下一步点页面元素会被浮层挡住，
-    这类失败表现为「元素可见但点击超时」，很难查。
-    """
-    node = baseline_node(page, node_type, node_id)
-    expect(node).to_be_visible()
-    # hover 让 CSS 把 `⋯` 从 opacity:0 变成 1（键盘/触屏场景下点击也能触发）
-    node.hover()
-    ops = page.get_by_test_id(f"baseline-ops-{node_type}-{node_id}")
-    expect(ops).to_be_visible()
-    ops.click()
-    item = page.locator(".ant-dropdown:visible").get_by_test_id(
-        f"baseline-op-{action}-{node_type}-{node_id}"
-    )
-    expect(item).to_be_visible()
-    item.click()
-    expect(page.locator(".ant-dropdown:visible")).to_have_count(0)
 
 
 def confirm_modal(page: Page, ok_text: str) -> None:

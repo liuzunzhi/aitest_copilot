@@ -17,8 +17,9 @@
  */
 
 import { Button, Dropdown, Space, Tag, Typography } from 'antd'
-import type { MenuProps } from 'antd'
+import type { MenuProps, TreeNodeProps } from 'antd'
 import {
+  CaretDownFilled,
   DeleteOutlined,
   EditOutlined,
   FileOutlined,
@@ -140,6 +141,60 @@ function opLabel(action: OpAction, type: NodeType, id: number, text: string) {
 }
 
 /**
+ * 展开开关（switcher）的渲染器——**给展开箭头挂 testid 的唯一入口**。
+ *
+ * **背景**：rc-tree 的展开箭头是它**内部生成**的
+ * `<span class="ant-tree-switcher">`，业务侧拿不到这个元素，
+ * e2e 只能去爬 `.ant-tree-switcher` 这种脆弱的 DOM 路径。
+ *
+ * **为什么 `switcherIcon` 是唯一入口**：antd 的 `Tree` 把 `switcherIcon`
+ * 透传给 rc-tree；rc-tree 渲染 switcher 时把节点 props 交给它
+ * （`switcherIcon({ ...props, isLeaf })`），**props 里带 `eventKey`**，
+ * 所以能从 key 反解出真实主键来拼 testid。
+ *
+ * **testid 里的数字是后端返回的真实主键**：key 的格式是
+ * `m-{id}` / `f-{id}` / `p-{id}`，前缀就是层级，数字就是主键。
+ *
+ * **为什么要自己画图标而不是用 antd 默认的**：
+ * antd 默认的 switcher 也是一枚 `CaretDownFilled`（靠 CSS `transform` 翻转），
+ * 这里用同一枚图标 + 同一个 class，视觉与原来**完全一致**，
+ * 只是额外挂上 `data-testid`——`@ant-design/icons` 的 `AntdIcon`
+ * 会把 `restProps` 透传到外层 `<span>`，所以 `data-*` 能落到 DOM 上。
+ *
+ * **叶子节点不画图标**：rc-tree 对叶子会渲染 `-switcher-noop`（不可点），
+ * 这里返回 `null` 让它保持空占位，与原来的视觉一致。
+ */
+export function renderBaselineSwitcher(props: TreeNodeProps) {
+  // **叶子节点不画图标**：rc-tree 对叶子渲染的是
+  // `<span class="ant-tree-switcher ant-tree-switcher-noop">`（不可点，
+  // `cursor: unset`）。antd 默认给它一个**空**的图标位，
+  // 这里返回 `null` 保持完全一致——叶子（功能点）不该出现展开箭头。
+  if (props.isLeaf) return null
+  // **必须用 `eventKey`，不能用 `key`**：React 的 `key` 是特殊的
+  // 协调键，**不会出现在 props 里**（rc-tree 是
+  // `createElement(TreeNode, { ...props, key })` 传的，组件内部读不到）。
+  // rc-tree 通过 `getTreeNodeProps` 把 key 以 `eventKey` 的名字传下来。
+  const key = String(props.eventKey ?? '')
+  // key 前缀就是层级：`m` = 模块 / `f` = 功能 / `p` = 功能点
+  const type = key.startsWith('m-')
+    ? 'module'
+    : key.startsWith('f-')
+      ? 'function'
+      : 'feature_point'
+  const id = key.slice(2)
+  return (
+    <CaretDownFilled
+      data-testid={`tree-expand-${type}-${id}`}
+      // **用标准 ARIA 属性暴露展开状态**：e2e 要判断「这个节点是不是
+      // 已经展开了」（已展开再点一次会折叠，是反效果）。
+      // 不用 `.ant-tree-switcher_open` 这类 antd 内部类名——
+      // 它是实现细节，antd 改版就废。
+      aria-expanded={Boolean(props.expanded)}
+    />
+  )
+}
+
+/**
  * 构造树的 treeData。
  *
  * 节点上的按钮只负责 `stopPropagation` + 调回调，
@@ -219,7 +274,9 @@ export function buildBaselineTreeData(options: BaselineTreeNodeOptions): Baselin
       key: `m-${module.id}`,
       entity: { kind: 'module', module },
       // 三级用不同图标区分层级（T164）；`Tree` 要开 `showIcon` 才渲染
-      icon: <FolderOutlined />,
+      // **图标也挂 testid**（T167）：e2e 要断言「三级各有图标」，
+      // 原来只能数 `.ant-tree-iconEle`——那是 antd 内部类名。
+      icon: <FolderOutlined data-testid={`baseline-icon-module-${module.id}`} />,
       title: renderNodeTitle({
         type: 'module',
         id: module.id,
@@ -275,7 +332,7 @@ export function buildBaselineTreeData(options: BaselineTreeNodeOptions): Baselin
                   ? modules.find((m) => m.id === fn.moved_from_module_id)?.name
                   : undefined,
             },
-            icon: <FileTextOutlined />,
+            icon: <FileTextOutlined data-testid={`baseline-icon-function-${fn.id}`} />,
             title: renderNodeTitle({
               type: 'function',
               id: fn.id,
@@ -298,7 +355,12 @@ export function buildBaselineTreeData(options: BaselineTreeNodeOptions): Baselin
                   </Typography.Text>
                   <Tag color="blue">第 {fn.version_no} 版</Tag>
                   {/* AC-63：来源只展示，不可编辑。功能层保留（功能点是它的子级，不重复） */}
-                  <Tag color={fn.source_type === 'manual' ? 'default' : 'cyan'}>
+                  <Tag
+                    color={fn.source_type === 'manual' ? 'default' : 'cyan'}
+                    // T167：来源 Tag 挂 testid——e2e 原来按
+                    // `.ant-tree-treenode` + 文本「手工」去猜是哪一行。
+                    data-testid={`baseline-source-tag-function-${fn.id}`}
+                  >
                     {fn.source_type === 'manual' ? '手工' : '文档解析'}
                   </Tag>
                   {fn.moved_from_module_id && (
@@ -341,7 +403,7 @@ export function buildBaselineTreeData(options: BaselineTreeNodeOptions): Baselin
                   functionId: fn.id,
                   functionName: fn.name,
                 },
-                icon: <FileOutlined />,
+                icon: <FileOutlined data-testid={`baseline-icon-feature_point-${point.id}`} />,
                 title: renderNodeTitle({
                   type: 'feature_point',
                   id: point.id,

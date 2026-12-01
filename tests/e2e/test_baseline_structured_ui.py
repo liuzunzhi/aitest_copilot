@@ -9,7 +9,11 @@
 import pytest
 from playwright.sync_api import Page, expect
 
-from tests.e2e.helpers import baseline_node as _node, node_op as _node_op, tree_node as _tree_node
+from tests.e2e.helpers import (
+    baseline_node as _node,
+    expand_node as _expand,
+    node_op as _node_op,
+)
 
 pytestmark = pytest.mark.e2e
 
@@ -110,7 +114,8 @@ def test_ac_252_empty_structured_rows_hidden(admin_page: Page, api, shot) -> Non
     )
 
     _open_management(admin_page, project_id)
-    _tree_node(admin_page, "账号密码登录").locator("> .ant-tree-switcher").first.click()
+    # 展开功能节点（按 testid 定位展开箭头，数字是接口返回的真实主键）
+    _expand(admin_page, "function", function["id"])
     # 功能点懒加载：等节点真的进 DOM（空 locator 的 to_be_visible 会误判）
     expect(_node(admin_page, "feature_point", point["id"])).to_have_count(1, timeout=15000)
     _node(admin_page, "feature_point", point["id"]).click()

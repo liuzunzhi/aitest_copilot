@@ -10,7 +10,7 @@
 import pytest
 from playwright.sync_api import Page, expect
 
-from tests.e2e.helpers import baseline_node, node_op, tree_node as _tree_node
+from tests.e2e.helpers import baseline_node, expand_node, node_op
 from tests.e2e.support import USER_PASSWORD, token_for
 
 pytestmark = pytest.mark.e2e
@@ -91,7 +91,7 @@ def test_ac_240_241_244_detail_panel_ui(admin_page: Page, api, shot) -> None:
     )
 
     # 布局是「左树右表」：详情面板在树的右侧（并排，不是上下堆叠）
-    tree_box = _tree_node(admin_page, MODULE).bounding_box()
+    tree_box = baseline_node(admin_page, "module", module["id"]).bounding_box()
     panel_box = panel.bounding_box()
     assert tree_box and panel_box
     assert panel_box["x"] > tree_box["x"], (tree_box, panel_box)
@@ -105,7 +105,8 @@ def test_ac_240_241_244_detail_panel_ui(admin_page: Page, api, shot) -> None:
         MODULE_DESC
     )
 
-    _tree_node(admin_page, FUNCTION).locator("> .ant-tree-switcher").first.click()
+    # 展开功能节点（按 testid 定位展开箭头，数字是接口返回的真实主键）
+    expand_node(admin_page, "function", function["id"])
     # 功能点是懒加载的：等节点真的进 DOM（空 locator 的 to_be_visible 会误判）
     expect(baseline_node(admin_page, "feature_point", point["id"])).to_have_count(
         1, timeout=15000
@@ -274,7 +275,7 @@ def test_ac_242_243_source_and_document_name_ui(
     assert labelled.status == 201, labelled.text()
 
     _open_management(admin_page, project_id)
-    _tree_node(admin_page, derived_fn["name"]).locator(".ant-tree-title").click()
+    baseline_node(admin_page, "function", derived_fn["id"]).click()
 
     panel = admin_page.get_by_test_id("baseline-detail-panel")
     # AC-242：来源类型 / 来源章节 / 标签 / 版本
