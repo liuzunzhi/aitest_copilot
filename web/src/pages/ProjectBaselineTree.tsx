@@ -115,6 +115,37 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
    */
   const [documentNames, setDocumentNames] = useState<Record<number, string>>({})
 
+  /**
+   * 右侧详情面板的容器（12.8 期 T162.5）。
+   *
+   * 只用来在**切换树节点后把滚动位置复位**——树的节点多时，用户滚到底部
+   * 点一个节点，右侧内容已经换了，但页面还停在下半屏，
+   * 面板开头（标题、【来源】按钮、前几行字段）在视口外，
+   * 必须手动把页面拉回顶部才看得到。
+   */
+  const panelRef = useRef<HTMLDivElement>(null)
+
+  /**
+   * 切换节点后把详情面板的滚动位置归位。
+   *
+   * **为什么不能只改 `scrollTop`**：右侧容器本身**不滚动**
+   * （`flex: 1 1 300px` + 内容撑高），真正滚动的是**页面**。
+   * 所以两步一起做：
+   * ① 容器自己有滚动条时先归零（防御性，当前布局下通常已是 0）；
+   * ② 用 `scrollIntoView` 把面板顶部拉进视口——这句才真正生效。
+   *
+   * **为什么用 `behavior: 'auto'`（瞬时）而不是 `'smooth'`**：
+   * 需求是「瞬间回到顶部」；而且平滑滚动会让元素在动画期间持续位移，
+   * 既有 e2e（`test_ac_240_241_244_detail_panel_ui` 会量树与面板的
+   * `bounding_box`）有可能读到动画中间帧。瞬时滚动没有这个风险。
+   */
+  const resetPanelScroll = useCallback(() => {
+    const panel = panelRef.current
+    if (!panel) return
+    panel.scrollTo({ top: 0 })
+    panel.scrollIntoView({ block: 'start', behavior: 'auto' })
+  }, [])
+
   const reload = useCallback(async () => {
     const [modulePage, functionPage] = await Promise.all([
       listBaselineModules(projectId, {
@@ -637,6 +668,9 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
                 // 免得详情面板突然空掉（用户想看的是「刚才那个东西」）。
                 if (!keys.length) return
                 setSelected((info.node as BaselineDataNode).entity ?? null)
+                // 12.8 期 T162.5：切换节点后把详情面板拉回视口顶部，
+                // 否则树滚到底部时点节点，用户还得手动滚回上面才看得见详情。
+                resetPanelScroll()
               }}
               expandedKeys={expandedKeys}
               onExpand={(keys) => {
@@ -660,7 +694,10 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
           )}
         </div>
 
-        <div style={{ flex: '1 1 300px', minWidth: 280, minHeight: 200 }}>
+        <div
+          ref={panelRef}
+          style={{ flex: '1 1 300px', minWidth: 280, minHeight: 200 }}
+        >
           <BaselineDetailPanel selected={selected} documentNames={documentNames} />
         </div>
       </div>

@@ -16,8 +16,8 @@
 | **后端接口改不改** | **要改，但是最小面**：`FeaturePointOut` 加 2 个只读字段（`source_document_id` / `source_method`）+ `list_feature_points` 的 dict 加 2 个键 + 路由 2 处构造透传。**零迁移、零表结构、零业务逻辑、零新路由、零新错误码** |
 | **表结构改不改** | **不改**。迁移 head 保持 **`0030`**，本期**零迁移文件** |
 | **前端要额外请求吗** | **不需要**。文档 id → 文档名的映射**早已存在**：`ProjectBaselineTree.tsx:529-543` 已用一次 `listDocuments` 建好 `documentNames` 传给面板。本期不新增任何 `GET` |
-| **AC 编号** | **AC-258 ~ AC-264**（12.7 期最后一号是 AC-257，必须连续） |
-| **任务号** | **T159 ~ T163**（12.7 期收尾是 T158） |
+| **AC 编号** | **AC-258 ~ AC-265**（12.7 期最后一号是 AC-257，必须连续；**AC-265 是 T162.5 热修**，用户 2026-12-01 体验时追加） |
+| **任务号** | **T159 ~ T163 + T162.5**（12.7 期收尾是 T158） |
 | **迁移号** | **无**（`alembic heads` 仍为 `0030`） |
 
 ---
@@ -112,6 +112,7 @@ source_method: Mapped[str | None] = mapped_column(
 | **时间格式化** | `MM-DD HH:mm`（对齐截图的 `11-10 11:32`） |
 | **功能点来源字段透出** | `FeaturePointOut` +2 只读字段，`list_feature_points` dict +2 键 |
 | **文档名缺失降级** | 取不到文档名时**不带书名号**，绝不出现裸 id |
+| **切换节点滚动复位**（T162.5 热修） | 点树节点后把详情面板拉回视口顶部，免去「切了节点还得手动滚回上面」。见 AC-265 |
 
 ### 2.2 本期不做（红线，违反即返工）
 
@@ -355,7 +356,7 @@ const INLINE_NO = /(?:\d{1,2}[.．]\s+|\d{1,2}、|[（(]\d{1,2}[)）])/g
 | `web/src/pages/baselineSourceTrace.ts` | **新建** | 纯函数 `buildSourceTooltip(entity, documentNames)` + `formatTraceTime(iso)` |
 | `web/src/pages/BaselineDetailPanel.tsx` | **改** | `StructuredText` 接入分点渲染；标题行加【来源】按钮 + `Tooltip` |
 | `web/src/api/index.ts` | **改** | `BaselineFeaturePoint` 加两个字段（类型对齐 §5.1） |
-| `web/src/pages/ProjectBaselineTree.tsx` | **改** | `hasSourceDocument` 兼顾「已加载的功能点」（1 处判断） |
+| `web/src/pages/ProjectBaselineTree.tsx` | **改** | `hasSourceDocument` 兼顾「已加载的功能点」（1 处判断）；**T162.5 热修**：`onSelect` 后把详情面板滚回视口顶部 |
 
 > 为什么把两个纯函数拆出去：`BaselineDetailPanel.tsx` 已 423 行，再塞解析正则与文案模板
 > 会破 400 行阈值（`specs/验证约定.md` §4.3）。拆出的两个文件都是**无状态纯函数 + 无副作用渲染**，
@@ -497,6 +498,17 @@ e2e `.\.venv\Scripts\python.exe scripts\run_e2e.py` **≥ 86 passed**（基线 8
 且迁移 head 仍为 `0030`（`git diff --stat migrations/ app/models/` 为空），
 `app/incremental/`、`app/process_baselines/`、`app/models/` 零改动，
 既有测试断言**零修改**。
+
+### AC-265 切换树节点后详情面板滚动复位（T162.5 热修）
+
+**给定** 左侧树节点很多、页面已向下滚动到「下载功能」附近
+**当** 点击该节点
+**则** 右侧详情面板立即切到该对象的详情，**且面板顶部（标题 / 【来源】按钮 / 首行字段）
+回到视口顶部**——用户不需要再手动把页面拉回上面；
+**当** 页面本来就没滚动（面板已在视口内）
+**则** 行为不变、页面不跳动（`scrollIntoView` 对已对齐的元素是空操作）；
+**且** 滚动是**瞬时**的（`behavior: 'auto'`），不做平滑动画——
+平滑滚动会让元素在动画期间持续位移，既有 e2e 量 `bounding_box` 时可能读到中间帧。
 
 ---
 

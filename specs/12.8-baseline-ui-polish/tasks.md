@@ -183,6 +183,43 @@ git diff --stat migrations/ app/models/ app/incremental/ app/process_baselines/
 
 ---
 
+### T162.5 热修：切换节点后详情面板滚动复位（AC-265）
+
+> 来源：用户 2026-12-01 体验时发现「反人类交互」——
+> 左侧树节点多、滚到底部点节点时，右侧详情已切换，但页面滚动条还停在下面，
+> 面板开头（标题、【来源】按钮、前几行字段）在视口外，**必须手动拉回顶部**才看得到。
+> 用户要求「直接加到任务中并立即执行，只跑 build，不跑全量 e2e」。
+
+**前置**：无（与 T162 无依赖）。
+
+**产出（1 个文件）**
+
+| 文件 | 改动 |
+|---|---|
+| `web/src/pages/ProjectBaselineTree.tsx` | 加 `panelRef`（挂右栏容器）；新增 `resetPanelScroll()`（容器 `scrollTo({top:0})` + `scrollIntoView({block:'start'})`）；`Tree` 的 `onSelect` 在 `setSelected` 之后调用它 |
+
+**关键技术判断**
+
+| 问题 | 结论 |
+|---|---|
+| 能不能只改容器的 `scrollTop` | **不能**。右栏容器 `flex: 1 1 300px` 且内容撑高，**它自己不滚动**，真正滚动的是页面。必须 `scrollIntoView` 把容器顶拉进视口 |
+| 用 `smooth` 还是瞬时 | **瞬时**（`behavior: 'auto'`）。需求原话是「瞬间回到顶部」；且平滑滚动期间元素持续位移，既有 e2e（`test_ac_240_241_244_detail_panel_ui` 会量树与面板的 `bounding_box`）可能读到动画中间帧。**这条要写进代码注释** |
+| 会不会破既有 e2e | `scrollIntoView` 只影响纵坐标；`test_ac_240` 的 `panel_box["x"] > tree_box["x"]` 不受影响，`abs(y 差) < 200` 因两者同步位移而保持成立 |
+
+**验证命令**
+
+```powershell
+cd web; npm run build; npm run lint
+```
+
+**实跑核对点**（按用户要求：**不跑全量 e2e**）
+
+- `npm run build` 通过；
+- `npm run lint` 仍是 **36 warnings / 0 errors**（与 T159/T160/T161 基线持平）；
+- 手工：把树滚到底部点任一节点 → 页面瞬间回到面板顶部。
+
+---
+
 ## 3. 任务依赖
 
 ```
@@ -192,12 +229,15 @@ git diff --stat migrations/ app/models/ app/incremental/ app/process_baselines/
                                 │
         T161 来源气泡 ──────────┘
         （T161 依赖 T159）
+
+        T162.5 滚动复位热修 ── 独立，可随时插入
 ```
 
 - **T159 ∥ T160**：一个后端、一个前端，无交集，可并行；
 - **T161 必须等 T159**：功能点气泡要读 `source_document_id`；
 - **T161 与 T160 都改 `BaselineDetailPanel.tsx`**：并行时注意冲突，建议 T160 先落、T161 再改（同一文件的两次改动不并发）；
 - **T162 必须在 T160 + T161 之后**；
+- **T162.5 独立**：只改 `ProjectBaselineTree.tsx` 的 `onSelect` 与右栏容器，与其它任务无文件交集；
 - **T163 收尾**。
 
 ---
@@ -255,7 +295,10 @@ git diff --stat migrations/ app/models/ app/incremental/ app/process_baselines/
 | T161 | 2026-12-01 | 浏览器实跑四层气泡 | 手工功能 → `手工添加`；文档推导功能 → `由《需求变更_V3.3_Matrix系统》文档推导生成 · 12-01 03:48`；功能点 → **与功能级一致**；模块层 → `由文档推导生成 · 12-01 03:48`（无书名号）；悬浮前气泡**不在 DOM**（懒挂载生效） |
 | T161 | 2026-12-01 | 气泡样式实测 | `placement="topRight"` + `maxWidth: 240` → 气泡折成两行、完整在视口内；截图 `.screenshots/T161/t161-tooltip-fullpage.png` |
 | T161 | 2026-12-01 | 文件行数 | `BaselineDetailPanel.tsx` **439 行**（T160 后一度到 514 行，拆分后回落）；新文件 75 / 72 行 |
-| T162 | | | |
+| T162 | 2026-12-01 | `run_e2e.py -k baseline_ui_polish` | **3 passed, 83 deselected**，exit 0，12.76s（AC-258/259 + AC-260 + AC-261/262） |
+| T162.5 | 2026-12-01 | `npm run build` | 通过（1.64s） |
+| T162.5 | 2026-12-01 | `npm run lint` | **36 warnings and 0 errors**（与 T159~T161 基线**持平**，零新增 warning） |
+| T162.5 | 2026-12-01 | 未跑全量 e2e | 用户明确要求「只跑 build，不跑全量 e2e」；e2e 回归留到 T163 收尾统一跑 |
 | T163 | | | |
 
 ---
