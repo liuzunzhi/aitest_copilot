@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import httpx
 
-from app.common.errors import LLMCallFailed
+from app.common.errors import LLMCallFailed, LLMRateLimited, LLMTimeout
 from app.llm.schemas import LLMRequest, LLMResponse, TokenUsage
 
 
@@ -107,8 +107,10 @@ class OpenAICompatProvider:
             with httpx.Client(timeout=timeout, transport=self._transport) as client:
                 response = client.post(url, json=payload, headers=headers)
         except httpx.TimeoutException as exc:
-            raise LLMCallFailed(
-                f"调用大模型超时（超过 {self.timeout_seconds} 秒）"
+            # 12.10 期 T181.5：超时单独一个错误码（504）——
+            # 它是**可重试**的瞬时故障，用户该看到「稍后重试」而不是「输出不合法」。
+            raise LLMTimeout(
+                f"调用大模型超时（超过 {self.timeout_seconds} 秒），请稍后重试"
             ) from exc
         except httpx.ConnectError as exc:
             raise LLMCallFailed(
@@ -123,6 +125,9 @@ class OpenAICompatProvider:
             raise LLMCallFailed(
                 f"大模型鉴权失败（HTTP {response.status_code}），请检查 API Key"
             )
+        if response.status_code == 429:
+            # 12.10 期 T181.5：限流单独一个错误码（429），与超时同族。
+            raise LLMRateLimited("大模型服务限流，请稍后重试")
         if response.status_code >= 400:
             raise LLMCallFailed(f"大模型返回 HTTP {response.status_code}")
 

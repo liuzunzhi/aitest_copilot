@@ -4,9 +4,13 @@
 覆盖：项目管理员发起分析 → 列表出现「成功」记录 → 详情抽屉看到结论与丢弃明细；
 访客无发起入口（只读记录列表）。
 
-本期模型侧只有 MockProvider，发起分析只会产出空结论；
-结论 / 丢弃明细由 `support.seed_analysis_conclusions` 按真实表结构补写后再核对展示。
+模型侧默认走 `MockProvider`（返回空结论），结论 / 丢弃明细由
+`support.seed_analysis_conclusions` 按真实表结构补写后再核对展示；
+若 e2e 库配了真实供应商，这里同样成立——统计断言写成「数字形态」而非固定 0
+（12.10 期 T181：真实模型可能产出真实结论）。
 """
+
+import re
 
 import pytest
 from playwright.sync_api import Page, expect
@@ -141,11 +145,14 @@ def test_ac_77_79_create_then_detail_ui(admin_page: Page, api, make_user, shot) 
     _pick(admin_page, "文档版本", "支付需求 · V1")
     admin_page.get_by_test_id("incremental-create-btn").click()
 
-    expect(admin_page.locator(".ant-message")).to_contain_text("分析完成")
+    expect(admin_page.locator(".ant-message")).to_contain_text(
+        "分析完成", timeout=300_000
+    )
     table = admin_page.get_by_test_id("incremental-analysis-table")
     expect(table.get_by_role("row").filter(has_text="成功")).to_be_visible()
     stats = admin_page.locator("[data-testid^='incremental-stats-']").first
-    expect(stats).to_contain_text("/ 0 / 0")
+    # 只断言「章节 / 结论 / 丢弃」三个数字的形态：真实供应商下结指数可能不为 0
+    expect(stats).to_contain_text(re.compile(r"\d+ / \d+ / \d+"))
     shot(admin_page, "created")
 
     # Mock 只返回空结论，按真实表结构补写结论与丢弃明细后再核对展示
@@ -179,9 +186,12 @@ def test_ac_77_79_create_then_detail_ui(admin_page: Page, api, make_user, shot) 
     conclusions = admin_page.get_by_test_id("incremental-conclusion-table")
     expect(conclusions).to_contain_text("支付接口新增字段")
     expect(conclusions).to_contain_text("受影响")
-    expect(conclusions).to_contain_text(f"功能 #{function['id']}")
+    # 12.10 期：目标列显示业务名，不再拼裸 ID
+    expect(conclusions).to_contain_text("扫码支付")
+    expect(conclusions).not_to_contain_text(f"功能 #{function['id']}")
     discarded = admin_page.get_by_test_id("incremental-discarded-table")
     expect(discarded).to_contain_text("目标不在基线内")
+    # 越界目标查不到名字 → 回退成 `功能 #id`（这是允许的兜底分支）
     expect(discarded).to_contain_text("功能 #999999")
     shot(admin_page, "detail")
 

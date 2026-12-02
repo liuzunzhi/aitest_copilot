@@ -43,11 +43,12 @@ def test_ac_224_source_check_keeps_rule_and_manual(engine: Engine):
     assert "'manual'" in sqltext
 
 
-def test_migration_head_is_0030(db: Session):
-    """迁移 head 是 `0030`（0026 数据层 + 0027 模板层 + 0028 评审状态层 + 0029 表结构层 + 0030 推导模板层）。"""
+def test_migration_head_is_0031(db: Session):
+    """迁移 head 是 `0031`（0026 数据层 + 0027 模板层 + 0028 评审状态层 + 0029 表结构层
+    + 0030 推导模板层 + 0031 增量「部分成功」状态层）。"""
     row = db.execute(text("SELECT version_num FROM alembic_version")).first()
     assert row is not None
-    assert row[0] == "0030"
+    assert row[0] == "0031"
 
 
 def test_chapter_links_table_has_two_new_columns(engine: Engine):

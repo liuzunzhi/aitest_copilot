@@ -8,10 +8,10 @@ import {
   DISCARD_LABELS,
   GRANULARITY_LABEL,
   TEMPLATE_LABEL,
-  TARGET_LABELS,
   labelTag,
   secondPassStatusTag,
   statusTag,
+  targetLabel,
 } from './incrementalMeta'
 
 interface Props {
@@ -41,9 +41,16 @@ export default function ProjectIncrementalDrawer({
     {
       title: '目标',
       dataIndex: 'target_id',
-      width: 130,
-      render: (targetId: number, row) =>
-        `${TARGET_LABELS[row.target_type] ?? row.target_type} #${targetId}`,
+      width: 220,
+      // 12.10 期：名称优先，ID 只在 tooltip 里（用户要求「不许显示裸 ID」）
+      render: (targetId: number, row) => (
+        <span
+          data-testid={`incremental-conclusion-target-${row.id}`}
+          title={`#${targetId}`}
+        >
+          {targetLabel(row.target_type, targetId, row.target_name)}
+        </span>
+      ),
     },
     {
       title: '标签',
@@ -65,9 +72,12 @@ export default function ProjectIncrementalDrawer({
     {
       title: '目标',
       dataIndex: 'target_id',
-      width: 130,
-      render: (targetId: number, row) =>
-        `${TARGET_LABELS[row.target_type] ?? row.target_type} #${targetId}`,
+      width: 220,
+      render: (targetId: number, row) => (
+        <span title={`#${targetId}`}>
+          {targetLabel(row.target_type, targetId, row.target_name)}
+        </span>
+      ),
     },
     {
       title: '原标签',
@@ -79,6 +89,10 @@ export default function ProjectIncrementalDrawer({
   ]
 
   const stats = analysis?.stats
+  // 12.10 期 T181.5：失败章节的标题（部分成功时告诉用户哪些没跑成）
+  const failedChapterTitles = (stats?.failed_chapters ?? []).map(
+    (item) => item.chapter_title,
+  )
 
   return (
     <Drawer
@@ -108,6 +122,13 @@ export default function ProjectIncrementalDrawer({
               {analysis.document_name ?? '—'} · V{analysis.document_version_no ?? '—'}
             </Descriptions.Item>
             <Descriptions.Item label="章节数">{stats?.chapter_count ?? 0}</Descriptions.Item>
+            {stats?.baseline_target_count !== undefined ? (
+              <Descriptions.Item label="可对照目标">
+                <span data-testid="incremental-baseline-target-count">
+                  {stats.baseline_target_count} 条
+                </span>
+              </Descriptions.Item>
+            ) : null}
             <Descriptions.Item label="结论 / 丢弃">
               {stats?.conclusion_count ?? 0} / {stats?.discarded_count ?? 0}
             </Descriptions.Item>
@@ -137,6 +158,23 @@ export default function ProjectIncrementalDrawer({
                 stats?.failed_chapter_title
                   ? `失败章节：${stats.failed_chapter_title}；已完成章节的结论已保留。`
                   : '已完成章节的结论已保留，可先排查模板或模型返回。'
+              }
+            />
+          ) : null}
+
+          {analysis.status === 'partial' ? (
+            <Alert
+              type="warning"
+              showIcon
+              data-testid="incremental-partial-alert"
+              message={
+                analysis.error_message ??
+                `${stats?.failed_chapter_count ?? 0} 个章节分析失败，其余章节的结论已保留`
+              }
+              description={
+                failedChapterTitles.length
+                  ? `未完成的章节：${failedChapterTitles.join('、')}。可稍后重新发起分析补全。`
+                  : '已完成章节的结论已保留，可继续执行第二遍。'
               }
             />
           ) : null}

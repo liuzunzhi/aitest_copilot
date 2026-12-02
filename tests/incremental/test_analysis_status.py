@@ -81,6 +81,13 @@ def test_ac_81_invalid_split_granularity(client, db, provider):
 
 
 def test_ac_81_invalid_json_fails_and_keeps_prior_chapter(client, db, provider):
+    """坏 JSON **不再让整次分析一票否决**（12.10 期 T181.5 单章容错）。
+
+    改造前：某章坏 JSON → 整次 502。
+    改造后：该章被丢弃并记进 `stats.failed_chapters`，**后续章节照跑**，
+    整体状态是 `partial`（部分成功），接口返回 201。
+    「全都失败才算整次失败」由 `test_ac_292_*` 锁定。
+    """
     chain = H.build_chain(
         db, chapters=[("登录", "账号密码登录"), ("支付", "支付流程调整")]
     )
@@ -101,17 +108,18 @@ def test_ac_81_invalid_json_fails_and_keeps_prior_chapter(client, db, provider):
         headers=headers,
     )
 
-    assert response.status_code == 502, response.text
-    assert response.json()["code"] == "LLM_OUTPUT_INVALID"
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["status"] == "partial"
 
     analysis = db.scalar(
         select(IncrementalAnalysis).order_by(IncrementalAnalysis.id.desc())
     )
-    assert analysis.status == "failed"
+    assert analysis.status == "partial"
     assert analysis.error_code == "LLM_OUTPUT_INVALID"
     assert analysis.error_message
     assert analysis.finished_at is not None
-    # 单章失败立即中止：第二章不再调用
+    # 单章失败**不中断**：后续章节（这里只有 2 章）都调用过了
     assert len(provider.calls) == 2
     # 第一章已落库的结论保留
     rows = db.scalars(
@@ -121,7 +129,11 @@ def test_ac_81_invalid_json_fails_and_keeps_prior_chapter(client, db, provider):
     ).all()
     assert len(rows) == 1
     assert rows[0].chapter_id == chain["chapters"][0].id
-    assert analysis.stats["failed_chapter_id"] == chain["chapters"][1].id
+    # 失败章节被记下来
+    failed = analysis.stats["failed_chapters"]
+    assert len(failed) == 1
+    assert failed[0]["chapter_id"] == chain["chapters"][1].id
+    assert failed[0]["code"] == "LLM_OUTPUT_INVALID"
 
 
 def test_ac_81_provider_exception_marks_failed(client, db, provider):

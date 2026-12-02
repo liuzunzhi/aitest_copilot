@@ -10,6 +10,9 @@ export const STATUS_META: Record<string, { label: string; color: string }> = {
   pending: { label: '排队中', color: 'default' },
   running: { label: '执行中', color: 'processing' },
   succeeded: { label: '成功', color: 'success' },
+  // 12.10 期 T181.5：部分成功——已有结论有效，只是有章节没跑成。
+  // 用 warning 色，不用 error：它不是失败，不该红字吓用户。
+  partial: { label: '部分成功', color: 'warning' },
   failed: { label: '失败', color: 'error' },
 }
 
@@ -72,6 +75,25 @@ export const LINK_STATUS_META: Record<string, { label: string; color: string }> 
 export const DISCARD_LABELS: Record<string, string> = {
   INCREMENTAL_TARGET_OUT_OF_BASELINE: '目标不在基线内',
   INCREMENTAL_LABEL_NEW_DROPPED: '第一遍返回「新增」',
+  // 12.10 期：落库前的三条防呆（engine._guard_code）
+  INCREMENTAL_MATCH_UNRELATED: '与本章无关 / 没提到该目标',
+  INCREMENTAL_MATCH_EVIDENCE_INVALID: '引文与章节原文对不上',
+}
+
+/**
+ * 【目标】列的展示文案（12.10 期）。
+ *
+ * **有名字就显示名字，ID 只进 `title` tooltip**——用户明确要求「不许显示裸 ID」，
+ * 但排障 / 测试还需要能拿到 id，所以不彻底删掉。
+ * 名字为空（目标已被删除）时回退成 `功能 #10096`，不退化成空白。
+ */
+export function targetLabel(
+  targetType: string,
+  targetId: number,
+  targetName?: string | null,
+) {
+  const label = TARGET_LABELS[targetType] ?? targetType
+  return targetName ? `${label} · ${targetName}` : `${label} #${targetId}`
 }
 
 export function statusTag(status: IncrementalAnalysis['status'] | string) {

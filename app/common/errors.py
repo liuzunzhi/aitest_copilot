@@ -544,6 +544,33 @@ class LLMOutputInvalid(AppError):
     code = "LLM_OUTPUT_INVALID"
 
 
+class LLMTimeout(LLMCallFailed):
+    """12.10 期 T181.5：调用大模型**超时**（504）。
+
+    **为什么单独一个错误码**：超时与「模型返回了坏内容」要区别对待——
+    超时是**可重试**的瞬时故障（网络波动 / 供应商排队 / 并发限流），
+    用户看到「分析超时，请稍后重试」比看到「模型输出不合法」有用得多。
+
+    **为什么继承 `LLMCallFailed`**：它本来就是「模型调不动」的一种，
+    继承后既有的 `except LLMCallFailed` 全部照旧工作（不必逐处改），
+    只有需要区分「超时」的地方才看 `code`。
+    """
+
+    status_code = 504
+    code = "LLM_TIMEOUT"
+
+
+class LLMRateLimited(LLMCallFailed):
+    """12.10 期 T181.5：调用大模型被**限流**（429）。
+
+    与超时同族：都是「稍后重试」而不是「你的用法错了」。
+    同样继承 `LLMCallFailed`（见 `LLMTimeout` 的说明）。
+    """
+
+    status_code = 429
+    code = "LLM_RATE_LIMITED"
+
+
 class InvalidChapterLink(AppError):
     """AC-87：补链目标二选一不满足、章节不属该版本或引用自身。"""
 
@@ -1125,6 +1152,8 @@ __all__ = [
     "LLMProviderInvalid",
     "LLMProviderNameTaken",
     "LLMProviderNotFound",
+    "LLMRateLimited",
+    "LLMTimeout",
     "LabelAlreadyCleared",
     "LabelNotFound",
     "LastProjectAdmin",

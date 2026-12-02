@@ -101,6 +101,9 @@ const CODE_TEXT: Record<string, string> = {
   INVALID_SPLIT_GRANULARITY: '本期只支持按章节切分',
   LLM_CALL_FAILED: '模型调用失败，分析已终止',
   LLM_OUTPUT_INVALID: '模型输出不合法，分析已终止',
+  // 12.10 期 T181.5：超时 / 限流是**可重试**的瞬时故障，提示必须可行动
+  LLM_TIMEOUT: '大模型分析超时，请稍后重试',
+  LLM_RATE_LIMITED: '大模型服务限流，请稍后重试',
   /* 增量分析第二期（第二遍 + 引用图） */
   INVALID_CHAPTER_LINK: '引用关系不合法：目标章节与实体名必须二选一',
   DUPLICATE_CHAPTER_LINK: '相同的引用关系已存在',

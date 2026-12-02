@@ -1096,7 +1096,18 @@ export async function deleteBaselineDeriveCandidate(
 
 /* ---------------------------------------------------------- 增量分析（05） */
 
-export type IncrementalAnalysisStatus = 'pending' | 'running' | 'succeeded' | 'failed'
+/**
+ * 分析状态。
+ *
+ * `partial` = 部分成功（12.10 期 T181.5 单章容错）：
+ * 至少一章成功、至少一章失败。已有结论有效，可以继续跑第二遍。
+ */
+export type IncrementalAnalysisStatus =
+  | 'pending'
+  | 'running'
+  | 'succeeded'
+  | 'partial'
+  | 'failed'
 
 /** 第一遍结论只允许 changed / affected / unchanged（`new` 由后端丢弃）。 */
 export type IncrementalLabelType = 'changed' | 'affected' | 'unchanged'
@@ -1106,6 +1117,8 @@ export interface DiscardedConclusion {
   chapter_title: string
   target_type: 'function' | 'feature_point'
   target_id: number
+  /** 目标当前名称（后端读时联表）；目标已删除时为 null，前端回退成 `功能 #id`。 */
+  target_name?: string | null
   label_type: string
   code: string
 }
@@ -1116,9 +1129,27 @@ export interface AnalysisStats {
   discarded_count: number
   dropped_new_count: number
   discarded: DiscardedConclusion[]
+  /** 本次可对照的基线目标条数（12.10 期）；旧记录没有这个键。 */
+  baseline_target_count?: number
+  /**
+   * 12.10 期 T181.5：单章容错的失败章节清单（`status='partial'` 时有值）。
+   *
+   * 旧记录没有这两个键，前端按缺省处理。
+   */
+  failed_chapters?: FailedChapter[]
+  failed_chapter_count?: number
   /** 失败时记录卡住的那一章（spec §4.2.1） */
   failed_chapter_id?: number
   failed_chapter_title?: string | null
+}
+
+/** 12.10 期 T181.5：单个失败章节的留痕。 */
+export interface FailedChapter {
+  chapter_id: number
+  chapter_title: string
+  /** 失败原因码（`LLM_OUTPUT_INVALID` / `LLM_CALL_FAILED`）。 */
+  code: string | null
+  message: string | null
 }
 
 export interface IncrementalAnalysis {
@@ -1161,6 +1192,8 @@ export interface IncrementalConclusion {
   chapter_title: string
   target_type: 'function' | 'feature_point'
   target_id: number
+  /** 目标当前名称（后端读时联表）；目标已删除时为 null，前端回退成 `功能 #id`。 */
+  target_name?: string | null
   label_type: IncrementalLabelType
   confidence: number | null
   rationale: string | null
@@ -1330,6 +1363,19 @@ export interface ChapterLinkAnalyzeResult {
   provider: string
   /** `full` = 整篇一次调用；`chunked` = 两阶段分块映射。 */
   mode: 'full' | 'chunked'
+  /**
+   * 12.10 期 T181.5：**有一部分完成、但不是全部**。
+   *
+   * 典型场景：两阶段路径的阶段二（全局比对）超时，阶段一已得的摘要保留。
+   * 前端据此给 warning 级提示，**不红字崩盘**。
+   */
+  partial?: boolean
+  /** 降级原因（可读文案，来自后端）。 */
+  degraded_reason?: string | null
+  /** 被跳过的分块数（某块失败只跳该块，不整次失败）。 */
+  skipped_block_count?: number
+  /** 阶段一产出的章节摘要数（降级时这部分成果没丢）。 */
+  brief_count?: number
 }
 
 /**

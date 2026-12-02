@@ -22,6 +22,8 @@
 遵循「改数据 → flush → write_audit → commit」，`write_audit` 内部不 commit。
 """
 
+import copy
+import logging
 import time
 from datetime import datetime, timezone
 
@@ -51,6 +53,7 @@ from app.common.errors import (
     TemplateNotFound,
 )
 from app.incremental import apply as apply_engine, engine, links, second_pass
+from app.incremental.context import baseline_index
 from app.incremental.engine import ChapterResult, PassResult
 from app.incremental.schemas import AnalysisCreate, ConflictResolve
 from app.llm import run_log
@@ -78,6 +81,12 @@ from app.models.user import User
 DEFAULT_GRANULARITY = "chapter"
 # 第二遍模板按名字前缀取：与第一遍同属 task_type='incremental'，不能用 task_type 区分
 SECOND_PASS_TEMPLATE_PREFIX = "增量分析·第二遍"
+
+logger = logging.getLogger(__name__)
+
+# 清单规模低于这个数就怀疑「候选口径又被收窄了」（12.10 期）。
+# 事故当时是 1 条；正常项目按模块 / 功能粒度不会只有 1~2 条。
+BASELINE_TARGET_WARN_THRESHOLD = 3
 
 
 def _now() -> datetime:
@@ -186,8 +195,19 @@ def _stats(
     chapter_count: int,
     conclusions: list[IncrementalConclusion],
     discarded: list[dict],
+    baseline_target_count: int | None = None,
+    failed_chapters: list[dict] | None = None,
 ) -> dict:
-    return {
+    """第一遍的统计快照。
+
+    `baseline_target_count` 是 12.10 期新增的**可观测字段**：本次到底喂给模型
+    多少个可对照目标。真实事故（分析 #23265）里这个数字是 1（项目有 28 个
+    active 功能），但没有任何地方能看到它，只能人肉查库才发现清单被砍。
+
+    `failed_chapters` / `failed_chapter_count` 是 T181.5 的单章容错留痕：
+    哪些章节没跑成功、为什么。旧记录没有这两个键，前端按缺省处理。
+    """
+    stats = {
         "chapter_count": chapter_count,
         "conclusion_count": len(conclusions),
         "discarded_count": len(discarded),
@@ -196,6 +216,12 @@ def _stats(
         ),
         "discarded": discarded,
     }
+    if baseline_target_count is not None:
+        stats["baseline_target_count"] = baseline_target_count
+    if failed_chapters is not None:
+        stats["failed_chapters"] = failed_chapters
+        stats["failed_chapter_count"] = len(failed_chapters)
+    return stats
 
 
 def _mark_failed(
@@ -207,6 +233,8 @@ def _mark_failed(
     conclusions: list[IncrementalConclusion],
     discarded: list[dict],
     extra: dict,
+    baseline_target_count: int | None = None,
+    failed_chapters: list[dict] | None = None,
 ) -> None:
     analysis.status = "failed"
     analysis.error_code = code[:64]
@@ -216,6 +244,8 @@ def _mark_failed(
         chapter_count=int(extra.get("chapter_count") or 0),
         conclusions=conclusions,
         discarded=discarded,
+        baseline_target_count=baseline_target_count,
+        failed_chapters=failed_chapters,
     )
     if extra.get("chapter_id") is not None:
         stats["failed_chapter_id"] = extra["chapter_id"]
@@ -289,6 +319,18 @@ def create_analysis(
 
     conclusions: list[IncrementalConclusion] = []
     discarded: list[dict] = []
+    failed_chapters: list[dict] = []
+
+    # 清单规模（12.10 期）：既是可观测字段，也是「候选口径又被收窄」的早期预警。
+    # 与 `run_first_pass` 内部用的是同一个 `baseline_index()`，口径完全一致。
+    baseline_target_count = len(baseline_index(session, project_id=project_id))
+    if baseline_target_count < BASELINE_TARGET_WARN_THRESHOLD:
+        logger.warning(
+            "增量分析清单过小：project_id=%s analysis_id=%s 可对照目标仅 %s 条",
+            project_id,
+            analysis.id,
+            baseline_target_count,
+        )
 
     def _persist(result: ChapterResult) -> None:
         """每章处理完立刻落库：后续章节失败时这一章的结果不会丢。"""
@@ -310,6 +352,15 @@ def create_analysis(
             session.flush()
         conclusions.extend(rows)
         discarded.extend(result.discarded)
+        if result.failed:
+            failed_chapters.append(
+                {
+                    "chapter_id": result.chapter.id,
+                    "chapter_title": result.chapter.title,
+                    "code": result.error_code,
+                    "message": result.error_message,
+                }
+            )
 
     # 运行留痕（06 期 T86）：跑前记调用基线，跑完相减算本次调用了几次。
     # `provider.calls` 是累计的，直接取 len 会把历史调用也算进来。
@@ -333,6 +384,8 @@ def create_analysis(
             conclusions=conclusions,
             discarded=discarded,
             extra=exc.extra,
+            baseline_target_count=baseline_target_count,
+            failed_chapters=failed_chapters,
         )
         run_log.record_run(
             session,
@@ -359,6 +412,8 @@ def create_analysis(
             conclusions=conclusions,
             discarded=discarded,
             extra={},
+            baseline_target_count=baseline_target_count,
+            failed_chapters=failed_chapters,
         )
         run_log.record_run(
             session,
@@ -377,12 +432,59 @@ def create_analysis(
         session.commit()
         raise LLMCallFailed("分析执行失败") from exc
 
-    analysis.status = "succeeded"
+    # 单章容错（12.10 期 T181.5）：**全部**章节都失败才算整次失败；
+    # 只要有一章成功，就是「部分成功」——已经有产出，不该一票否决。
+    all_failed = result.all_failed
+    if all_failed:
+        first = result.failed_chapters[0]
+        analysis.status = "failed"
+        analysis.error_code = (first.get("code") or LLMCallFailed.code)[:64]
+        analysis.error_message = (first.get("message") or "所有章节都分析失败")[:500]
+        analysis.finished_at = _now()
+        analysis.stats = _stats(
+            chapter_count=result.chapter_count,
+            conclusions=conclusions,
+            discarded=discarded,
+            baseline_target_count=baseline_target_count,
+            failed_chapters=result.failed_chapters,
+        )
+        run_log.record_run(
+            session,
+            task_type="incremental_first",
+            provider=provider,
+            calls=run_log.call_count(provider) - calls_before,
+            started_at=started_at,
+            status="failed",
+            error_code=analysis.error_code,
+            error_message=analysis.error_message,
+            project_id=project_id,
+            analysis_id=analysis.id,
+            template_id=template.id,
+            template_version=template.version_no,
+        )
+        session.commit()
+        raise LLMCallFailed("所有章节都分析失败")
+
+    if result.failed_chapters:
+        analysis.status = "partial"
+        first = result.failed_chapters[0]
+        analysis.error_code = (first.get("code") or LLMCallFailed.code)[:64]
+        analysis.error_message = (
+            f"{len(result.failed_chapters)} 个章节分析失败：{first.get('message') or ''}"
+        )[:500]
+        run_status = "failed"
+    else:
+        analysis.status = "succeeded"
+        analysis.error_code = None
+        analysis.error_message = None
+        run_status = "succeeded"
     analysis.finished_at = _now()
     analysis.stats = _stats(
         chapter_count=result.chapter_count,
         conclusions=conclusions,
         discarded=discarded,
+        baseline_target_count=baseline_target_count,
+        failed_chapters=result.failed_chapters,
     )
     run_log.record_run(
         session,
@@ -390,7 +492,9 @@ def create_analysis(
         provider=provider,
         calls=run_log.call_count(provider) - calls_before,
         started_at=started_at,
-        status="succeeded",
+        status=run_status,
+        error_code=analysis.error_code,
+        error_message=analysis.error_message,
         project_id=project_id,
         analysis_id=analysis.id,
         template_id=template.id,
@@ -481,10 +585,46 @@ def _load_analysis(
     return analysis
 
 
+def _with_discarded_names(session: Session, item: dict) -> dict:
+    """给详情里的丢弃明细补目标名（12.10 期，AC-288）。
+
+    **只在详情接口注入**：列表接口逐行构造且不展示丢弃明细，在那里补会变成 N+1。
+    `stats` 是 JSON 列，先深拷贝再改——直接改 ORM 对象的 dict 会把实例标脏
+    （只读接口不该产生 UPDATE）。
+
+    丢弃明细里的目标完全可能已被删除（本就可能是越界 / 已删 id），
+    查不到名字就留 `None`，绝不让接口报错。
+    """
+    stats = item.get("stats")
+    if not isinstance(stats, dict):
+        return item
+    discarded = stats.get("discarded")
+    if not discarded:
+        return item
+
+    pairs = [
+        (row.get("target_type"), row.get("target_id"))
+        for row in discarded
+        if isinstance(row, dict)
+        and row.get("target_type") in ("function", "feature_point")
+        and isinstance(row.get("target_id"), int)
+    ]
+    names = _names_for(session, pairs)
+
+    stats = copy.deepcopy(stats)
+    for row in stats["discarded"]:
+        if not isinstance(row, dict):
+            continue
+        row["target_name"] = names.get((row.get("target_type"), row.get("target_id")))
+    item["stats"] = stats
+    return item
+
+
 def get_analysis(session: Session, *, project_id: int, analysis_id: int) -> dict:
-    return _analysis_item(
+    item = _analysis_item(
         session, _load_analysis(session, project_id=project_id, analysis_id=analysis_id)
     )
+    return _with_discarded_names(session, item)
 
 
 def list_conclusions(
@@ -524,7 +664,16 @@ def list_conclusions(
         }
         for row in rows
     ]
-    return _page(items, page, page_size)
+    result = _page(items, page, page_size)
+    # 目标名（12.10 期）：只对**当页** id 查一次联表，前端不再拼裸 `功能 #10096`。
+    # 目标已删除时拿不到名字 → None，由前端回退成 `功能 #<id>`。
+    names = _names_for(
+        session,
+        [(item["target_type"], item["target_id"]) for item in result["items"]],
+    )
+    for item in result["items"]:
+        item["target_name"] = names.get((item["target_type"], item["target_id"]))
+    return result
 
 
 # ------------------------------------------------------------ 第二遍
@@ -689,7 +838,9 @@ def run_second_pass(
     _ensure_admin(session, project_id=project_id, actor=actor)
 
     analysis = _load_analysis(session, project_id=project_id, analysis_id=analysis_id)
-    if analysis.status != "succeeded":
+    # `partial`（部分成功，12.10 期 T181.5）**允许**跑第二遍：
+    # 已经落库的结论是有效的，失败章节只是没结论，不该把已有成果卡住。
+    if analysis.status not in ("succeeded", "partial"):
         raise SecondPassNotReady("第一遍分析尚未成功，不能执行第二遍")
 
     template = _load_second_pass_template(session)
@@ -1148,14 +1299,16 @@ def run_apply(
     return analysis
 
 
-def _target_names(session: Session, labels: list[BaselineLabel]) -> dict[tuple[str, int], str]:
-    """产出标签的目标名称。删除 / 归档的实体也查得到名字。"""
-    function_ids = {
-        row.target_id for row in labels if row.target_type == "function"
-    }
-    point_ids = {
-        row.target_id for row in labels if row.target_type == "feature_point"
-    }
+def _names_for(
+    session: Session, pairs: list[tuple[str, int]]
+) -> dict[tuple[str, int], str]:
+    """`(target_type, target_id) → 名称`。删除 / 归档的实体也查得到名字。
+
+    12.10 期从 `_target_names` 抽出来的通用查询：结论列表、丢弃明细、产出标签
+    三处共用，避免各写一份 `IN (...)` 查询、口径漂移。
+    """
+    function_ids = {target_id for kind, target_id in pairs if kind == "function"}
+    point_ids = {target_id for kind, target_id in pairs if kind == "feature_point"}
     names: dict[tuple[str, int], str] = {}
     if function_ids:
         for function_id, name in session.execute(
@@ -1172,6 +1325,13 @@ def _target_names(session: Session, labels: list[BaselineLabel]) -> dict[tuple[s
         ):
             names[("feature_point", int(point_id))] = name
     return names
+
+
+def _target_names(session: Session, labels: list[BaselineLabel]) -> dict[tuple[str, int], str]:
+    """产出标签的目标名称。删除 / 归档的实体也查得到名字。"""
+    return _names_for(
+        session, [(row.target_type, row.target_id) for row in labels]
+    )
 
 
 def list_applied_labels(

@@ -9,6 +9,19 @@
 
     user   = f"{template.user_prompt}\n\n## 可对照的基线目标\n{清单}\n\n## 章节：{title}\n{content}"
 
+12.10 期起，清单之前再插一段**判定硬约束**，清单段标题带上**规模摘要**：
+
+    user   = (
+        template.user_prompt
+        + MATCH_CONSTRAINTS                                   # 6 条：无关必须返回空
+        + f"\n\n## 可对照的基线目标（共 N 条：功能 a 条 / 功能点 b 条）\n{清单}"
+        + f"\n\n## 章节：{title}\n{content}"
+    )
+
+为什么必须加约束：真实事故（分析 #23265）清单只剩 1 条目标，模型把 6 个无关章节
+全部判给同一个目标，理由统一是「未涉及……未变更」——模板从没说「无关就返回空」，
+也没说「没提到 ≠ 未变更」。**约束只在有清单时追加**，不传清单的组装结果逐字节不变。
+
 为什么必须给清单：真实模型不会像 Mock 那样凭空知道 `target_id`。
 第一遍模板文案本身就写着「并与比对基准基线中的功能 / 功能点对照」——
 基线不给，模型只能瞎猜 id，猜出来的**全部被 AC-79 当越界丢弃**，
@@ -63,6 +76,36 @@ STRUCTURED_LABELS = (
     ("constraints", "约束条件"),
     ("expected_results", "预期结果"),
 )
+
+# 12.10 期的判定硬约束（AC-280）。
+#
+# 为什么写死在代码里而不是改数据库模板：`prompt_templates` 是用户可编辑的存量表，
+# 0013 迁移播种的系统提示词只写着「判断基线中哪些功能或功能点发生了变更」——
+# 它没有给模型「无关就返回空」的出口。真实事故（分析 #23265）：清单只有 1 条目标，
+# 模型于是把 6 个无关章节全部判给同一个目标，理由统一是「未涉及……未变更」。
+# 只改迁移种子对存量部署无效，所以约束必须在组装时追加。
+#
+# **只在有清单时追加**：不传清单的调用（以及只关心名字的旧调用）组装结果
+# 与改造前逐字节一致，既有向后兼容断言不破。
+MATCH_CONSTRAINTS = (
+    "\n\n## 判定硬约束（必须遵守，违反则整条结论无效）\n"
+    "1. 只能使用下面《可对照的基线目标》中列出的 target_id，不得编造、不得猜测未列出的 id。\n"
+    "2. 只有章节正文**明确提及或明确涉及**该目标时，才允许输出该目标的结论。\n"
+    '3. 若本章与清单中的**所有**目标都无关，必须输出 {"conclusions": []}；'
+    "禁止为了「给出结论」而强行匹配。\n"
+    "4. 禁止以「本章未提及 / 未涉及某目标」作为依据输出该目标「未变更」的结论——"
+    "「没提到」不等于「未变更」。\n"
+    "5. 每条结论可附 evidence：从章节正文**原样摘录**的一句原文（不得改写）；"
+    "无法摘录就不要输出该结论。\n"
+    '6. 输出格式：{"conclusions": [{"target_type", "target_id", "label_type", '
+    '"confidence", "rationale", "relation", "evidence"}]}，'
+    "relation 取值 related | unrelated；与本目标无关就不要输出该目标。\n"
+)
+
+# 清单省略行的定稿文案（AC-282）：既要保留既有的「其余 / 已省略」字面量，
+# 又要明确禁止模型对未列出的目标作答——只说「省略了几条」模型仍会去猜。
+OMITTED_NOTE_TEMPLATE = "- （其余 {omitted} 项基线目标已省略，未列出的目标一律不得输出结论）"
+
 
 
 @dataclass(frozen=True)
@@ -142,6 +185,11 @@ def _target_line(target_type: str, target_id: int, target: BaselineTarget) -> st
 
     **描述与结构化字段都追加在名字之后同一行**（不换行另起一段）：
     换行会让明细行插在下一个目标行中间，渲染顺序失控。
+
+    所以整行最后统一做一次空白归一（12.10 期）：库里的描述是人工 / 模型填的，
+    真实数据里就带着换行（实测项目 37281 的描述里有 `\n；约束条件：…`），
+    不归一的话「一行一个目标」这条约定在真实数据上根本不成立，
+    模型看到的清单会出现「半个目标 + 半句话」的错行。
     """
     label = "功能" if target_type == "function" else "功能点"
     head = f"- {label}#{target_id} {target.name}"
@@ -151,10 +199,31 @@ def _target_line(target_type: str, target_id: int, target: BaselineTarget) -> st
         # 三字段与补充说明同时存在时都保留——信息不丢。
         if target.description:
             text += f"；补充：{target.description}"
-        return f"{head} —— {text}"
+        return " ".join(f"{head} —— {text}".split())
     if not target.description:
-        return f"{head} —— 未填写描述"
-    return f"{head} —— {target.description}"
+        return " ".join(f"{head} —— 未填写描述".split())
+    return " ".join(f"{head} —— {target.description}".split())
+
+
+def baseline_summary(
+    index: Mapping[tuple[str, int], BaselineTarget | str],
+) -> str:
+    """清单的规模摘要：`共 66 条：功能 25 条 / 功能点 41 条`（AC-281）。
+
+    为什么单独成函数而不是塞进 `render_baseline_brief`：12.6 / 12.7 有两组
+    「清单逐字节相同」的冻结断言（`test_baseline_description_context.py` /
+    `test_structured_prompt.py`），它们锁的是**每行目标的渲染格式**。
+    把表头放进清单体会让这 8 条断言全红；而表头本来描述的就是「整段清单」，
+    放在段标题行上语义更准，也不动那 8 条断言。
+
+    **统计的是索引全量，不是截断后的条数**：模型必须知道「还有没列出来的」。
+    """
+    targets = {key: _as_target(value) for key, value in index.items()}
+    if not targets:
+        return ""
+    function_total = sum(1 for kind, _ in targets if kind == "function")
+    point_total = len(targets) - function_total
+    return f"共 {len(targets)} 条：功能 {function_total} 条 / 功能点 {point_total} 条"
 
 
 def render_baseline_brief(
@@ -162,15 +231,20 @@ def render_baseline_brief(
     *,
     max_chars: int | None = None,
 ) -> str:
-    """把基线索引渲染成给模型看的清单。
+    """把基线索引渲染成给模型看的清单（**只渲染目标行，不含表头**）。
 
     每行一条：`- 功能#10094 用户扫码登录 —— 包含用户名/密码，仅支持手机号`。
+    规模摘要由 `baseline_summary()` 给出，挂在 `## 可对照的基线目标` 段标题上。
 
     排序按 `(target_type, target_id)`——同一次分析里渲染结果必须稳定，
     否则 Prompt 不可复现，问题无法复现。
 
     清单过长时截断，并注明省略了多少条：让模型知道「还有没列出来的」，
-    比让它以为「基线就这么多」诚实。
+    比让它以为「基线就这么多」诚实。**省略行还必须明确「未列出的目标不得输出结论」**，
+    否则模型会去猜未列出的 id（猜出来的全被越界丢弃）。
+
+    **省略行也算在预算内**：`max_chars * 比例` 是这份清单的上限，
+    放不下省略行就再让出一条目标，直到整份清单不超预算。
     """
     if not index:
         return ""
@@ -181,29 +255,77 @@ def render_baseline_brief(
         for (target_type, target_id), target in sorted(targets.items())
     ]
 
-    if max_chars is not None:
-        budget = max(0, int(max_chars * _brief_ratio(targets)))
-        kept: list[str] = []
-        used = 0
-        for line in lines:
-            cost = len(line) + 1
-            if used + cost > budget:
-                break
-            kept.append(line)
-            used += cost
-        # 预算小到连一行都放不下时（max_chars 配得小 / 描述很长），
-        # 至少保住第一条的「类型#id 名字」——id 与名字是模型唯一必须知道的
-        # 东西，描述可以让步。否则清单整个消失，模型无从下手。
-        if not kept and lines:
-            head = lines[0].split(" —— ")[0]
-            keep_chars = min(len(head), max_chars)
-            kept.append(head[:keep_chars] if keep_chars > 0 else head)
-        omitted = len(lines) - len(kept)
-        if omitted:
-            kept.append(f"- （其余 {omitted} 项基线目标已省略）")
-        lines = kept
+    if max_chars is None:
+        return "\n".join(lines)
 
-    return "\n".join(lines)
+    budget = max(0, int(max_chars * _brief_ratio(targets)))
+    kept: list[str] = []
+    used = 0
+    for line in lines:
+        cost = len(line) + 1
+        if used + cost > budget:
+            break
+        kept.append(line)
+        used += cost
+    # 预算小到连一行都放不下时（max_chars 配得小 / 描述很长），
+    # 至少保住第一条的「类型#id 名字」——id 与名字是模型唯一必须知道的
+    # 东西，描述可以让步。否则清单整个消失，模型无从下手。
+    if not kept and lines:
+        head = lines[0].split(" —— ")[0]
+        keep_chars = min(len(head), budget)
+        if keep_chars > 0:
+            kept.append(head[:keep_chars])
+            used = keep_chars
+    omitted = len(lines) - len(kept)
+    if omitted:
+        note = OMITTED_NOTE_TEMPLATE.format(omitted=omitted)
+        if not kept:
+            return note
+        while kept and used + len(note) + 1 > budget:
+            used -= len(kept.pop()) + 1
+            omitted += 1
+            note = OMITTED_NOTE_TEMPLATE.format(omitted=omitted)
+        if used + len(note) + 1 > budget:
+            return note
+        kept.append(note)
+    return "\n".join(kept)
+
+
+def build_prompt_prefix(
+    template: PromptTemplate,
+    chapter_title: str,
+    *,
+    baseline_brief: str = "",
+    baseline_summary: str = "",
+) -> str:
+    """Prompt 里「章节正文之前」的那一整段（AC-78 / AC-280 / AC-281）。
+
+    顺序写死，不能换：
+
+        template.user_prompt
+          → 判定硬约束（6 条，仅在有清单时）
+          → ## 可对照的基线目标（共 N 条：功能 a / 功能点 b）
+          → 清单
+          → ## 章节：<title>
+
+    **硬约束只在有清单时追加**：没有清单就没有「清单约束」可言，
+    且不传清单的组装结果必须与改造前逐字节一致（既有兼容断言依赖）。
+
+    **规模摘要在段标题上、不在清单体里**：清单体有两组「逐字节相同」的冻结断言
+    （12.6 / 12.7），表头放进去会全红；而表头描述的是整段清单，放标题更准。
+
+    单独抽成函数是为了让 `engine` 的「超长截断」告警算得准——
+    这段之前由引擎自己用几个 `len(...)` 拼，加入约束后会少算 300+ 字符。
+    """
+    prefix = template.user_prompt
+    if baseline_brief:
+        prefix += MATCH_CONSTRAINTS
+        title = "## 可对照的基线目标"
+        if baseline_summary:
+            title += f"（{baseline_summary}）"
+        prefix += f"\n\n{title}\n{baseline_brief}"
+    prefix += f"\n\n## 章节：{chapter_title}\n"
+    return prefix
 
 
 def build_user_prompt(
@@ -212,16 +334,19 @@ def build_user_prompt(
     *,
     max_chars: int | None = None,
     baseline_brief: str = "",
+    baseline_summary: str = "",
 ) -> str:
     """组装用户提示词；超长时只截断正文。
 
-    前缀（模板正文 + 基线清单 + 章节标题）保持不变，这样 AC-78 的
+    前缀（模板正文 + 硬约束 + 基线清单 + 章节标题）保持不变，这样 AC-78 的
     「user 以模板 user_prompt 开头」在截断场景下依然成立。
     """
-    prefix = template.user_prompt
-    if baseline_brief:
-        prefix += f"\n\n## 可对照的基线目标\n{baseline_brief}"
-    prefix += f"\n\n## 章节：{chapter.title}\n"
+    prefix = build_prompt_prefix(
+        template,
+        chapter.title,
+        baseline_brief=baseline_brief,
+        baseline_summary=baseline_summary,
+    )
     if max_chars is None or len(prefix) + len(chapter.content) <= max_chars:
         return f"{prefix}{chapter.content}"
     remaining = max(0, max_chars - len(prefix))
@@ -401,11 +526,15 @@ __all__ = [
     "BASELINE_BRIEF_MAX_RATIO",
     "BASELINE_BRIEF_MAX_RATIO_WITH_DESC",
     "BASELINE_BRIEF_MAX_RATIO_WITH_STRUCTURED",
+    "MATCH_CONSTRAINTS",
+    "OMITTED_NOTE_TEMPLATE",
     "STRUCTURED_LABELS",
     "BaselineTarget",
     "ParentContext",
     "baseline_index",
     "baseline_parents",
+    "baseline_summary",
+    "build_prompt_prefix",
     "build_system_prompt",
     "build_user_prompt",
     "render_baseline_brief",

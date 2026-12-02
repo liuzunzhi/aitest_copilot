@@ -40,7 +40,7 @@ router = APIRouter(prefix="/api/projects/{project_id}/incremental", tags=["incre
 def list_analyses(
     project_id: int,
     status: str | None = Query(
-        default=None, pattern="^(pending|running|succeeded|failed)$"
+        default=None, pattern="^(pending|running|succeeded|partial|failed)$"
     ),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),

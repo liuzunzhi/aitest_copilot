@@ -165,11 +165,24 @@ def test_ac_120_first_pass_discards_still_work(client: TestClient, db: Session, 
     )
 
 
-def test_ac_120_first_pass_broken_json_still_fails(client: TestClient, db: Session, provider):
-    """坏 JSON 仍然报错——容错不做「智能修复」。"""
-    chain = H.build_chain(db)
+def test_ac_120_first_pass_broken_json_isolated_to_one_chapter(
+    client: TestClient, db: Session, provider
+):
+    """坏 JSON **不再让整次分析一票否决**（12.10 期 T181.5 单章容错）。
+
+    容错不做「智能修复」——坏 JSON 就是坏 JSON，
+    只是**不再连累其它章节**：该章丢弃、后续章节照跑，整体 `partial`。
+    「全都失败才算整次失败」由 `test_ac_292_all_chapters_bad_is_still_failure` 锁定。
+    """
+    chain = H.build_chain(
+        db, chapters=[("登录", "账号密码登录"), ("支付", "支付流程调整")]
+    )
     headers = H.login(client, chain["admin"])
-    provider.queue = ["这不是 JSON"]
+    function_id = chain["structure"]["function"].id
+    provider.queue = [
+        "这不是 JSON",
+        json.dumps({"conclusions": [H.conclusion_payload(target_id=function_id)]}),
+    ]
 
     response = client.post(
         H.ANALYSES.format(project_id=chain["project"].id),
@@ -181,8 +194,8 @@ def test_ac_120_first_pass_broken_json_still_fails(client: TestClient, db: Sessi
         headers=headers,
     )
 
-    assert response.status_code == 502
-    assert response.json()["code"] == "LLM_OUTPUT_INVALID"
+    assert response.status_code == 201
+    assert response.json()["status"] == "partial"
 
     row = db.scalar(
         select(IncrementalAnalysis).where(
@@ -190,8 +203,11 @@ def test_ac_120_first_pass_broken_json_still_fails(client: TestClient, db: Sessi
         )
     )
     assert row is not None
-    assert row.status == "failed"
+    assert row.status == "partial"
     assert row.error_code == "LLM_OUTPUT_INVALID"
+    # 失败章节被记进 stats；另一章的结论照常落库
+    assert row.stats["failed_chapter_count"] == 1
+    assert row.stats["conclusion_count"] == 1
 
 
 # ------------------------------------------------------------ 第二遍

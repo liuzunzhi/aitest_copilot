@@ -43,17 +43,25 @@
 
 from __future__ import annotations
 
+import logging
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
 
-from app.common.errors import LLMCallFailed, LLMOutputInvalid
+from app.common.errors import (
+    LLMCallFailed,
+    LLMOutputInvalid,
+    LLMRateLimited,
+    LLMTimeout,
+)
 from app.llm.json_utils import parse_llm_json
 from app.llm.provider import LLMProvider
 from app.llm.schemas import LLMRequest
 from app.models.chapter_link import CHAPTER_LINK_TYPES
 from app.models.incremental import PromptTemplate
+
+logger = logging.getLogger(__name__)
 
 # 引擎侧的长度上限（比 DB 列宽更严，落库时不会超列宽）
 MAX_RATIONALE_LEN = 500
@@ -96,6 +104,12 @@ class AnalyzeResult:
     discarded_count: int = 0
     briefs: list[ChapterBrief] = field(default_factory=list)
     skipped_blocks: list[dict] = field(default_factory=list)
+    # 12.10 期 T181.5：降级标记。
+    # `partial=True` 表示「有一部分完成了，但不是全部」——
+    # 典型场景：两阶段路径里阶段二（全局比对）超时，
+    # 阶段一已得的章节摘要**保留**，但没产出引用边。
+    partial: bool = False
+    degraded_reason: str | None = None
 
     @property
     def analyzed_count(self) -> int:
@@ -493,11 +507,14 @@ def _run_stage_one(
     blocks: list[list[dict]],
     max_chars: int | None,
     max_workers: int,
-) -> tuple[list[ChapterBrief], list[dict]]:
+) -> tuple[list[ChapterBrief], list[dict], bool]:
     """阶段一：并发分块摘要。
 
     **某块失败只跳过该块**，不整次失败（尽力而为，与 10 期
     「空章节跳过」同一哲学）。全部块都失败 → 抛 `LLMCallFailed`。
+
+    返回 `(摘要卡片, 被跳过的块, 是否有块因超时/限流失败)`。
+    第三项让调用方能区分「模型返回了坏内容」与「网络抖了」。
 
     **关于并发下的 `provider.calls`**：Mock 与真实 Provider 的 `calls`
     都是列表 append，多线程下 append 受 GIL 保护，**安全**。
@@ -508,38 +525,50 @@ def _run_stage_one(
     briefs: list[ChapterBrief] = []
     skipped: list[dict] = []
     failed_count = 0
+    transient_failed = False
 
-    def _work(item: tuple[int, list[dict]]) -> tuple[int, list[ChapterBrief] | None]:
+    def _work(item: tuple[int, list[dict]]) -> tuple[int, list[ChapterBrief] | None, bool]:
         index, block = item
         try:
-            return index, _summarize_block(
-                provider,
-                template,
-                document_name=document_name,
-                version_no=version_no,
-                block=block,
-                max_chars=max_chars,
+            return (
+                index,
+                _summarize_block(
+                    provider,
+                    template,
+                    document_name=document_name,
+                    version_no=version_no,
+                    block=block,
+                    max_chars=max_chars,
+                ),
+                False,
             )
+        except (LLMTimeout, LLMRateLimited):
+            # 超时 / 限流：**瞬时故障**，标记出来（12.10 期 T181.5）
+            return index, None, True
         except LLMCallFailed:
-            return index, None
+            return index, None, False
         except LLMOutputInvalid:
-            return index, None
+            return index, None, False
 
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         results = list(pool.map(_work, list(enumerate(blocks))))
 
     # 按块序还原（并发完成顺序不固定，但清单顺序必须稳定 → Prompt 可复现）
-    for index, block_briefs in sorted(results, key=lambda item: item[0]):
+    for index, block_briefs, is_transient in sorted(results, key=lambda item: item[0]):
         if block_briefs is None:
             failed_count += 1
+            transient_failed = transient_failed or is_transient
             skipped.append({"block_index": index, "reason": SKIP_BLOCK_FAILED})
             continue
         briefs.extend(block_briefs)
 
     if blocks and failed_count == len(blocks):
+        # 全部块都失败：瞬时故障优先报超时 / 限流（可重试的信号更有用）
+        if transient_failed:
+            raise LLMTimeout("大模型分析超时，请稍后重试")
         raise LLMCallFailed("AI 分析引用关系失败：所有分块摘要都调不动模型")
 
-    return briefs, skipped
+    return briefs, skipped, transient_failed
 
 
 # ---------------------------------------------------------------- 主流程
@@ -563,6 +592,11 @@ def analyze(
     - **两阶段**（超过阈值）：并发分块摘要 → 全局目录比对。
 
     **签名里没有 `session`**——「引擎不碰数据库」结构上做不到。
+
+    **降级语义（12.10 期 T181.5）**：两阶段路径下阶段二（全局比对）
+    超时 / 限流时，**阶段一已得的摘要保留**，返回 `partial=True`
+    与 `degraded_reason`，**不抛异常**——让调用方有机会把已完成的部分落库。
+    整篇路径失败（没有「已完成的部分」）仍抛，由调用方给可行动提示。
     """
     flat = flatten_chapters(chapters)
     chapter_ids = {chapter["id"] for chapter in flat}
@@ -591,7 +625,7 @@ def analyze(
         )
 
     blocks = chunk_chapters(flat, chunk_size)
-    briefs, skipped = _run_stage_one(
+    briefs, skipped, transient_failed = _run_stage_one(
         provider,
         template,
         document_name=document_name,
@@ -601,18 +635,35 @@ def analyze(
         max_workers=max_workers,
     )
 
-    response = provider.chat(
-        LLMRequest(
-            system=template.system_prompt,
-            user=build_compare_prompt(
-                template,
-                document_name=document_name,
-                version_no=version_no,
-                briefs=briefs,
-                max_chars=max_chars,
-            ),
+    try:
+        response = provider.chat(
+            LLMRequest(
+                system=template.system_prompt,
+                user=build_compare_prompt(
+                    template,
+                    document_name=document_name,
+                    version_no=version_no,
+                    briefs=briefs,
+                    max_chars=max_chars,
+                ),
+            )
         )
-    )
+    except (LLMTimeout, LLMRateLimited) as exc:
+        # 阶段二挂了但阶段一有成果 → **降级返回**，保住已完成的部分（12.10 期 T181.5）
+        logger.warning(
+            "章节引用图分析降级：阶段二失败但阶段一已完成 %s 块摘要", len(briefs)
+        )
+        return AnalyzeResult(
+            mode=MODE_CHUNKED,
+            chapter_count=len(flat),
+            references=[],
+            discarded_count=0,
+            briefs=briefs,
+            skipped_blocks=skipped,
+            partial=True,
+            degraded_reason=exc.message,
+        )
+
     references, discarded = parse_references(
         response.content, chapter_ids=chapter_ids
     )
@@ -623,6 +674,10 @@ def analyze(
         discarded_count=discarded,
         briefs=briefs,
         skipped_blocks=skipped,
+        partial=transient_failed,
+        degraded_reason=(
+            "部分分块因大模型超时/限流未完成" if transient_failed else None
+        ),
     )
 
 

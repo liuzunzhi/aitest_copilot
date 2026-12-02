@@ -156,6 +156,10 @@ def analyze_links(
         chapter_count=result["chapter_count"],
         provider=result["provider"],
         mode=result["mode"],
+        partial=result.get("partial", False),
+        degraded_reason=result.get("degraded_reason"),
+        skipped_block_count=result.get("skipped_block_count", 0),
+        brief_count=result.get("brief_count", 0),
     )
 
 

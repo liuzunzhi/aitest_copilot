@@ -30,6 +30,8 @@ from app.common.errors import LLMCallFailed, LLMOutputInvalid
 from app.incremental.context import (
     BaselineTarget,
     baseline_index,
+    baseline_summary,
+    build_prompt_prefix,
     build_system_prompt,
     build_user_prompt,
     render_baseline_brief,
@@ -50,8 +52,66 @@ logger = logging.getLogger(__name__)
 OUT_OF_BASELINE = "INCREMENTAL_TARGET_OUT_OF_BASELINE"
 NEW_DROPPED = "INCREMENTAL_LABEL_NEW_DROPPED"
 
+# ---------------------------------------------------------------- 无依据匹配的丢弃码
+#
+# 【事故注释 · 2026-12-02 · 分析记录 #23265】
+# 现象：结论列表 6 条的【目标】全是「功能 #10096（用户扫码登录）」，而对应章节是
+#      「2.1 断点续传」「3. 文件下载」「4.1 短信验证码登录」……理由逐条写着
+#      「章节未涉及用户扫码登录功能，因此该功能未发生变更」。
+# 根因链（三层，缺一不可）：
+#   1. 清单层：`approved_entities()` 把「没审过」当「被驳回」，28 个 active 功能
+#      只喂给模型 1 条（已在 12.10 期 T176 修复）；
+#   2. Prompt 层：模板没有「无关必须返回空」的出口（已在 T177 加 6 条硬约束）；
+#   3. 本地层：只要 target_id 在索引里就无条件落库，零依据校验（本段就是补这一层）。
+# 设计取舍：只丢三类**高置信度**的垃圾结论，不做「关键词零交集就丢」——
+# 后者会误杀大量合法结论（合成测试数据里章节讲登录、目标叫下单是常态），
+# 误杀比放过一条垃圾更危险。详见 `specs/12.10-incremental-match-fix/plan.md` §2.4。
+UNRELATED_DROPPED = "INCREMENTAL_MATCH_UNRELATED"
+EVIDENCE_INVALID = "INCREMENTAL_MATCH_EVIDENCE_INVALID"
+
+# 单条结论字段不合契约时丢弃（12.10 期 T181.5）。
+# **不是** HTTP 错误码，是 `stats.discarded[]` 里的丢弃原因码。
+INVALID_ITEM_DROPPED = "INCREMENTAL_ITEM_INVALID"
+
+# 「没提到」不是结论：命中这些词的 unchanged / affected 一律丢弃。
+# 只对 unchanged / affected 生效——`changed` 的合法理由可能是
+# 「原本未涉及该逻辑，本次新增」，套用会误杀。
+NEGATION_MARKERS = (
+    "未涉及",
+    "未提及",
+    "未提到",
+    "没有提到",
+    "不涉及",
+    "未说明",
+    "未明确",
+    "仅描述",
+)
+_NEGATION_LABELS = ("unchanged", "affected")
+
+# 模型可选的「关系声明」：自己都说 unrelated / none，就不该落库。
+_UNRELATED_RELATIONS = ("unrelated", "none")
+_RELATION_VALUES = ("related", *_UNRELATED_RELATIONS)
+
 # 模型可能返回 new（第二遍才允许），这里先放行解析，再统一丢弃
 _ALLOWED_LABELS = ("new", *CONCLUSION_LABEL_TYPES)
+
+
+@dataclass
+class ParsedConclusion:
+    """解析后的单条结论（字段已过契约校验）。
+
+    `relation` / `evidence` 是 12.10 期新增的可选字段：
+    - `relation` 缺省视为 `related`（旧模板 / 既有测试不返回它，行为不变）；
+    - `evidence` 缺省或为空串视为「没给证据」，不因缺失丢弃，给了就必须对得上原文。
+    """
+
+    target_type: str
+    target_id: int
+    label_type: str
+    confidence: Decimal | None
+    rationale: str | None
+    relation: str = "related"
+    evidence: str | None = None
 
 
 @dataclass
@@ -74,16 +134,35 @@ class ChapterResult:
     chapter: DocumentChapter
     conclusions: list[PendingConclusion] = field(default_factory=list)
     discarded: list[dict[str, Any]] = field(default_factory=list)
+    # 12.10 期 T181.5：单章容错。该章失败时记下原因，**不中断整次分析**。
+    failed: bool = False
+    error_code: str | None = None
+    error_message: str | None = None
 
 
 @dataclass
 class PassResult:
-    """一次第一遍的汇总结果。`chapter_count` 含被跳过的空章节。"""
+    """一次第一遍的汇总结果。`chapter_count` 含被跳过的空章节。
+
+    `failed_chapters` 是 12.10 期 T181.5 新增：单章失败时记下
+    `{chapter_id, chapter_title, code, message}`，**继续跑后续章节**。
+    """
 
     chapter_count: int
     chapters: list[DocumentChapter]
     conclusions: list[PendingConclusion]
     discarded: list[dict[str, Any]]
+    failed_chapters: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def all_failed(self) -> bool:
+        """**所有**要分析的章节都失败。
+
+        「部分成功」的判定依据（12.10 期 T181.5）：
+        只有「一章都没成功」才算整次失败——此时没有任何产出，
+        报成功是骗人。而「至少一章成功」就是部分成功，不该一票否决。
+        """
+        return bool(self.chapters) and len(self.failed_chapters) == len(self.chapters)
 
 
 def load_chapters(session: Session, version_id: int) -> list[DocumentChapter]:
@@ -116,10 +195,14 @@ def _parse_confidence(value: Any) -> Decimal | None:
     return Decimal(str(value))
 
 
-def _parse_conclusion(
-    item: Any,
-) -> tuple[str, int, str, Decimal | None, str | None] | None:
-    """解析单条结论；字段不合契约返回 None 由调用方抛业务错误。"""
+def _parse_conclusion(item: Any) -> ParsedConclusion | None:
+    """解析单条结论；字段不合契约返回 None 由调用方抛业务错误。
+
+    `relation` / `evidence` 是**可选**字段（12.10 期）：
+    - `relation`：只接受 `related / unrelated / none`，缺省 `related`；
+      给了非法值按契约不合法处理（返回 None，交由调用方抛 `LLM_OUTPUT_INVALID`）。
+    - `evidence`：任意字符串（截断到 500 字），空串归一为 `None`。
+    """
     if not isinstance(item, dict):
         return None
 
@@ -143,7 +226,59 @@ def _parse_conclusion(
         rationale = str(rationale)
     if rationale is not None:
         rationale = rationale[:1000]
-    return target_type, target_id, label_type, confidence, rationale
+
+    relation = item.get("relation")
+    if relation is None:
+        relation = "related"
+    if relation not in _RELATION_VALUES:
+        return None
+
+    evidence = item.get("evidence")
+    if evidence is not None and not isinstance(evidence, str):
+        evidence = str(evidence)
+    if evidence is not None:
+        evidence = evidence.strip()[:500] or None
+
+    return ParsedConclusion(
+        target_type=target_type,
+        target_id=target_id,
+        label_type=label_type,
+        confidence=confidence,
+        rationale=rationale,
+        relation=relation,
+        evidence=evidence,
+    )
+
+
+def _normalize_text(value: str) -> str:
+    """空白归一：模型引文与正文可能差一个换行 / 全角空格，直接比会误杀。"""
+    return " ".join(value.split())
+
+
+def _guard_code(parsed: ParsedConclusion, *, chapter: DocumentChapter) -> str | None:
+    """落库前的三条防呆（AC-283 / AC-284 / AC-285）。命中返回丢弃码，否则 None。
+
+    判定顺序（与 `plan.md` §2.4 一致，改动需同步文档）：
+
+    ③ `relation` 为 unrelated / none   → 模型自己都说无关，不留；
+    ④ unchanged / affected 且理由是否定式 → 「没提到」不构成结论；
+    ⑤ 给了 evidence 但不是正文子串      → 引文对不上原文 = 编造。
+
+    **不检查**「关键词零交集」：合成测试数据里章节讲登录、目标叫下单是常态，
+    关键词规则会成片误杀合法结论。
+    """
+    if parsed.relation in _UNRELATED_RELATIONS:
+        return UNRELATED_DROPPED
+
+    if parsed.label_type in _NEGATION_LABELS and parsed.rationale:
+        if any(marker in parsed.rationale for marker in NEGATION_MARKERS):
+            return UNRELATED_DROPPED
+
+    if parsed.evidence:
+        if _normalize_text(parsed.evidence) not in _normalize_text(chapter.content):
+            return EVIDENCE_INVALID
+
+    return None
 
 
 def _process_chapter(
@@ -155,14 +290,29 @@ def _process_chapter(
     chapter_count: int,
     max_chars: int,
     baseline_brief: str = "",
+    baseline_target_summary: str = "",
 ) -> ChapterResult:
-    """单章节：调模型 → 解析 → 分类。任何不合法立即抛错，不续跑。"""
+    """单章节：调模型 → 解析 → 分类。
+
+    **单章容错（12.10 期 T181.5）**：模型调用失败 / 输出不合法时，
+    **不抛异常**，而是返回 `failed=True` 的 `ChapterResult`，
+    由调用方记下失败章节并**继续跑后续章节**。
+
+    改造前是「单章失败即整体失败」——真实环境实测里，模型偶尔对某一章
+    输出格式崩塌，不该让其余几十章的成果一起陪葬。
+    「全都失败」仍算整次失败（由 `PassResult.all_failed` 判定）。
+    """
     system = build_system_prompt(template)
-    prefix_len = (
-        len(template.user_prompt)
-        + len(baseline_brief)
-        + len(chapter.title)
-        + len("\n\n## 章节：\n")
+    # 前缀长度必须与 `build_user_prompt` 的口径一致（含硬约束与清单）——
+    # 12.10 期起硬约束占了 300+ 字符，仍用几个 len() 手工拼会少算，
+    # 导致「明明没截断却打 WARN」这种假告警。
+    prefix_len = len(
+        build_prompt_prefix(
+            template,
+            chapter.title,
+            baseline_brief=baseline_brief,
+            baseline_summary=baseline_target_summary,
+        )
     )
     if prefix_len + len(chapter.content) > max_chars:
         logger.warning(
@@ -176,39 +326,84 @@ def _process_chapter(
         chapter,
         max_chars=max_chars,
         baseline_brief=baseline_brief,
+        baseline_summary=baseline_target_summary,
     )
 
     try:
         response = provider.chat(LLMRequest(system=system, user=user))
     except Exception as exc:  # Provider 抛任何异常都算调用失败
-        raise LLMCallFailed(
-            f"章节「{chapter.title}」模型调用失败：{exc}",
-            chapter_id=chapter.id,
-            chapter_title=chapter.title,
-            chapter_count=chapter_count,
-        ) from exc
+        # 单章容错：记失败、继续跑下一章（12.10 期 T181.5）
+        logger.warning(
+            "章节 %s「%s」模型调用失败，跳过该章继续：%s",
+            chapter.id,
+            chapter.title,
+            exc,
+        )
+        return ChapterResult(
+            chapter=chapter,
+            failed=True,
+            error_code=LLMCallFailed.code,
+            error_message=f"章节「{chapter.title}」模型调用失败：{exc}"[:500],
+        )
 
     try:
         payload = parse_llm_json(response.content)
     except (TypeError, ValueError, LLMOutputInvalid) as exc:
-        # LLMOutputInvalid 是 AppError 子类，不是 ValueError，
-        # 要显式接住才能换成带章节上下文的错误（与改造前行为一致）。
-        raise _invalid(chapter, "返回不是合法 JSON", chapter_count=chapter_count) from exc
+        # LLMOutputInvalid 是 AppError 子类，不是 ValueError，要显式接住。
+        # 单章容错：记失败、继续跑下一章（12.10 期 T181.5）
+        logger.warning(
+            "章节 %s「%s」模型返回不合法，跳过该章继续：%s",
+            chapter.id,
+            chapter.title,
+            exc,
+        )
+        return ChapterResult(
+            chapter=chapter,
+            failed=True,
+            error_code=LLMOutputInvalid.code,
+            error_message=f"章节「{chapter.title}」模型返回不合法：返回不是合法 JSON"[:500],
+        )
 
     if not isinstance(payload, dict) or "conclusions" not in payload:
-        raise _invalid(chapter, "缺少 conclusions 字段", chapter_count=chapter_count)
+        return ChapterResult(
+            chapter=chapter,
+            failed=True,
+            error_code=LLMOutputInvalid.code,
+            error_message=f"章节「{chapter.title}」模型返回不合法：缺少 conclusions 字段"[:500],
+        )
     items = payload["conclusions"]
     if not isinstance(items, list):
-        raise _invalid(chapter, "conclusions 必须是数组", chapter_count=chapter_count)
+        return ChapterResult(
+            chapter=chapter,
+            failed=True,
+            error_code=LLMOutputInvalid.code,
+            error_message=f"章节「{chapter.title}」模型返回不合法：conclusions 必须是数组"[:500],
+        )
 
     result = ChapterResult(chapter=chapter)
     seen: set[tuple[str, int]] = set()
     for item in items:
         parsed = _parse_conclusion(item)
         if parsed is None:
-            raise _invalid(chapter, "结论字段不完整或取值非法", chapter_count=chapter_count)
+            # 字段不合契约 → 该条**不能落库**（不能瞎猜），但**也不该让整章作废**：
+            # 其余条目可能完全正常。跳过这一条，其余照常处理（12.10 期 T181.5）。
+            result.discarded.append(
+                {
+                    "chapter_id": chapter.id,
+                    "chapter_title": chapter.title,
+                    "target_type": None,
+                    "target_id": None,
+                    "label_type": None,
+                    "code": INVALID_ITEM_DROPPED,
+                }
+            )
+            continue
 
-        target_type, target_id, label_type, confidence, rationale = parsed
+        target_type, target_id, label_type = (
+            parsed.target_type,
+            parsed.target_id,
+            parsed.label_type,
+        )
         key = (target_type, target_id)
         # 模型重复输出同一目标时只留第一条，避免撞结论唯一键
         if key in seen:
@@ -240,6 +435,30 @@ def _process_chapter(
             )
             continue
 
+        # 12.10 期：落库前的三条防呆（越界与 new 已先判，顺序见 plan.md §2.4）
+        guard_code = _guard_code(parsed, chapter=chapter)
+        if guard_code is not None:
+            logger.warning(
+                "章节 %s「%s」丢弃无依据匹配：目标 %s#%s（%s）理由=%r",
+                chapter.id,
+                chapter.title,
+                target_type,
+                target_id,
+                guard_code,
+                (parsed.rationale or "")[:80],
+            )
+            result.discarded.append(
+                {
+                    "chapter_id": chapter.id,
+                    "chapter_title": chapter.title,
+                    "target_type": target_type,
+                    "target_id": target_id,
+                    "label_type": label_type,
+                    "code": guard_code,
+                }
+            )
+            continue
+
         result.conclusions.append(
             PendingConclusion(
                 chapter_id=chapter.id,
@@ -247,8 +466,8 @@ def _process_chapter(
                 target_type=target_type,
                 target_id=target_id,
                 label_type=label_type,
-                confidence=confidence,
-                rationale=rationale,
+                confidence=parsed.confidence,
+                rationale=parsed.rationale,
             )
         )
     return result
@@ -264,8 +483,11 @@ def run_first_pass(
 ) -> PassResult:
     """遍历章节跑第一遍。
 
-    `on_chapter` 在每章成功后调用一次，服务层用它逐章落库；
-    任何一章失败都会立刻抛错，后面章节不再执行。
+    `on_chapter` 在每章处理完后调用一次，服务层用它逐章落库。
+
+    **单章容错（12.10 期 T181.5）**：某章失败**不中断整次分析**——
+    失败章节被记进 `failed_chapters`，后续章节照常跑。
+    「所有章节都失败」由 `PassResult.all_failed` 表达（服务层据此判整次失败）。
     """
     chapters = load_chapters(session, analysis.document_version_id)
     chapter_count = len(chapters)
@@ -273,11 +495,14 @@ def run_first_pass(
     max_chars = get_settings().incremental_max_input_chars
     # 基线清单：真实模型必须看到可用目标才能给出合法的 target_id。
     # 整次分析共用一份，渲染一次即可。
+    # 规模摘要单独给（挂在清单段标题上），统计的是**索引全量**，不是截断后的条数。
     baseline_brief = render_baseline_brief(index, max_chars=max_chars)
+    baseline_target_summary = baseline_summary(index)
 
     conclusions: list[PendingConclusion] = []
     discarded: list[dict[str, Any]] = []
     processed: list[DocumentChapter] = []
+    failed_chapters: list[dict[str, Any]] = []
 
     for chapter in chapters:
         if chapter.char_count == 0:
@@ -290,10 +515,20 @@ def run_first_pass(
             chapter_count=chapter_count,
             max_chars=max_chars,
             baseline_brief=baseline_brief,
+            baseline_target_summary=baseline_target_summary,
         )
         conclusions.extend(result.conclusions)
         discarded.extend(result.discarded)
         processed.append(chapter)
+        if result.failed:
+            failed_chapters.append(
+                {
+                    "chapter_id": chapter.id,
+                    "chapter_title": chapter.title,
+                    "code": result.error_code,
+                    "message": result.error_message,
+                }
+            )
         if on_chapter is not None:
             on_chapter(result)
 
@@ -302,15 +537,21 @@ def run_first_pass(
         chapters=processed,
         conclusions=conclusions,
         discarded=discarded,
+        failed_chapters=failed_chapters,
     )
 
 
 __all__ = [
     "ChapterResult",
+    "EVIDENCE_INVALID",
+    "INVALID_ITEM_DROPPED",
+    "NEGATION_MARKERS",
     "NEW_DROPPED",
     "OUT_OF_BASELINE",
+    "ParsedConclusion",
     "PassResult",
     "PendingConclusion",
+    "UNRELATED_DROPPED",
     "load_chapters",
     "run_first_pass",
 ]

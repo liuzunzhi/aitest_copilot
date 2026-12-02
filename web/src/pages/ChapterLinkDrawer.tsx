@@ -176,14 +176,28 @@ export default function ChapterLinkDrawer({
     setAnalyzing(true)
     try {
       const result = await analyzeChapterLinks(projectId, documentId, versionId)
-      message.success(
-        `AI 分析完成：${result.chapter_count} 个章节，识别 ${result.analyzed_count} 条引用关系` +
-          (result.discarded_count ? `（${result.discarded_count} 条越界已丢弃）` : '') +
-          '，请确认后生效',
-      )
+      // 降级（12.10 期 T181.5）：**部分完成**不是失败——已完成的部分保留，
+      // 用 warning 提示，不红字崩盘。
+      if (result.partial) {
+        message.warning(
+          `AI 分析部分完成：${result.brief_count ?? 0} 个章节摘要已保留` +
+            (result.skipped_block_count
+              ? `，${result.skipped_block_count} 个分块未完成`
+              : '') +
+            (result.degraded_reason ? `（${result.degraded_reason}）` : '') +
+            '，请稍后重试补全',
+        )
+      } else {
+        message.success(
+          `AI 分析完成：${result.chapter_count} 个章节，识别 ${result.analyzed_count} 条引用关系` +
+            (result.discarded_count ? `（${result.discarded_count} 条越界已丢弃）` : '') +
+            '，请确认后生效',
+        )
+      }
       setSelectedIds([])
       await reload()
     } catch (error) {
+      // 超时 / 限流给专门的可行动提示（`errorMessage` 已按错误码映射）
       message.error(errorMessage(error))
     } finally {
       setAnalyzing(false)

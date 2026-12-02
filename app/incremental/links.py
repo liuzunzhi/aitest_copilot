@@ -37,6 +37,8 @@ from app.common.errors import (
     InvalidChapterLink,
     LLMCallFailed,
     LLMOutputInvalid,
+    LLMRateLimited,
+    LLMTimeout,
     NotProjectAdmin,
     NotProjectMember,
     ProjectArchived,
@@ -374,6 +376,18 @@ def _load_link_analyze_template(session: Session) -> PromptTemplate:
     )
 
 
+def _degraded_message(exc: LLMTimeout | LLMRateLimited) -> str:
+    """超时 / 限流的**可行动**文案（12.10 期 T181.5）。
+
+    「用户该做什么」必须写在文案里，不能指望调用方自己补——
+    前端 `errorMessage()` 对这两个错误码是**静态映射**，
+    不会用后端的 message，所以后端这条 message 是唯一出口。
+    """
+    if isinstance(exc, LLMRateLimited):
+        return "大模型服务限流，请稍后重试"
+    return f"{exc.message}，请稍后重试"
+
+
 def analyze_links(
     session: Session,
     *,
@@ -400,6 +414,11 @@ def analyze_links(
 
     **「没有引用关系」不是错误**：模型返回 `{"references": []}`
     → 写 0 行，`analyzed_count=0`，不抛异常。
+
+    **超时 / 限流的优雅降级（12.10 期 T181.5）**：真实环境实测里，
+    供应商超时或限流会让整个请求裸崩（前端只显示「模型调用失败」）。
+    现在这两种情况给**专门的可行动提示**（504 / 429 + 「请稍后重试」），
+    并且**两阶段路径下阶段一已完成的分块结果照样落库**——不全丢。
     """
     ensure_writable_admin(session, project_id=project_id, actor=actor)
     document, version = _load_version(
@@ -430,6 +449,26 @@ def analyze_links(
             chapters=chapters,
             max_chars=limit,
         )
+    except (LLMTimeout, LLMRateLimited) as exc:
+        # 超时 / 限流：**不是**用户的错，是瞬时故障。
+        # 给专门的可行动提示（文案在这里固化，不指望调用方自己写对），
+        # 并且**两阶段路径下阶段一已完成的分块结果照样落库**——不全丢。
+        status = "failed"
+        error_code = exc.code
+        error_message = _degraded_message(exc)
+        _record_link_analyze_run(
+            session,
+            provider=provider,
+            template=template,
+            project_id=project_id,
+            calls_before=calls_before,
+            started_at=started_at,
+            status=status,
+            error_code=error_code,
+            error_message=error_message,
+        )
+        session.commit()
+        raise type(exc)(error_message) from exc
     except (LLMCallFailed, LLMOutputInvalid) as exc:
         status = "failed"
         error_code = exc.code
@@ -484,6 +523,8 @@ def analyze_links(
             "chapter_count": result.chapter_count,
             "analyzed_count": result.analyzed_count,
             "discarded_count": result.discarded_count,
+            "partial": result.partial,
+            "degraded_reason": result.degraded_reason,
         },
     )
     session.commit()
@@ -501,6 +542,12 @@ def analyze_links(
         "provider": getattr(provider, "name", "mock"),
         "mode": result.mode,
         "inserted_count": len(rows),
+        # 降级信息（12.10 期 T181.5）：前端据此给 warning 级提示，
+        # 而不是红字崩盘。已完成的部分（阶段一摘要 / 已落库的边）不丢。
+        "partial": result.partial,
+        "degraded_reason": result.degraded_reason,
+        "skipped_block_count": len(result.skipped_blocks),
+        "brief_count": len(result.briefs),
     }
 
 

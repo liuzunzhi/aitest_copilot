@@ -288,6 +288,15 @@ def seed_analysis_conclusions(analysis_id: int, targets: list[dict]) -> None:
         conclusions: list[dict] = []
         discarded: list[dict] = []
 
+        # 真实供应商可能已经产出过结论（Mock 时代永远为空）。
+        # 补写前先清空本分析的结论行，否则会撞
+        # `uk_iconclusions_unique(analysis_id, chapter_id, target_type, target_id)`，
+        # 也会让「表里的行」与「stats 里的计数」对不上。
+        session.execute(
+            text("DELETE FROM incremental_conclusions WHERE analysis_id = :id"),
+            {"id": analysis_id},
+        )
+
         for index, target in enumerate(targets):
             chapter_id, chapter_title = chapters[index % len(chapters)]
             if target.get("discard"):

@@ -83,11 +83,11 @@ def test_ac_248_legacy_rows_have_null_structured(db, project, admin):
     assert module.expected_results is None
 
 
-def test_ac_248_migration_head_is_0030(db: Session):  # noqa: F821
-    """迁移 head 是 `0030`（0029 表结构层 + 0030 推导模板层）。"""
+def test_ac_248_migration_head_is_0031(db: Session):  # noqa: F821
+    """迁移 head 是 `0031`（0029 表结构层 + 0030 推导模板层 + 0031 增量「部分成功」状态层）。"""
     row = db.execute(text("SELECT version_num FROM alembic_version")).first()
     assert row is not None
-    assert row[0] == "0030"
+    assert row[0] == "0031"
 
 
 def test_ac_248_derive_template_was_upgraded(db):

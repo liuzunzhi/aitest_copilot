@@ -73,7 +73,11 @@ class AnalysisOut(BaseModel):
 
 
 class ConclusionOut(BaseModel):
-    """第一遍局部结论。`label_type` 不含 `new`。"""
+    """第一遍局部结论。`label_type` 不含 `new`。
+
+    `target_name`（12.10 期）：目标在基线里的当前名称，读时联表求出。
+    前端用它取代裸 `功能 #10096`；目标已删除时为 `None`，前端回退成 `功能 #<id>`。
+    """
 
     id: int
     analysis_id: int
@@ -81,6 +85,7 @@ class ConclusionOut(BaseModel):
     chapter_title: str
     target_type: str
     target_id: int
+    target_name: str | None = None
     label_type: str
     confidence: float | None = None
     rationale: str | None = None
@@ -147,6 +152,10 @@ class ChapterLinkAnalyzeOut(BaseModel):
     **为什么不是裸 list**：前端要显示「分析了 N 章，发现 M 条」，
     还要区分「模型没返回」与「返回了但全被丢弃」——裸 list 表达不了。
     `mode` 让用户知道走的是整篇单次调用还是两阶段分块。
+
+    **降级信息（12.10 期 T181.5）**：`partial` 为真表示「有一部分完成、
+    但不是全部」（典型：两阶段的阶段二超时，阶段一已得的摘要保留）。
+    前端据此给 warning 级提示，**不红字崩盘**。
     """
 
     links: list[ChapterLinkOut]
@@ -155,6 +164,10 @@ class ChapterLinkAnalyzeOut(BaseModel):
     chapter_count: int
     provider: str
     mode: str
+    partial: bool = False
+    degraded_reason: str | None = None
+    skipped_block_count: int = 0
+    brief_count: int = 0
 
 
 class DecisionOut(BaseModel):

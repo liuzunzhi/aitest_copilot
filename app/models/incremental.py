@@ -148,7 +148,9 @@ class IncrementalAnalysis(Base):
         Index("idx_ianalyses_document", "document_id"),
         Index("idx_ianalyses_version", "document_version_id"),
         CheckConstraint(
-            "status IN ('pending','running','succeeded','failed')",
+            # `partial` = 部分成功（12.10 期 T181.5）：单章容错，
+            # 至少一章成功、至少一章失败。迁移 0031 同步放宽。
+            "status IN ('pending','running','succeeded','partial','failed')",
             name="ck_ianalyses_status",
         ),
         CheckConstraint(
