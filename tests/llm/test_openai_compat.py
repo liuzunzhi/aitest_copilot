@@ -13,7 +13,11 @@ import httpx
 import pytest
 
 from app.common.errors import LLMCallFailed
-from app.llm.openai_compat import OpenAICompatProvider
+from app.llm.openai_compat import (
+    DEFAULT_MAX_TOKENS,
+    OpenAICompatProvider,
+    thinking_disabled_params,
+)
 from app.llm.schemas import LLMRequest
 
 API_KEY = "sk-supersecret-1234"
@@ -320,3 +324,168 @@ def test_ac_110_error_code_is_llm_call_failed():
 
     assert exc.value.code == "LLM_CALL_FAILED"
     assert exc.value.status_code == 502
+
+
+# ------------------------------------------------------------ 12.11 期 · 思维链 / max_tokens
+#
+# AC-296 ~ AC-299 的共同红线：**两个参数都是可选的**——
+# 不传时请求体与改造前**逐字节一致**（既有 AC-111 断言零改动就全绿）。
+# 全部用 `httpx.MockTransport`，**零真实 socket**。
+
+
+def _capture_body(**kwargs) -> dict:
+    """发一次请求，把请求体原样抓回来。"""
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
+
+    _provider(handler, **kwargs).chat(LLMRequest(system="s", user="u"))
+    return seen["body"]
+
+
+# AC-296 · MiniMax + 开关开 → 注入 `thinking: {"type": "disabled"}`
+
+
+def test_ac_296_minimax_injects_thinking_disabled():
+    """MiniMax 模型 + 开关开 → 请求体含 `thinking: {"type": "disabled"}`。"""
+    body = _capture_body(model="MiniMax-M3", disable_thinking=True)
+
+    assert body["thinking"] == {"type": "disabled"}
+
+
+def test_ac_296_minimax_disabled_still_injects():
+    """MiniMax-M2 / abab 系列同样命中（MiniMax 全系）。"""
+    body = _capture_body(model="abab6.5s-chat", disable_thinking=True)
+
+    assert body["thinking"] == {"type": "disabled"}
+
+
+# AC-297 · DeepSeek + 开关开 → **不含** `thinking` 键，改用 DeepSeek 族参数
+
+
+def test_ac_297_deepseek_does_not_send_minimax_thinking_key():
+    """DeepSeek 不认 `thinking` 键——发过去供应商会直接 400。"""
+    body = _capture_body(model="deepseek-chat", disable_thinking=True)
+
+    assert "thinking" not in body
+
+
+def test_ac_297_deepseek_r1_uses_enable_thinking():
+    """DeepSeek-R1 用 `enable_thinking: false`。"""
+    body = _capture_body(model="deepseek-r1", disable_thinking=True)
+
+    assert body["enable_thinking"] is False
+    assert "thinking" not in body
+
+
+def test_ac_297_unknown_model_family_injects_nothing():
+    """**匹配不到模型族就什么都不注入**——宁可慢一点也不不能发错参数。"""
+    body = _capture_body(model="some-unknown-model", disable_thinking=True)
+
+    assert "thinking" not in body
+    assert "enable_thinking" not in body
+    assert "reasoning_effort" not in body
+
+
+def test_ac_297_no_thinking_params_means_no_400():
+    """未知模型 + 开关开 → 请求体没有任何思考参数（不会因参数名不对而 400）。"""
+    body = _capture_body(model="mystery-model-x", disable_thinking=True)
+
+    assert set(body) == {"model", "messages"}
+
+
+# AC-298 · `max_tokens` 兜底上界
+
+
+def test_ac_298_provider_max_tokens_is_sent():
+    """provider 配了 `max_tokens` → 请求体带上这个值。"""
+    body = _capture_body(max_tokens=4096)
+
+    assert body["max_tokens"] == 4096
+
+
+def test_ac_298_request_max_tokens_wins_over_provider():
+    """调用点显式给了 `max_tokens` → **以调用点的为准**。"""
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
+
+    _provider(handler, max_tokens=4096).chat(
+        LLMRequest(system="s", user="u", max_tokens=1234)
+    )
+
+    assert seen["body"]["max_tokens"] == 1234
+
+
+def test_ac_298_absent_max_tokens_means_no_key():
+    """**没配就不发这个键**——存量行为逐字节不变（红线）。"""
+    body = _capture_body()
+
+    assert "max_tokens" not in body
+
+
+def test_ac_298_default_max_tokens_constant_exists():
+    """兜底上界常量在，供配置层 / 调用层选用（provider 自己不自动套用）。"""
+    assert DEFAULT_MAX_TOKENS == 8000
+
+
+# AC-299 · 开关关 → 请求体不含任何思维链参数
+
+
+def test_ac_299_switch_off_sends_no_thinking_params():
+    """开关关（默认）→ 请求体不含任何思维链参数。"""
+    body = _capture_body(model="MiniMax-M3", disable_thinking=False)
+
+    assert "thinking" not in body
+    assert "enable_thinking" not in body
+    assert "reasoning_effort" not in body
+
+
+def test_ac_299_default_is_off():
+    """**默认就是关**——不传时行为与改造前逐字节一致。"""
+    body = _capture_body(model="MiniMax-M3")
+
+    assert "thinking" not in body
+
+
+def test_ac_299_switch_off_with_max_tokens_only_adds_limit():
+    """开关关 + 配了 `max_tokens` → 只多出上界，思维链参数一个都没有。"""
+    body = _capture_body(model="MiniMax-M3", disable_thinking=False, max_tokens=2048)
+
+    assert body["max_tokens"] == 2048
+    assert "thinking" not in body
+
+
+# `thinking_disabled_params` 本身的分派逻辑
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("MiniMax-M3", {"thinking": {"type": "disabled"}}),
+        ("minimax-m2", {"thinking": {"type": "disabled"}}),
+        ("abab6.5s-chat", {"thinking": {"type": "disabled"}}),
+        ("qwen3-32b", {"enable_thinking": False}),
+        ("deepseek-r1", {"enable_thinking": False}),
+        ("gpt-oss-120b", {"reasoning_effort": "none"}),
+        ("deepseek-chat", {}),
+        ("gpt-4o", {}),
+        ("", {}),
+    ],
+)
+def test_thinking_disabled_params_dispatch(model, expected):
+    """按模型族分派；匹配不到返回空 dict。"""
+    assert thinking_disabled_params(model) == expected
+
+
+def test_thinking_disabled_params_returns_copy():
+    """返回的是**副本**——调用方改了不会污染模块级映射表。"""
+    first = thinking_disabled_params("minimax-m3")
+    first["thinking"] = {"type": "mutated"}
+
+    assert thinking_disabled_params("minimax-m3") == {"thinking": {"type": "disabled"}}
+

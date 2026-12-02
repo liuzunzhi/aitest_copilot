@@ -9,8 +9,13 @@
   我们只要「一次 POST + 一次 JSON 解析」，SDK 太重；
 - **超时必填**：`httpx.Timeout(connect=5.0, read=timeout_seconds, ...)`，
   绝不允许出现无超时的网络调用；
-- **不传 `temperature` / `max_tokens`**：不同供应商的默认值差异大，
+- **不传 `temperature`**：不同供应商的默认值差异大，
   传固定值反而制造行为不一致；
+- **`max_tokens` 可选**（12.11 期）：不传就**不发**这个键——请求体与改造前
+  逐字节一致；传了就带上，给输出兜一个上界（见 `DEFAULT_MAX_TOKENS`）；
+- **思维链按模型族分派**（12.11 期）：`disable_thinking` 开启时按**模型名**
+  注入对应的「关思维链」参数；**匹配不到就什么都不注入**
+  （见 `thinking_disabled_params`）；
 - **每次 `chat` 新建 Client**：本期调用量小，不做连接池复用，
   避免长连接泄漏与跨线程问题；
 - **异常统一收敛到 `LLMCallFailed`**：超时、连接失败、401、500、
@@ -26,6 +31,53 @@ import httpx
 
 from app.common.errors import LLMCallFailed, LLMRateLimited, LLMTimeout
 from app.llm.schemas import LLMRequest, LLMResponse, TokenUsage
+
+# 「关闭思维链」的请求体参数，**按模型族**分派。
+#
+# **为什么必须分派**：思维链参数**不是 OpenAI 标准**，
+# 各家推理模型的叫法完全不同——把 MiniMax 的 `thinking` 发给 DeepSeek，
+# 供应商会直接返回 400（unknown parameter），调用彻底失败。
+#
+# **为什么按模型名而不是 base_url**：base_url 是用户自己填的
+# （可能指向代理、私有部署），**模型名才是模型的真实标识**。
+#
+# 匹配不到就**不注入任何思考参数**（退化为「只靠 max_tokens 上界兜住」）——
+# 宁可慢一点也不不能发错参数让调用直接 400。
+_THINKING_DISABLED_PARAMS: tuple[tuple[str, dict], ...] = (
+    # MiniMax 全系（M1 / M2 / M3 / abab 系列）
+    ("minimax", {"thinking": {"type": "disabled"}}),
+    ("abab", {"thinking": {"type": "disabled"}}),
+    # Qwen3：vLLM / DashScope 口径
+    ("qwen3", {"enable_thinking": False}),
+    # DeepSeek-R1
+    ("deepseek-r1", {"enable_thinking": False}),
+    # GPT-OSS
+    ("gpt-oss", {"reasoning_effort": "none"}),
+)
+
+# 调用点**没给** `max_tokens` 时的兜底上界（供配置层 / 调用层选用）。
+#
+# **为什么要有**：改造前本文件**根本不传** `max_tokens`，
+# 供应商侧输出无上界——一次失控的输出就能烧掉整个超时预算
+# （真实事故：MiniMax-M3 的思维链输出了 2.7 万字符，60 秒超时，
+# JSON 答案一个字都没写出来）。
+#
+# **注意**：provider **不会自动套用**这个值——「不传就保持原样」是硬要求，
+# 存量行为必须逐字节不变。要不要用、用多少，由配置层 / 调用层显式决定。
+DEFAULT_MAX_TOKENS = 8000
+
+
+def thinking_disabled_params(model: str) -> dict:
+    """按模型名给出「关闭思维链」的请求体参数。
+
+    **匹配不到就返回空 dict**——不注入任何思考参数。
+    见 `_THINKING_DISABLED_PARAMS` 的注释（为什么必须按族分派）。
+    """
+    lowered = (model or "").lower()
+    for keyword, params in _THINKING_DISABLED_PARAMS:
+        if keyword in lowered:
+            return dict(params)
+    return {}
 
 
 class OpenAICompatProvider:
@@ -43,6 +95,8 @@ class OpenAICompatProvider:
         transport: httpx.BaseTransport | None = None,
         provider_name: str | None = None,
         provider_id: int | None = None,
+        disable_thinking: bool = False,
+        max_tokens: int | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
@@ -52,6 +106,12 @@ class OpenAICompatProvider:
         # 配置身份快照：运行留痕要记「用的哪条配置」，而不是「用的哪个类型」
         self.provider_name = provider_name or self.name
         self.provider_id = provider_id
+        # 12.11 期：关闭推理模型的思维链。
+        # **默认 False** —— 不传时行为与改造前逐字节一致。
+        self.disable_thinking = disable_thinking
+        # 12.11 期：输出 token 上界。**默认 None** —— 不传就不发 `max_tokens`，
+        # 请求体与改造前逐字节一致（存量行为不变）。
+        self.max_tokens = max_tokens
         # 与 MockProvider 同契约：调用次数可数，便于写运行留痕
         self.calls: list[LLMRequest] = []
 
@@ -92,6 +152,15 @@ class OpenAICompatProvider:
                 {"role": "user", "content": req.user},
             ],
         }
+        # 12.11 期：关闭思维链（**按模型族分派**，匹配不到就不注入——
+        # 发错参数供应商会直接 400，比慢更糟）。
+        if self.disable_thinking:
+            payload.update(thinking_disabled_params(self.model))
+        # 12.11 期：输出 token 上界。**不传就不发**——请求体与改造前逐字节一致。
+        # 调用点显式给了 `max_tokens` 时以调用点的为准（更精细的任务自己定上界）。
+        limit = req.max_tokens or self.max_tokens
+        if limit is not None:
+            payload["max_tokens"] = limit
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
@@ -167,4 +236,4 @@ class OpenAICompatProvider:
         )
 
 
-__all__ = ["OpenAICompatProvider"]
+__all__ = ["DEFAULT_MAX_TOKENS", "OpenAICompatProvider", "thinking_disabled_params"]
