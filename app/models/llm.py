@@ -94,6 +94,24 @@ class LLMProviderConfig(Base):
     timeout_seconds: Mapped[int] = mapped_column(
         INTEGER(unsigned=True), nullable=False, server_default=text("60")
     )
+    # 12.11 期（迁移 0032）：关闭推理模型的思维链。
+    # **默认 0（关）**——用户拍板：普通模型本来就没思维链，不需要关；
+    # 推理模型（MiniMax-M3 / DeepSeek-R1 等）为了防超时，由用户主动开启。
+    # 与 `is_default` 同口径用 `TINYINT(1)` 而不是 `sa.Boolean`：
+    # MySQL 下布尔就是 `TINYINT(1)`，用整数列能和既有列保持一致的 DDL 形态。
+    disable_thinking: Mapped[int] = mapped_column(
+        TINYINT(unsigned=True),
+        nullable=False,
+        server_default=text("0"),
+        comment="关闭推理模型的思维链（结构化 JSON 任务用）",
+    )
+    # 12.11 期（迁移 0032）：输出 token 上界。
+    # **可空**——NULL 表示不限制（请求体不发 `max_tokens`，与改造前一致）。
+    max_tokens: Mapped[int | None] = mapped_column(
+        INTEGER(unsigned=True),
+        nullable=True,
+        comment="输出 token 上界；NULL 表示不限制",
+    )
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, server_default=text("'active'")
     )

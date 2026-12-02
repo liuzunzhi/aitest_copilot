@@ -16,11 +16,11 @@
 | **本期做什么** | 让**推理模型**（MiniMax-M3 / DeepSeek-R1 / Qwen3 等）在做**结构化 JSON 任务**时能关掉思维链，从根上消除「输出爆炸 → 超时」。落点：大模型配置新增 `disable_thinking` 开关 → provider 按开关注入 `thinking:{type:"disabled"}` → 前端配置面板加开关 |
 | **根因** | **不是**模型慢、**不是**prompt 太大、**不是**网络波动。实测：15k 字输入 2.7 秒返回；真实引用图 prompt 仅 **3885 字符** 却跑满 **60 秒**，输出 **27359 字符**，`<think>` 占 **99%**。MiniMax-M3 是推理模型，思维链烧光了整个超时预算，JSON 答案根本没开始写 |
 | **后端接口改不改** | **改**：大模型配置的读写接口各加 1 个字段 `disable_thinking`（**纯加法**）；`llm_providers` 表加 1 列 + 迁移 `0032` |
-| **表结构改不改** | **改**：**加 1 列** `disable_thinking TINYINT(1) NOT NULL DEFAULT 0`。这是本期唯一的表结构变更 |
+| **表结构改不改** | **改**：**加 2 列**——`disable_thinking TINYINT(1) NOT NULL DEFAULT 0` 与 `max_tokens INTEGER UNSIGNED NULL`。这是本期唯一的表结构变更 |
 | **AC 编号** | **AC-296 ~ AC-300**（12.10 期最后一号 AC-295，必须连续） |
 | **任务号** | **T183 ~ T187**（12.10 期收尾是 T182 + T181.5） |
 | **迁移号** | **`0032`**（`0031` 是 12.10 期的「部分成功」状态） |
-| **需用户拍板** | **1 个**：关闭思维链是**默认关闭**还是**默认开启**（见 §3.1） |
+| **需用户拍板** | **0 个**：裁决点 ① 已由用户拍板——**默认「关」（`False` / `0`）**，见 §3.1 |
 
 ---
 
@@ -151,24 +151,25 @@
 
 ## 3. 业务语义裁决
 
-### 3.1 裁决点 ①：开关的默认值（**需用户拍板**）
+### 3.1 裁决点 ①：开关的默认值（**已裁决：方案 A · 默认关**）
 
 | 方案 | 默认 | 优点 | 缺点 |
 |---|---|---|---|
-| **A** | **默认 0（关闭思维链 = 不关）** | 存量行为不变；DeepSeek / 通义千问用户无感 | 推理模型用户**仍需手工打开**，第一次用还会踩 60 秒超时 |
-| **B（推荐）** | **默认 1（默认关闭思维链）** | 新建配置默认就是能用的；结构化 JSON 任务本来就不需要思维链 | 存量行默认 0（不能改存量）——只有**新建**的配置是 1。已存在的 MiniMax 配置仍要手工开一次 |
+| **A（已采纳）** | **默认 0（关闭思维链 = 不关）** | 存量行为不变；DeepSeek / 通义千问用户无感 | 推理模型用户**需手工打开**，第一次用还会踩 60 秒超时 |
+| B | 默认 1（默认关闭思维链） | 新建配置默认就是能用的；结构化 JSON 任务本来就不需要思维链 | 存量行默认 0（不能改存量）；且**静默改变**了用户对模型输出质量的预期 |
 | C | 按模型名自动判断（名字含 `M3`/`R1`/`thinking` 就自动关） | 零配置 | **隐式魔法**，模型改名就失效；不可解释 |
 
-**本 spec 的默认立场：B**。
+**用户拍板（2026-12-02）：取 A，默认「关」。**
 
-理由：本期要解决的正是「新建一个 MiniMax 配置 → 第一次用就超时」这个体验。
-结构化 JSON 抽取任务（增量分析结论、引用关系、测试点、用例步骤）**都不需要思维链**——
-思维链的价值在开放式推理，而这里的输出契约已经把它限死了。
-**新建配置默认关闭**，是「让正确的用法成为默认」。
+理由：**普通模型本来就没有思维链，默认关掉不会改变任何既有行为**；
+推理模型属于少数派，且用户最清楚自己在用什么——
+由他在配置面板里主动勾选开启，比系统替他做决定更合适。
+「让正确的用法成为默认」在本期不成立：本期的正确用法是**按模型实际情况选**，
+而不是所有配置一刀切开。
 
-> **存量行保持 0**：迁移不改存量数据的行为（红线：存量行为逐字节不变）。
-> 已存在的 MiniMax 配置需要在编辑面板里手工打开一次——**这是可接受的一次性动作**，
-> 前端会把开关的说明文案写清楚。
+> **代价与对策**：已存在的 MiniMax 配置需要用户手工打开一次开关。
+> 这是可接受的一次性动作——前端 `extra` 文案会写清「推理模型（MiniMax-M3 / DeepSeek-R1 等）
+> 做结构化抽取时建议开启，否则思维链会撑爆超时」。
 
 ### 3.2 裁决点 ②：参数怎么注入（**本 spec 直接定**）
 
@@ -233,9 +234,9 @@ provider 层只提供一个**全局兜底上界**（防止「没设 max_tokens �
 
 | 项 | 变更 |
 |---|---|
-| `llm_providers` | **加 1 列** `disable_thinking TINYINT(1) NOT NULL DEFAULT 0`，注释「关闭推理模型的思维链（结构化 JSON 任务用）」 |
+| `llm_providers` | **加 2 列**：① `disable_thinking TINYINT(1) NOT NULL DEFAULT 0`（关闭推理模型的思维链）；② `max_tokens INTEGER UNSIGNED NULL`（输出上界，NULL = 不限制） |
 | 迁移 | **`0032`**，`down_revision='0031'` |
-| 迁移方式 | `op.add_column`（带 `server_default=0` 回填存量行）+ `op.alter_column` 收紧 `existing_type`（**MySQL 坑，见 0028 期踩坑记录**） |
+| 迁移方式 | 两条 `op.add_column`：`disable_thinking` 直接 `NOT NULL + server_default=0`（MySQL 会用默认值回填存量行，**不需要** 0028 那套「先可空再收紧」——那套是给 `alter_column` 用的）；`max_tokens` 可空、无默认 |
 | 其它表 | **零变更** |
 
 ---
@@ -245,7 +246,7 @@ provider 层只提供一个**全局兜底上界**（防止「没设 max_tokens �
 | # | 接口 | 改动 | 说明 |
 |---|---|---|---|
 | 1 | `GET /api/admin/llm-providers` | 响应加 `disable_thinking: bool` | 纯加法 |
-| 2 | `POST /api/admin/llm-providers` | 请求加 `disable_thinking: bool = True`（**新建默认开启**，见 §3.1 方案 B） | 可选字段，不传用默认 |
+| 2 | `POST /api/admin/llm-providers` | 请求加 `disable_thinking: bool = False`（**新建默认关**，见 §3.1 方案 A） | 可选字段，不传用默认 |
 | 3 | `PUT /api/admin/llm-providers/{id}` | 请求加 `disable_thinking: bool \| None = None` | `None` = 不修改 |
 | 4 | `POST /api/admin/llm-providers/{id}/test` | **响应体不变**，但**行为变**：开关生效 | 连通性测试也走同一个 provider |
 | 5 | 其余接口 | **零改动** | — |
@@ -259,7 +260,7 @@ provider 层只提供一个**全局兜底上界**（防止「没设 max_tokens �
 | 文件 | 改动 |
 |---|---|
 | `web/src/api/index.ts` | `LlmProvider` / `LlmProviderPayload` 各加 `disable_thinking` |
-| `web/src/pages/settings/LlmProviderPanel.tsx` | 表单加一个 `Switch`（`disable_thinking`），`extra` 写清「推理模型（MiniMax-M3 / DeepSeek-R1 等）做结构化抽取时建议开启，否则思维链会撑爆超时」；表格加一列展示 |
+| `web/src/pages/settings/LlmProviderPanel.tsx` | 表单加一个 `Switch`（`disable_thinking`，**默认不勾**），`extra` 写清「推理模型（MiniMax-M3 / DeepSeek-R1 等）做结构化抽取时建议开启，否则思维链会撑爆超时」；表格加一列展示 |
 
 ---
 
@@ -293,7 +294,7 @@ provider 层只提供一个**全局兜底上界**（防止「没设 max_tokens �
 | **AC-297** | 一条 `disable_thinking=1` 的 **DeepSeek** 配置 | 调 provider | 请求体**不含** `thinking` 键（DeepSeek 不认），改用 DeepSeek 族对应的参数；**不报 400** | T183 |
 | **AC-298** | 任何配置 | 调 provider | 调用点**或 provider 配置**显式给了 `max_tokens` → 请求体含该值；**两边都没给 → 请求体不含 `max_tokens` 键**（存量行为逐字节不变）。provider 层另导出常量 `DEFAULT_MAX_TOKENS = 8000`，供配置层 / 调用层选用，**provider 自己不自动套用** | T183 |
 | **AC-299** | 一条 `disable_thinking=0` 的配置 | 调 provider | 请求体**不含**任何思维链参数（存量行为逐字节不变） | T183 |
-| **AC-300** | 新建一条大模型配置 | 不传 `disable_thinking` | 落库值 = **1**（默认关闭思维链）；存量配置读出来仍是 `0` | T184 / T185 |
+| **AC-300** | 新建一条大模型配置 | 不传 `disable_thinking` | 落库值 = **0**（默认不关思维链）；显式传 1 则落 1；存量配置读出来仍是 `0` | T184 / T185 |
 
 ---
 

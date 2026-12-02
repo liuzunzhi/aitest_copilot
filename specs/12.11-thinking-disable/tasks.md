@@ -17,7 +17,7 @@
 | 既有最大任务号 | **T182**（12.10 收尾）+ T181.5 |
 | 本期 AC 区间 | **AC-296 ~ AC-300**（5 条） |
 | 本期任务区间 | **T183 ~ T187**（5 个） |
-| 待用户拍板 | **裁决点 ①**：关闭思维链默认「开」还是「关」（`spec.md` §3.1，默认立场 = **B：新建默认开**）—— **只影响 T185**，不阻塞 T183 |
+| 待用户拍板 | **无** —— 裁决点 ① 已拍板：**默认「关」（`False` / `0`）**，2026-12-02 |
 
 ---
 
@@ -69,22 +69,28 @@
 
 ---
 
-### T184 · 数据层：加列 + 迁移 `0032`
+### T184 · 数据层：加两列 + 迁移 `0032`
 
 **前置**：T183 完成（provider 参数名定下来，迁移的列名也要跟着定）。
 
-**产出（2 个文件）**
+**产出（3 个文件）**
 
 | 文件 | 动作 | 内容 |
 |---|---|---|
-| `app/models/llm.py` | 改 | `LLMProviderConfig` 加 `disable_thinking` 列（`TINYINT(1) NOT NULL DEFAULT 0`） |
-| `migrations/versions/0032_disable_thinking.py` | **新建** | `add_column`（带 `server_default` 回填存量）+ `alter_column` 收紧（**必须给 `existing_type`**） |
+| `app/models/llm.py` | 改 | `LLMProviderConfig` 加两列：`disable_thinking`（`TINYINT(1) NOT NULL DEFAULT 0`）+ `max_tokens`（`INTEGER UNSIGNED NULL`） |
+| `migrations/versions/0032_disable_thinking_max_tokens.py` | **新建** | 两次 `add_column`：`disable_thinking` 直接 `NOT NULL + server_default=0`（**不需要** 0028 那套「先可空再收紧」——那是给 `alter_column` 用的）；`max_tokens` 可空无默认 |
+| `tests/llm/test_provider_thinking_columns.py` | **新建** | 两列形态 + 新建行默认「关 + 不限制」+ 显式值往返（4 条） |
 
 **验证命令**
 
 ```powershell
+# 双库升降级（开发库 + 干净库各跑一轮 升级 → 降级 → 升级）
+.\.venv\Scripts\python.exe -m alembic upgrade head
+.\.venv\Scripts\python.exe -m alembic downgrade 0031
 .\.venv\Scripts\python.exe -m alembic upgrade head
 .\.venv\Scripts\python.exe -m alembic heads
+# 定向测试
+.\.venv\Scripts\python.exe -m pytest tests\llm -q
 ```
 
 **实跑核对点**
@@ -92,8 +98,10 @@
 | # | 核对 | 期望 |
 |---|---|---|
 | 1 | 迁移 head | `0032 (head)` |
-| 2 | 存量行 | `disable_thinking = 0`（**存量行为不变**，红线） |
-| 3 | downgrade | 能降回 `0031`，不报错 |
+| 2 | 两列形态 | `disable_thinking` = `tinyint unsigned / NO / 0`；`max_tokens` = `int unsigned / YES / NULL` |
+| 3 | 存量行 | `disable_thinking = 0`、`max_tokens IS NULL`（**存量行为不变**，红线） |
+| 4 | downgrade | 两库都能降回 `0031`（列被删），再升级回 `0032` 正常 |
+| 5 | 4 条 head 断言 | 期望值由 `0031` 跟随为 `0032`（**断言强度不变**） |
 
 ---
 
@@ -105,23 +113,23 @@
 
 | 文件 | 动作 | 内容 |
 |---|---|---|
-| `app/llm_admin/schemas.py` | 改 | `ProviderCreate.disable_thinking: bool = True`（**新建默认开**）、`ProviderUpdate.disable_thinking: bool \| None = None`、`ProviderOut.disable_thinking: bool` |
+| `app/llm_admin/schemas.py` | 改 | `ProviderCreate.disable_thinking: bool = False`（**新建也默认关**，用户拍板）、`ProviderCreate.max_tokens: int \| None = None`、`ProviderUpdate` 两个字段均 `\| None = None`、`ProviderOut` 两个字段 |
 | `app/llm_admin/provider_service.py` | 改 | `to_out` / `create_provider` / `update_provider` 透传；**`_audit_snapshot` 零改动** |
-| `app/llm_admin/router.py` | 改 | `create` 透传 1 个参数 |
+| `app/llm_admin/router.py` | 改 | `create` 透传 2 个参数 |
 
 **验证命令**
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest tests\llm_admin -q
+.\.venv\Scripts\python.exe -m pytest tests\llm -q
 ```
 
 **实跑核对点**
 
 | # | 核对 | 期望 |
 |---|---|---|
-| 1 | AC-300 | 新建不传 → 落库 **1**；显式传 0 → 落库 **0** |
+| 1 | AC-300 | 新建不传 → 落库 **0**；显式传 1 → 落库 **1** |
 | 2 | 更新 | 传 `disable_thinking` → 能改；不传 → 不变 |
-| 3 | 审计 | `after_data` **不含** `disable_thinking`（红线 8） |
+| 3 | 审计 | `after_data` **不含** `disable_thinking` / `max_tokens`（红线 8） |
 
 ---
 
@@ -134,7 +142,7 @@
 | 文件 | 动作 | 内容 |
 |---|---|---|
 | `web/src/api/index.ts` | 改 | `LlmProvider` / `LlmProviderPayload` 各加 `disable_thinking` |
-| `web/src/pages/settings/LlmProviderPanel.tsx` | 改 | 表单加 `Switch`；`extra` 说明「推理模型（MiniMax-M3 / DeepSeek-R1 等）做结构化抽取时建议开启，否则思维链会撑爆超时」；表格加一列；`DEFAULT_VALUES.disable_thinking = true` |
+| `web/src/pages/settings/LlmProviderPanel.tsx` | 改 | 表单加 `Switch` + `max_tokens` 数字输入；`extra` 说明「推理模型（MiniMax-M3 / DeepSeek-R1 等）做结构化抽取时建议开启，否则思维链会撑爆超时」；表格加两列；`DEFAULT_VALUES.disable_thinking = false` |
 
 **验证命令**
 
@@ -225,7 +233,7 @@ cd web; npm run build; npm run lint
 | 6 | 既有错误码零增删 | `git diff app/common/errors.py` 为空 |
 | 7 | 不引入前端测试框架 | `git diff web/package.json` 为空 |
 | 8 | 审计快照不含新字段 | `_audit_snapshot` 函数体零改动 |
-| 9 | 迁移只加 1 列 | `git status migrations/versions/` 只多 `0032` 一个文件 |
+| 9 | 迁移只加 2 列 | `git status migrations/versions/` 只多 `0032` 一个文件；`git diff app/models/llm.py` 只有两处 `mapped_column` 新增 |
 
 ---
 
@@ -248,6 +256,33 @@ cd web; npm run build; npm run lint
 | 4 | 不跑迁移 | `alembic heads` = `0031 (head)`，`git status migrations/` 只剩 12.10 的 `0031` | ✅ |
 | 5 | `app/llm/provider.py` 零改动（读配置列属 T185） | `git diff --stat app/llm/provider.py` | **空** |
 
+**T184 实跑（双库升降级）**：
+
+| 库 | upgrade | 列形态实测 | downgrade | 再 upgrade |
+|---|---|---|---|---|
+| `aitest_copilot_v2`（开发库） | `0031 → 0032` ✅ | `disable_thinking` = `tinyint unsigned / NO / 0`；`max_tokens` = `int unsigned / YES / NULL` | `0032 → 0031` ✅（探针报 `Unknown column 'disable_thinking'`，证明确实删了） | 回 `0032 (head)` ✅ |
+| `aitest_copilot_clean`（干净库） | `0031 → 0032` ✅ | 同上 ✅ | `0032 → 0031` ✅ | 回 `0032 (head)` ✅ |
+
+**T184 存量行核对（开发库，1 条真实配置）**：`disable_thinking <> 0` 的行数 = **0**、
+`max_tokens IS NOT NULL` 的行数 = **0** —— **存量行为逐字节不变**（红线）。
+
+| Task | 命令 | 实跑结果 | 时间 | 备注 |
+|---|---|---|---|---|
+| **T184** | `pytest tests\llm\test_provider_thinking_columns.py -q` | **4 passed** | 2026-12-02 | 两列形态 + 默认关 + 显式值往返 |
+| **T184** | `pytest tests\llm -q` | **205 passed** / exit 0（201 + 4） | 2026-12-02 | 纯数据层，零 HTTP |
+| **T184** | `pytest tests\llm + 4 个迁移文件 -q` | **全部通过** / exit 0 | 2026-12-02 | 含 4 条 head 断言（`0031` → `0032`） |
+| **T184** | `alembic heads` | **`0032 (head)`** | 2026-12-02 | 双库均同 |
+
+**T184 红线自证**：
+
+| # | 红线 | 怎么验 | 结果 |
+|---|---|---|---|
+| 1 | 不动 T185 的接口 | `git status --short app/llm_admin/ app/llm/provider.py` | **空** |
+| 2 | 存量行为不变 | 开发库存量行 `disable_thinking` 全 0、`max_tokens` 全 NULL | ✅ |
+| 3 | 只加两列、不删不改既有列 | `git diff app/models/llm.py` 只有两处新增 `mapped_column` | ✅ |
+| 4 | 迁移可降级 | 双库 `downgrade 0031` 成功 | ✅ |
+| 5 | 不引入新错误码 | `git diff app/common/errors.py` | **空** |
+
 ---
 
 ## 6. 实施中调整的地方
@@ -258,3 +293,8 @@ cd web; npm run build; npm run lint
 | 2 | provider **无条件**套用 `DEFAULT_MAX_TOKENS` | 改为「**显式给了才带这个键**」，`DEFAULT_MAX_TOKENS` 只作为导出常量 | 用户红线：「参数可选，不传时保持原样」——无条件套用会让存量请求体逐字节改变，既有断言 `test_ac_111_body_has_no_temperature_or_max_tokens` 会红 |
 | 3 | T183 产出 3 个文件 | 实际 **2 个文件**（`openai_compat.py` + 测试） | 范围收敛：不碰 DB / 接口 / 迁移 |
 | 4 | 裁决点 ① 阻塞 T183 | 改为**只阻塞 T185** | 裁决点只影响「新建配置的默认值」，provider 层的两个参数默认都是「保持原样」，与裁决无关 |
+| 5 | 用户拍板：默认值取 **A（关 / `False` / `0`）**，不是原 spec 默认立场的 B（默认开） | 三件套全部改为「默认关」：数据库列、`ProviderCreate`、前端 `DEFAULT_VALUES` 三层统一 | 普通模型本来没有思维链，默认关不改变任何既有行为；推理模型由用户主动开启，系统不替用户做质量取舍 |
+| 6 | T184 只加 `disable_thinking` 一列 | 用户追加要求：**同时加 `max_tokens`（整型、可空）** | `max_tokens` 是「输出无上界」的另一半根因；两列一起加，迁移只跑一次 |
+| 7 | T184 用 `add_column` + `alter_column` 收紧（沿用 0028 写法） | 改为**一步 `add_column` 直接 NOT NULL + `server_default=0`** | `alter_column` 的「先可空再收紧」是给**已有列**改非空用的；新增列带 `server_default` 时 MySQL 会用默认值回填存量行，一步即可 |
+| 8 | 迁移文件名 `0032_disable_thinking.py` | 实际 `0032_disable_thinking_max_tokens.py` | 迁移做两件事（两列），文件名要如实反映 |
+| 9 | 4 条 head 断言期望值 `0031` | 跟随改为 `0032`（函数名同步改名） | 加迁移的**机械伴随动作**——断言强度不变（仍是全等），docstring 里一路累加迁移层说明是既有惯例 |

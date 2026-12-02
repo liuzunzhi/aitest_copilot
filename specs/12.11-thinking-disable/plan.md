@@ -119,13 +119,14 @@ provider 只保证「不设就有个上界」。
 | 层 | 默认 | 理由 |
 |---|---|---|
 | **数据库列** | `NOT NULL DEFAULT 0` | **存量行保持 0** → 存量行为逐字节不变（红线） |
-| **`ProviderCreate` 字段** | `disable_thinking: bool = True` | **新建配置默认开启** → 新建 MiniMax 配置第一次用就能跑通 |
+| **`ProviderCreate` 字段** | `disable_thinking: bool = False` | **新建也默认关**（用户拍板）——普通模型本来没有思维链，不该被静默改变 |
 | **`ProviderUpdate` 字段** | `disable_thinking: bool \| None = None` | `None` = 不修改 |
 
-> **数据库默认 0、API 默认 1** 看着矛盾，其实是对的：
-> 数据库默认管「**存量行**」（迁移不能改它们的行为），
-> API 默认管「**新建行**」（给新用户正确的默认）。
-> 两者作用在不同时间点，不冲突。
+> **三层默认值统一为「关」**（用户 2026-12-02 拍板）：
+> 数据库列、`ProviderCreate`、前端表单 `DEFAULT_VALUES` 全部默认关。
+> 这样「新建的配置」与「存量配置」行为一致，
+> 不存在「前端显示未勾选、实际存了 1」这类前后端漂移。
+> 推理模型用户需要在配置面板主动打开——前端 `extra` 文案会写清适用场景。
 
 ### 2.4 决策四：模型族映射表放哪
 
@@ -141,17 +142,18 @@ provider 只保证「不设就有个上界」。
 
 | # | 文件 | 新建/改 | 预估改动 | 归属 Task |
 |---|---|---|---|---|
-| 1 | `app/models/llm.py` | **改** | 加 `disable_thinking` 列（约 6 行） | T184 |
-| 2 | `migrations/versions/0032_disable_thinking.py` | **新建** | 加列 + 收紧（约 45 行） | T184 |
+| 1 | `app/models/llm.py` | **改** | 加 `disable_thinking` + `max_tokens` 两列（约 18 行） | T184 |
+| 2 | `migrations/versions/0032_disable_thinking_max_tokens.py` | **新建** | 两次 `add_column`（约 60 行） | T184 |
 | 3 | `app/llm/openai_compat.py` | **改** | 构造器多两个**可选**参数、`thinking_disabled_params()`、`max_tokens` 条件注入（约 60 行） | **T183** |
-| 4 | `app/llm/provider.py` | **改** | `from_config` 透传 `disable_thinking`（约 3 行） | T185（读配置列属配置层） |
-| 5 | `app/llm_admin/schemas.py` | **改** | 3 个模型各加 1 个字段（约 6 行） | T185 |
-| 6 | `app/llm_admin/provider_service.py` | **改** | `to_out` / `create_provider` / `update_provider` 透传（约 10 行） | T185 |
-| 7 | `app/llm_admin/router.py` | **改** | `create` 透传 1 个参数（约 2 行） | T185 |
-| 8 | `web/src/api/index.ts` | **改** | 2 个 interface 各加 1 个字段（约 4 行） | T186 |
-| 9 | `web/src/pages/settings/LlmProviderPanel.tsx` | **改** | 表单开关 + 表格列（约 30 行） | T186 |
+| 4 | `app/llm/provider.py` | **改** | `from_config` 透传 `disable_thinking` / `max_tokens`（约 4 行） | T185（读配置列属配置层） |
+| 5 | `app/llm_admin/schemas.py` | **改** | 3 个模型各加 2 个字段（约 10 行） | T185 |
+| 6 | `app/llm_admin/provider_service.py` | **改** | `to_out` / `create_provider` / `update_provider` 透传（约 14 行） | T185 |
+| 7 | `app/llm_admin/router.py` | **改** | `create` 透传 2 个参数（约 4 行） | T185 |
+| 8 | `web/src/api/index.ts` | **改** | 2 个 interface 各加 2 个字段（约 8 行） | T186 |
+| 9 | `web/src/pages/settings/LlmProviderPanel.tsx` | **改** | 表单开关 + 上界输入 + 表格列（约 40 行） | T186 |
 | 10 | `tests/llm/test_openai_compat.py` | **改（增补）** | AC-296 ~ AC-299（约 20 条） | **T183** |
-| 11 | `tests/llm_admin/test_disable_thinking.py` | **新建** | 配置 CRUD 往返（约 12 条） | T185 |
+| 11 | `tests/llm/test_provider_thinking_columns.py` | **新建** | 两列形态 + 默认值往返（4 条） | **T184** |
+| 12 | `tests/llm/test_disable_thinking_api.py` | **新建** | 配置 CRUD 往返（约 12 条） | T185 |
 
 合计：**后端 7 改 + 1 新建迁移**、**前端 2 改**、**测试 1 新建 + 既有文件增补**。
 
@@ -205,9 +207,9 @@ cd web; npm run build; npm run lint
 
 | # | 坑 | 表现 | 对策 |
 |---|---|---|---|
-| 1 | `alter_column` 忘了 `existing_type` | MySQL 报「必须带 existing type」，且**前序 DDL 已执行**（非事务，不回滚） | 0028 期已踩过；`0032` 显式给 `existing_type=sa.TINYINT(unsigned=True)` |
+| 1 | `alter_column` 忘了 `existing_type` | MySQL 报「必须带 existing type」，且**前序 DDL 已执行**（非事务，不回滚） | **本期不需要 `alter_column`**——`disable_thinking` 是新增列且带 `server_default`，一步 `add_column` 即可（存量行被默认值回填） |
 | 2 | 把 `thinking` 发给 DeepSeek | 400「unknown parameter」 | 映射表按**模型名**匹配，不匹配就**不注入** |
 | 3 | `max_tokens` 影响既有断言 | `tests/llm/` 变红 | 既有断言若检查请求体全貌则需核对；T183 实跑 |
 | 4 | 关闭思维链让某些任务质量下降 | 写理由 / 判歧义变差 | 开关**用户可控**，随时能关回去；本期只默认**新建**时开 |
 | 5 | 存量 MiniMax 配置没开开关 | 用户以为修好了却仍超时 | 配置面板 `extra` 文案写清「什么模型要开」；且存量默认 0 是**红线**（存量行为不变） |
-| 6 | 前端表单默认值与后端不一致 | 新建时没勾也存了 1，前端显示未勾 | 前端表单 `DEFAULT_VALUES` 与后端默认**都设为 1** |
+| 6 | 前端表单默认值与后端不一致 | 新建时没勾也存了 1，前端显示未勾 | 前端表单 `DEFAULT_VALUES` 与后端默认**都设为关** |
