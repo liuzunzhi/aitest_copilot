@@ -380,6 +380,18 @@ def test_ac_297_deepseek_r1_uses_enable_thinking():
     assert "thinking" not in body
 
 
+def test_ac_297_deepseek_reasoner_uses_enable_thinking():
+    """DeepSeek 官方推理模型名是 `deepseek-reasoner`（`deepseek-r1` 是权重侧叫法）。
+
+    两个名字都必须命中，否则用户配了 `deepseek-reasoner` 打开开关也会**静默不注入**，
+    看起来「开关没生效」。
+    """
+    body = _capture_body(model="deepseek-reasoner", disable_thinking=True)
+
+    assert body["enable_thinking"] is False
+    assert "thinking" not in body
+
+
 def test_ac_297_unknown_model_family_injects_nothing():
     """**匹配不到模型族就什么都不注入**——宁可慢一点也不不能发错参数。"""
     body = _capture_body(model="some-unknown-model", disable_thinking=True)

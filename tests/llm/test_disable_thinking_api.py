@@ -78,17 +78,17 @@ def _create(client: TestClient, headers: dict, **overrides) -> dict:
 # ------------------------------------------------------------ AC-300 · 新建
 
 
-def test_ac_300_create_without_field_defaults_to_off(client: TestClient, db: Session):
-    """**不传 `disable_thinking` → 落库 0**（用户裁决：默认关）。"""
+def test_ac_300_create_without_field_defaults_to_on(client: TestClient, db: Session):
+    """**不传 `disable_thinking` → 落库 1**（接口层默认关闭思维链）。"""
     headers = _login(client, _admin(db))
 
     body = _create(client, headers)
 
-    assert body["disable_thinking"] is False
+    assert body["disable_thinking"] is True
     row = db.scalar(
         select(LLMProviderConfig).where(LLMProviderConfig.id == body["id"])
     )
-    assert row.disable_thinking == 0
+    assert row.disable_thinking == 1
 
 
 def test_ac_300_create_without_field_has_no_max_tokens(client: TestClient, db: Session):
@@ -104,17 +104,17 @@ def test_ac_300_create_without_field_has_no_max_tokens(client: TestClient, db: S
     assert row.max_tokens is None
 
 
-def test_ac_300_create_with_explicit_on(client: TestClient, db: Session):
-    """显式传 `true` → 落库 1。"""
+def test_ac_300_create_with_explicit_off(client: TestClient, db: Session):
+    """显式传 `false` → 落库 0（能覆盖默认值，保留「思维链开启」这条路）。"""
     headers = _login(client, _admin(db))
 
-    body = _create(client, headers, disable_thinking=True)
+    body = _create(client, headers, disable_thinking=False)
 
-    assert body["disable_thinking"] is True
+    assert body["disable_thinking"] is False
     row = db.scalar(
         select(LLMProviderConfig).where(LLMProviderConfig.id == body["id"])
     )
-    assert row.disable_thinking == 1
+    assert row.disable_thinking == 0
 
 
 def test_ac_300_create_with_max_tokens(client: TestClient, db: Session):
@@ -144,9 +144,14 @@ def test_ac_300_create_rejects_non_positive_max_tokens(client: TestClient, db: S
 
 
 def test_update_switches_thinking_on(client: TestClient, db: Session):
-    """更新传 `disable_thinking=true` → 能改。"""
+    """更新传 `disable_thinking=true` → 能改。
+
+    显式建一条「`false`（思维链开启）」的配置，再切成 `true`——
+    这样才真的测到「切换」，而不是新建默认值自己撞出来的假绿。
+    """
     headers = _login(client, _admin(db))
-    created = _create(client, headers)
+    created = _create(client, headers, disable_thinking=False)
+    assert created["disable_thinking"] is False
 
     response = client.put(
         f"{PROVIDERS}/{created['id']}", json={"disable_thinking": True}, headers=headers

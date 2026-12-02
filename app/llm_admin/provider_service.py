@@ -242,14 +242,18 @@ def create_provider(
     model: str,
     timeout_seconds: int = 60,
     is_default: bool = False,
-    disable_thinking: bool = False,
+    disable_thinking: bool = True,
     max_tokens: int | None = None,
 ) -> LLMProviderConfig:
     """新建配置。
 
-    12.11 期：`disable_thinking` **默认关**（用户裁决），
-    `max_tokens` 默认 `None`（不限制）——两者都不传时，
-    新建的配置与改造前的配置行为完全一致。
+    12.11 期：`disable_thinking` 默认 `True`，即**新建默认关闭思维链**
+    （2026-12-02 二次裁决）——与前端表单默认值一致，
+    不会出现「前端显示已关闭、直连 API 却落 0」的漂移。
+    `max_tokens` 默认 `None`（不限制）。
+
+    **DB 列默认值仍是 0**：那是存量行的语义，不能改；
+    新建路径由本函数显式写入 0/1，不依赖列默认值。
     """
     clean_name = _validate_name(name)
     clean_url = _validate_base_url(base_url)

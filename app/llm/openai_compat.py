@@ -49,8 +49,10 @@ _THINKING_DISABLED_PARAMS: tuple[tuple[str, dict], ...] = (
     ("abab", {"thinking": {"type": "disabled"}}),
     # Qwen3：vLLM / DashScope 口径
     ("qwen3", {"enable_thinking": False}),
-    # DeepSeek-R1
+    # DeepSeek 推理模型：官方实际模型名是 `deepseek-reasoner`，
+    # `deepseek-r1` 是开源权重侧的叫法——两个都收，避免「配了开关却静默不注入」。
     ("deepseek-r1", {"enable_thinking": False}),
+    ("deepseek-reasoner", {"enable_thinking": False}),
     # GPT-OSS
     ("gpt-oss", {"reasoning_effort": "none"}),
 )

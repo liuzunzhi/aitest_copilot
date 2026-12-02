@@ -44,9 +44,11 @@ class ProviderCreate(BaseModel):
     timeout_seconds: int = 60
     is_default: bool = False
     # 12.11 期：关闭推理模型的思维链。
-    # **默认关**（用户裁决）——普通模型本来没有思维链，默认关不改变任何既有行为；
-    # 推理模型（MiniMax-M3 / DeepSeek-R1 等）由用户在配置面板主动开启。
-    disable_thinking: bool = False
+    # **接口层默认 `True`**（2026-12-02 二次裁决）——新建配置默认就关闭思维链：
+    # 本系统的业务调用都是结构化 JSON 抽取，思维链只会烧掉超时预算；
+    # 普通模型在映射表里匹配不到，`True` 对它们**不注入任何参数**，零副作用。
+    # **DB 列默认值仍是 0**：那是存量行的语义，不能改（见 `provider_service` 同名注释）。
+    disable_thinking: bool = True
     # 12.11 期：输出 token 上界。`None` = 不限制（请求体不发 `max_tokens`）。
     max_tokens: int | None = None
 
