@@ -27,20 +27,110 @@
 - [x] 12.6-baseline-tree-ux (功能基线展示重构) —— **已完成**（T145 详情面板、T146 树节点 entity + 描述摘要、T147 左树右表 + 选中联动 + 文档名映射、T148 05 期第一遍清单带描述、T149 第二遍 prompt 带描述与所属上下文、T150 e2e + 文档回填）
 - [x] 12.7-structured-description (功能基线描述结构化) —— **已完成**（T151 表结构四张表各加三列 + 迁移 `0029`/`0030`、T152 写接口 / 读接口 / 快照 / `version_no` + 审计、T153 文档推导产出三字段、T154 05 期第一遍清单分项渲染 + 预算第三档、T155 第二遍 prompt 带三字段、T156 前端表单录入三字段、T157 详情面板与树节点展示三字段、T158 正式用例落库 + 文档回填）
 - [x] 12.8-baseline-ui-polish (详情面板体验优化 + 左树瘦身 + 三层编辑) —— **已收官**（T159 ~ T168 + T162.5 + T163 全部完成：T159 功能点来源字段透出、T160 三字段分点渲染、T161 来源黑气泡、T162 前台 3 条、T162.5 面板滚动复位热修、T164 左树视觉瘦身 + 防误触、T165 既有 e2e 适配、T166 树瘦身新增 6 条、T167 交互元素动态 testid、T168 三层【编辑】、**T163 全量回归 + 收官总结**）。收官总结见 `specs/12.8-baseline-ui-polish/收官总结.md`
+- [x] 12.9-llm-task-progress (长耗时 AI 任务的进度反馈) —— **已收官**（T169 ~ T175 全部完成：T169 推导引擎补 `on_chapter` 回调 + 进度增量统计、T170 进度存储模块 `app/common/progress.py` + 服务层接线、T171 进度读接口 `GET .../derive/progress`、T172 前端进度日志组件、T173 推导弹窗接入 2 秒轮询、T174 e2e 前台核对 3 条、**T175 全量回归 + 红线复核 + 收官总结**）。收官总结见 `specs/12.9-llm-task-progress/收官总结.md`
 
 ## 3. 当前冲刺任务（⚠️ 务必先做这个）
 
-**当前目标**：12.8 功能基线详情面板体验优化 + 左树瘦身 + 三层编辑 —— **T159 ~ T168 + T162.5 + T163 全部完成，本期收官**。
+**当前目标**：12.9 长耗时 AI 任务的进度反馈 —— **T169 ~ T175 全部完成，本期收官**。
 
-**收官验证**：后端 **1620 passed**（exit 0，475.26s）、e2e **95 passed**（exit 0，349.49s）、
-`npm run build` 通过、`npm run lint` **0 errors / 36 warnings**（整期零新增）、
-迁移 head 仍 **`0030`**、本期后端改动面 **3 文件 / 4 处 / +23 −0**（删除行 0）。
-收官文档：`specs/12.8-baseline-ui-polish/收官总结.md`。
+**收官验证（T175 实跑，2026-12-02）**：后端全量 **1653 passed**（exit 0，417.62s，`-n auto`）、
+e2e 全量 **98 passed**（exit 0，327.01s；95 基线 + 本期 3）、`npm run build` 通过、
+`npm run lint` **36 warnings / 0 errors**（**整期零新增**）、迁移 head 仍 **`0030`**（30 个文件，**零迁移**）。
+**22 条红线逐条自证全过**（详见 `specs/12.9-llm-task-progress/收官总结.md` §6）。
+收官文档：`specs/12.9-llm-task-progress/收官总结.md`。
 
-> **下一期建议**：**12.9 期**做「长耗时 AI 任务的进度反馈」（详见本文 §6 首条，
-> 调研已完成，拦路虎是**事务边界**而非流式传输，需先裁决「逐章提交是否破坏失败回滚语义」）。
+> **下一期建议**：把进度接进 **10 期流程基线反推**（与 04 期同构，照抄即可）；
+> 05 期需先解决「回调同时落在事务内与事务外」，12 期需先定义「进度单位」。
+> 详见收官总结 §8。
 
-**规格**：`specs/12.8-baseline-ui-polish/`（`spec.md` AC-258 ~ AC-271 / `plan.md` / `tasks.md` / `收官总结.md`）。
+**本期是用户 2026-12-01 提出、2026-12-02 收官的一整期**（不是补丁）：
+
+| Task | 内容 | 验证 |
+|---|---|---|
+| T169 | 推导引擎补 `on_chapter` 回调（末尾可选参数，默认 `None`） | 1628 passed |
+| T170 | 进度存储 `app/common/progress.py`（进程内存 + 锁 + 上界 500 + TTL） | 1641 passed |
+| T171 | 进度读接口 `GET .../derive/progress`（声明在 `{derive_id}` **之前**） | 1653 passed |
+| T172 | 前端 `aiProgress.ts` + `AiProgressLog.tsx` + 抽屉文案去重 | build / lint 36 |
+| T173 | 推导弹窗接入 2 秒轮询（404 降级但不中断 POST） | e2e 35 + 8 |
+| T174 | e2e 前台核对 3 条 | 3 passed |
+| T175 | 全量回归 + 22 条红线复核 + 文档回填 | 1653 + 98 |
+
+**三个核心裁决**（用户 2026-12-01 拍板，详见 `tasks.md` §0）：
+① 进度存储 = **进程内存 + 保持整批回滚**（不动「失败整批回滚」语义，零迁移）；
+② 覆盖范围 = **只做 04 期文档推导**（10 / 05 / 12 期后续单开）；
+③ 展示粒度 = **B「新增 x 模块 y 功能」**（文案用「新增」不用「抽出」）。
+
+**本期红线**：
+- **不改表结构、不加迁移**——进度是过程性观测，落库必然要绑独立事务，得不偿失；
+- **不动「推导失败整批回滚」语义**——`session.commit()` 位置零变化；
+- **不动 05 期 / 10 期 / `app/models/` / `app/common/errors.py`**；
+- **禁止 `scrollIntoView` / 任何 `window` 滚动**——只写日志容器自己的 `scrollTop`；
+- **进度绝不接收 `Session`**——「与业务事务解耦」的结构性保证；
+- **任务拆细**（T169 ~ T175，每任务改动文件 ≤ 5，实际最多 3）。
+
+**任务明细（历史记录，保留备查）**
+
+**T169 实跑**：后端全量 **1628 passed**（1620 + 8，exit 0，511.51s，`-n auto`）、
+`tests/baselines` **144 passed**、迁移 head 仍 **`0030`**、
+后端改动面 **1 文件 / +107 −1**（那 1 行删除是 `for chapter in flat:` 改为带序号的循环）。
+
+**T170 实跑**：后端全量 **1641 passed**（1628 + 13，exit 0，582.20s，`-n auto`）、
+`tests/baselines` **157 passed**（144 + 13）、迁移 head 仍 **`0030`**（30 个迁移文件，零迁移）、
+改动面 **2 新建 + 1 改**：`app/common/progress.py`（新建）、`tests/baselines/test_progress.py`（新建 13 条）、
+`app/baselines/service.py` **+88 −0**（**零删除**）。
+**`session.commit()` 位置零变化**（`git diff … | Select-String "commit"` 只命中 docstring 说明文字）。
+
+**T171 实跑**：后端全量 **1653 passed**（1641 + 12，exit 0，551.14s，`-n auto`）、
+`tests/baselines` **169 passed**（157 + 12）、迁移 head 仍 **`0030`**（零迁移）、
+改动面 **2 改 + 1 新建**：`router.py` **+23 −0**、`schemas.py` **+39 −0**、`service.py` **+40 −0**、
+`tests/baselines/test_progress_api.py`（新建 12 条）。
+新增路由 `GET /api/projects/{pid}/baselines/derive/progress?task_id=...`——
+**声明在 `{derive_id}` 之前**（实测路由表确认，否则 `progress` 会被 `int` 路径参数吃掉 → 422）。
+`DeriveRunRequest` 显式加 `progress_task_id`（该模型**没有** `extra="allow"`，
+多传会被 Pydantic **静默丢弃**）。**零新增错误码**（复用 `NOT_PROJECT_MEMBER` / `BASELINE_DERIVE_NOT_FOUND`）。
+**尚未提交**（等用户确认后 commit）。
+
+**T172 实跑**（纯前端，未动后端）：`npm run build` **通过**（3226 modules，2.72s）、
+`npm run lint` **36 warnings / 0 errors**（**零新增**；已用 `git stash` 实测比对：
+去掉 `BaselineDeriveDrawer.tsx` 的改动后仍是 36）、
+迁移 head 仍 **`0030`**（未动后端）。
+改动面 **2 新建 + 1 改**：`web/src/pages/aiProgress.ts`（纯逻辑：行格式化 + 跳过原因映射 +
+终态判定）、`web/src/pages/AiProgressLog.tsx`（纯展示：滚动窗口 + 自动滚底 + 用户上滚暂停）、
+`web/src/pages/BaselineDeriveDrawer.tsx` **+9 −4**（删本地 `REASON_LABEL` 字面量，
+改 `import { SKIP_REASON_LABEL } from './aiProgress'`——**从「两份字面量靠约定一致」
+变成「只有一份，不可能漂」**）。
+**红线**：非注释行**零** `scrollIntoView` / `window.scrollTo` / `document.scrollingElement`
+（12.8 期 T162.5 的坑）；`scrollTop` **只有一处写入**，只对滚动容器自己写。
+
+**T173 实跑**（纯前端，未动后端）：`npm run build` **通过**（built in 2.55s）、
+`npm run lint` **36 warnings / 0 errors**（**零新增**）、
+e2e `-k "baseline"` **35 passed**（60 deselected）、`-k "derive or process_baseline or t123"` **8 passed**（87 deselected）、
+迁移 head 仍 **`0030`**（未动后端）。
+改动面 **2 改**：`web/src/api/index.ts` **+59 −1**（`fetchDeriveProgress` + `progress_task_id` + 3 个类型）、
+`web/src/pages/BaselineDeriveModal.tsx` **+130 −6**（轮询接入 + **删除**静态提示语「正在调用模型分析文档，可能需要 1–2 分钟…」）。
+**红线**：定时器 id 存 `useRef`、`clearInterval` 在 `useEffect` cleanup 且**幂等**（StrictMode 双跑）；
+404 → 降级文案「进度不可用，正在等待结果…」+ 停轮询，**绝不中断 POST**（推导还在后端跑）；
+`maskClosable={!loading}` / `closable={!loading}` **原样保留**（用户仍关不掉弹窗，现状不变）。
+
+**T174 实跑**（纯 e2e，未动前后端代码）：`-k "derive_progress"` **3 passed**（96 deselected，18.76s）、
+截图落 `.screenshots/T174/` **3 张**（文件名含 AC 编号）、迁移 head 仍 **`0030`**。
+新建 `tests/e2e/test_derive_progress_ui.py`。**三个实测踩出来的坑**：
+① Playwright route 的 `*` **不跨 `/`** —— `**/baselines/derive*` 匹配不到 `/baselines/derive/progress`，
+进度 GET 会真打到后端 → 404 → 显示「进度不可用」，必须**两个 pattern 分开注册**；
+② **必须同时挂起推导 POST** —— MockProvider 零延迟，POST 瞬间返回 → `loading` 变 false → 进度窗口整个卸载，中间态抓不到；
+③ antd Modal 打开时给 `body` 加 `overflow: hidden` **并把页面滚动位置归零**，且这页只比视口高 216px、滚轮推不动
+→ 塞 2000px 占位元素造出可滚高度，并把「页面没变」验证成「仍被 antd 锁在 0」。
+**变异测试**：改坏行数断言与 `scrollTop` 断言后**两条都变红** → 证明不是恒为真的假用例。
+
+**三个裁决已由用户 2026-12-01 拍板**（详见 `specs/12.9-llm-task-progress/tasks.md` §0）：
+① 进度存储 = **进程内存 + 保持整批回滚**（不动「失败整批回滚」语义，零迁移）；
+② 覆盖范围 = **只做 04 期文档推导**（10 / 05 / 12 期后续单开）；
+③ 展示粒度 = **B「新增 x 模块 y 功能」**（文案用「新增」不用「抽出」）。
+
+**规格**：`specs/12.9-llm-task-progress/`（`spec.md` AC-272 ~ AC-278 / `plan.md` / `tasks.md`）。
+
+> **12.8 期已收官**（T163 完成），收官文档 `specs/12.8-baseline-ui-polish/收官总结.md`。
+> 下文 12.8 期记录为**历史归档**，保留备查。
 
 **本期是用户 2026-12-01 连续三次体验反馈驱动的补丁，不是新增期**：
 
@@ -425,9 +515,9 @@
 
 | 项 | 值 |
 |---|---|
-| 后端全量 pytest | **1620 条**（12.7 期 T158 基线 1616 + 12.8 期 T159 的 4 条）；**12.8 收官实跑 1620 passed / 95 deselected / exit 0 / 475.26s** |
-| e2e | **95 条**（83 基线 + 12.8 期 12 条：`test_baseline_ui_polish_ui` 3 + `test_baseline_tree_slim_ui` 6 + `test_baseline_tree_edit_ui` 3），一条命令 `.\.venv\Scripts\python.exe scripts\run_e2e.py`（8001/5174 + `aitest_copilot_e2e`）；**12.8 收官实跑 95 passed / exit 0 / 349.49s** |
-| 前端构建 / Lint | `npm run build`（`web/`）；`npm run lint` **0 errors / 36 warnings**（36 条全是既有的 `react(set-state-in-effect)`，12.8 期零新增） |
+| 后端全量 pytest | **1653 条**（12.8 期收官 1620 + 12.9 期 33：T169 的 8 + T170 的 13 + T171 的 12）；**12.9 收官实跑 1653 passed / 95 deselected / exit 0 / 417.62s** |
+| e2e | **98 条**（95 基线 + 12.9 期 3 条：`test_derive_progress_ui`），一条命令 `.\.venv\Scripts\python.exe scripts\run_e2e.py`（8001/5174 + `aitest_copilot_e2e`）；**12.9 收官实跑 98 passed / exit 0 / 327.01s** |
+| 前端构建 / Lint | `npm run build`（`web/`）；`npm run lint` **0 errors / 36 warnings**（36 条全是既有的 `react(set-state-in-effect)`，12.9 期零新增） |
 | 开跑前自检 | `.\.venv\Scripts\python.exe scripts\dev_check.py`（跑 e2e 时加 `--expect-db e2e`） |
 | 账号 | `admin` / `Admin12345` |
 | 迁移 head | **`0030`**（06 期 T84 建 `0017`；`0018` 免审核开关；`0019` 第一遍模板修正；04 补期 `0020` 推导 / `0021` 分点审核；07 期 T99 建 `0022` 测试点；08 期 T105 建 `0023` 测试用例；09 期 T111 建 `0024` 自动化三表 + 清除原因枚举修正；10 期 T117 建 `0025` 流程基线四表 + 模板 CHECK 扩枚举；12 期 T129 建 `0026` 引用图 `source` 扩 `'ai'`、T130 建 `0027` 模板与留痕 `task_type` 扩枚举 + 播种「章节引用图·AI 引用分析」模板；12.5 期 T137 建 `0028` 引用图加 `status` 与 `rationale` 两列 + `ck_chlinks_status`；**12.7 期 T151 建 `0029` 基线四表各加三列（`ui_elements` / `constraints` / `expected_results`）、`0030` 推导模板输出契约升级 + `version_no` +1**） |
@@ -1560,7 +1650,19 @@ app/process_baselines/ app/common/errors.py` **输出为空**；后端改动面
 
 ## 6. 待办（不属当前冲刺，等用户点头再做）
 
-- **【长耗时 AI 任务的进度反馈】**（2026-12-01 用户提出，建议单开 **12.9 期**）
+- [x] **【长耗时 AI 任务的进度反馈】**（2026-12-01 用户提出，**已由 12.9 期 T169 ~ T175 全部落地**）
+  - **状态**：**已收官**（2026-12-02）。规格与收官文档见 `specs/12.9-llm-task-progress/`
+    （`spec.md` AC-272 ~ AC-278 / `plan.md` / `tasks.md` / `收官总结.md`）。
+    **三个裁决由用户拍板**：① 进度存储 = 进程内存 + 保持整批回滚；
+    ② 覆盖范围 = 只做 04 期文档推导；③ 粒度 = B「新增 x 模块 y 功能」。
+  - **已落地**：推导引擎补 `on_chapter` 回调 → 进度存进程内存（`app/common/progress.py`）
+    → `GET .../baselines/derive/progress` 读接口 → 前端 `AiProgressLog` 组件
+    → 推导弹窗 2 秒轮询替代静态提示语。
+  - **后续期**：10 期流程基线反推（同构，照抄即可）、05 期增量分析（需解决
+    「回调同时落在事务内与事务外」）、12 期章节引用 AI 分析（需先定义「进度单位」）。
+    详见收官总结 §8。
+  - <details><summary>原始调研记录（保留备查）</summary>
+
   - **痛点**：「从文档推导基线」「增量分析」「流程基线反推」都是**同步长耗时请求**，
     前端只能干等 1–2 分钟，静态提示语（`正在调用模型分析文档，可能需要 1–2 分钟…`）
     无法缓解焦虑，用户很可能误以为死机。
@@ -1590,18 +1692,39 @@ app/process_baselines/ app/common/errors.py` **输出为空**；后端改动面
   - **建议拆法**（P0 → P2 即可交付最小可用版本）：
     1. **P0 前置**：给 `derive.run_derive()` 补 `on_chapter` 回调，对齐
        `incremental` / `test_points` 的既有模式。**不改表、不改事务**，
-       只把「第几章跑完了」抛出来。风险：`run_derive` 签名变化会碰既有单测的 Mock 调用点。
+       只把「第几章跑完了」抛出来。
+       → **✅ 已于 T169 完成**：`on_chapter` 是**末尾可选参数**（默认 `None`），
+       空章节 / 无结构化内容也回调（带 `skipped_reason`）；
+       `new_*` 是「本章**新增**」（合并前后 size 差），`_MergedTree.add` **删除行 0**。
+       **风险实测为零**：04 期引擎无 Mock 调用点，既有 22 条用例全走 HTTP 链路。
     2. **P1 最小可用**：`derive_id → 进度快照` 放**进程内存**（dict），
        加一个 `GET .../progress`。**零 DB 改动、零事务改动**，不碰「失败回滚」语义。
        代价：进程重启丢失、多 worker 失效——但当前是单进程 uvicorn，够用。
+       → **✅ 存储与接线已于 T170 完成**（`app/common/progress.py`：不可变快照 + `Lock`
+       + 条数上界 500 + 终态 TTL 1800s；`service.run_document_derive` 接 `progress_task_id`，
+       成功 / 两类失败都写终态；`session.commit()` 位置零变化）。
+       → **✅ `GET .../derive/progress` 接口已于 T171 完成**（成员可读、非成员 403、
+       跨项目 404；**零新增错误码**；路由必须声明在 `{derive_id}` **之前**）。
     3. **P2 前端**：弹窗下方滚动日志窗口，消费 P1 的接口
-       （`第 3/12 章 · 4.2 登录失败次数限制 → 抽取 1 模块 2 功能`），三处弹窗复用同一组件。
+       （`第 3/12 章 · 4.2 登录失败次数限制 → **新增** 1 模块 2 功能`），三处弹窗复用同一组件。
+       → **✅ T172 / T173 已完成**（组件 `AiProgressLog.tsx` + 逻辑 `aiProgress.ts`；
+       推导弹窗接入 2 秒轮询，404 降级为「进度不可用」但**不中断 POST**；
+       静态提示语「正在调用模型分析文档，可能需要 1–2 分钟…」**已删除**；
+       **弹窗锁死语义保留**——用户仍关不掉弹窗，现状不变）。
+       文案用「**新增**」不用「抽出」。10 期 / 05 期 / 12 期接入待后续期。
     4. **P3 可选后置**：真要做逐章提交 + SSE / 异步队列——**此时才需要裁决
-       「单章失败是否保留已完成章节」**。
+       「单章失败是否保留已完成章节」**。本期**不做**（裁决项 ① 选 A）。
   - **为什么不在 12.8 做**：12.8 已于 2026-12-01 收官（T163 完成），且本需求跨
     **04 推导 + 05 增量 + 10 流程基线三个模块**，与「详情面板 UI 优化」不是一类事，
-    按项目惯例应单开一期（建议 **12.9 期**）。
-  - **状态**：**仅登记，未开工**（2026-12-01 用户确认「登记进 PROGRESS.md」）。
+    按项目惯例应单开一期（**12.9 期**）。
+  - **裁决记录（2026-12-01 用户拍板）**：
+    | 裁决项 | 结果 |
+    |---|---|
+    | ① 进度存储 / 逐章提交 | **A**——进程内存 + 保持整批回滚，**零迁移零表结构** |
+    | ② 覆盖范围 | **A**——只做 04 期文档推导；10 / 05 / 12 期后续单开 |
+    | ③ 展示粒度 | **B**——加「新增 x 模块 y 功能」，引擎改 3 行算 size 差 |
+
+  </details>
 - [x] **12.6 期 Backlog**（2026-11-30 用户提出）—— **12.7 期已做**：
   - ~~**【UX 增强】功能基线描述拆成三个结构化字段**~~ ——
     **已由 12.7 期 T151 ~ T158 全部落地**：
