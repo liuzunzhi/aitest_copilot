@@ -24,6 +24,7 @@ import type {
 } from '../api'
 import { errorMessage } from '../api/client'
 import { buildDeriveTreeData } from './baselineDeriveNodes'
+import { SKIP_REASON_LABEL } from './aiProgress'
 
 interface Props {
   open: boolean
@@ -33,10 +34,14 @@ interface Props {
   onAdopted: () => void
 }
 
-const REASON_LABEL: Record<string, string> = {
-  empty_content: '空章节',
-  no_structured_content: '无结构化内容',
-}
+/**
+ * 跳过原因 → 中文。
+ *
+ * **12.9 期起从 `./aiProgress` 引入**：进度日志窗口与推导结果抽屉
+ * 展示的是同一批章节的跳过原因，两份字面量迟早漂移——
+ * 用户会看到「空章节」和「没有内容」两种说法，以为是两回事。
+ */
+const REASON_LABEL = SKIP_REASON_LABEL
 
 export default function BaselineDeriveDrawer({
   open,
