@@ -356,6 +356,13 @@ class DeriveRunRequest(BaseModel):
     document_id: int
     document_version_id: int
     template_id: int
+    # 12.9 期：前端生成的进度任务键。
+    #
+    # **必须显式声明**——本模型没有 `extra="allow"`，Pydantic 默认 `ignore`
+    # 会把多余的字段**静默丢弃**（不报错），那样后端收不到 id，进度全丢。
+    # 前端用 `crypto.randomUUID()` 生成，随请求带上，
+    # 这样「发起推导」一次往返就能开始轮询，不用先拿 id 再轮询。
+    progress_task_id: str | None = None
 
 
 class DeriveStats(BaseModel):
@@ -407,6 +414,38 @@ DeriveCandidateOut.model_rebuild()
 class DeriveDetailOut(DeriveOut):
     document_name: str | None = None
     candidates: list[DeriveCandidateOut] = Field(default_factory=list)
+
+
+# ------------------------------------------------- 长耗时任务的进度（12.9）
+
+
+class ProgressLogOut(BaseModel):
+    """一章的进度行。**只读观测**，不含候选内容。"""
+
+    index: int
+    total: int
+    title: str
+    level: int = 1
+    new_modules: int = 0
+    new_functions: int = 0
+    new_points: int = 0
+    skipped_reason: str | None = None
+
+
+class ProgressOut(BaseModel):
+    """一次长耗时任务的进度快照。"""
+
+    task_id: str
+    task_type: str
+    status: str
+    total: int
+    completed: int
+    current_chapter_title: str | None = None
+    logs: list[ProgressLogOut] = Field(default_factory=list)
+    error_code: str | None = None
+    error_message: str | None = None
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
 
 
 class AdoptItem(BaseModel):

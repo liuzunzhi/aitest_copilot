@@ -2743,6 +2743,46 @@ def list_derives(
     return _page(items, page, page_size)
 
 
+def get_progress(task_id: str, project_id: int) -> dict:
+    """读一次长耗时任务的进度快照。
+
+    **12.9 期**：进度存在进程内存里（`app/common/progress.py`），
+    不在数据库里——整次推导是一个事务，未提交的数据轮询读不到，
+    要读到就得逐章提交，那会破坏「推导失败整批回滚」的语义。
+
+    任务不存在 / 不属于本项目 → **404 `BASELINE_DERIVE_NOT_FOUND`**（零新增错误码）。
+    用 404 而不是 403 是为了**不泄露任务是否存在**。
+    """
+    snapshot = progress_store.get(task_id, project_id=project_id)
+    if snapshot is None:
+        raise BaselineDeriveNotFound("推导进度不存在或已过期")
+    return {
+        "task_id": snapshot.task_id,
+        "task_type": snapshot.task_type,
+        "status": snapshot.status,
+        "total": snapshot.total,
+        "completed": snapshot.completed,
+        "current_chapter_title": snapshot.current_chapter_title,
+        "logs": [
+            {
+                "index": line.index,
+                "total": line.total,
+                "title": line.title,
+                "level": line.level,
+                "new_modules": line.new_modules,
+                "new_functions": line.new_functions,
+                "new_points": line.new_points,
+                "skipped_reason": line.skipped_reason,
+            }
+            for line in snapshot.logs
+        ],
+        "error_code": snapshot.error_code,
+        "error_message": snapshot.error_message,
+        "started_at": snapshot.started_at,
+        "finished_at": snapshot.finished_at,
+    }
+
+
 def get_derive_detail(session: Session, project_id: int, derive_id: int) -> dict:
     """推导详情 + 候选树（空子列表返回 None，前端渲染更简单）。"""
     derive = _load_derive(session, project_id, derive_id)

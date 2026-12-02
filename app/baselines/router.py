@@ -29,6 +29,7 @@ from app.baselines.schemas import (
     ModuleOut,
     ModuleUpdate,
     Page,
+    ProgressOut,
     RetentionOut,
     RetentionUpdate,
     RevisionDetail,
@@ -808,6 +809,7 @@ def run_derive(
         document_version_id=payload.document_version_id,
         template_id=payload.template_id,
         provider=provider,
+        progress_task_id=payload.progress_task_id,
     )
     return DeriveDetailOut(
         **service.get_derive_detail(session, project_id, derive.id)
@@ -833,6 +835,27 @@ def list_derives(
         page=result["page"],
         page_size=result["page_size"],
     )
+
+
+@router.get(
+    "/{project_id}/baselines/derive/progress", response_model=ProgressOut
+)
+def get_derive_progress(
+    project_id: int,
+    task_id: str = Query(..., min_length=1, max_length=64),
+    session: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> ProgressOut:
+    """读一次长耗时推导的进度（12.9 期）。
+
+    **成员可读**（含访客）；非成员 403 `NOT_PROJECT_MEMBER`。
+    任务不存在或不属于本项目 → 404 `BASELINE_DERIVE_NOT_FOUND`。
+
+    **路由必须声明在 `/{derive_id}` 之前**——FastAPI 按声明顺序匹配路径，
+    `progress` 会被 `int` 类型的 `{derive_id}` 先吃掉 → 422。
+    """
+    service.ensure_readable(session, project_id=project_id, actor=user)
+    return ProgressOut(**service.get_progress(task_id, project_id))
 
 
 @router.get(
