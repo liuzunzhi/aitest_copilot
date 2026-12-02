@@ -29,22 +29,40 @@
 - [x] 12.8-baseline-ui-polish (详情面板体验优化 + 左树瘦身 + 三层编辑) —— **已收官**（T159 ~ T168 + T162.5 + T163 全部完成：T159 功能点来源字段透出、T160 三字段分点渲染、T161 来源黑气泡、T162 前台 3 条、T162.5 面板滚动复位热修、T164 左树视觉瘦身 + 防误触、T165 既有 e2e 适配、T166 树瘦身新增 6 条、T167 交互元素动态 testid、T168 三层【编辑】、**T163 全量回归 + 收官总结**）。收官总结见 `specs/12.8-baseline-ui-polish/收官总结.md`
 - [x] 12.9-llm-task-progress (长耗时 AI 任务的进度反馈) —— **已收官**（T169 ~ T175 全部完成：T169 推导引擎补 `on_chapter` 回调 + 进度增量统计、T170 进度存储模块 `app/common/progress.py` + 服务层接线、T171 进度读接口 `GET .../derive/progress`、T172 前端进度日志组件、T173 推导弹窗接入 2 秒轮询、T174 e2e 前台核对 3 条、**T175 全量回归 + 红线复核 + 收官总结**）。收官总结见 `specs/12.9-llm-task-progress/收官总结.md`
 - [x] 12.10-incremental-match-fix (增量分析「瞎认亲戚」与目标裸 ID + 真实环境抗压) —— **已收官**（T176 ~ T181.5 + T182 全部完成：T176 审核生效集合过度排除修复、T177 Prompt 6 条硬约束 + 清单规模摘要、T178 落库前三条防呆 + 截图场景 golden、T179 后端联表出目标名（读时注入）、T180 前端只显示业务名、T181 e2e 锁定 + **真实模型验证**、**T181.5 单章容错 + 引用图超时/限流优雅降级 + 迁移 `0031`**、**T182 全量回归 + 16 条红线复核 + 收官总结**）。收官总结见 `specs/12.10-incremental-match-fix/收官总结.md`
+- [x] 12.11-thinking-disable (推理模型思维链撑爆超时，引用图分析 504) —— **已收官**（T183 ~ T187 全部完成：T183 provider 支持关闭思维链 + `max_tokens`（按模型族分派参数）、T184 `llm_providers` 加两列 + 迁移 `0032`（双库升降级）、T185 配置接口与工厂透传、T186 前端配置面板开关 + 输出上界、**T187 4 模块链路核对 + 真实模型「关 vs 开」对比（504/60.92s → 200/6.59s）+ 全量回归 + 收官总结**）。收官总结见 `specs/12.11-thinking-disable/收官总结.md`
 
 ## 3. 当前冲刺任务（⚠️ 务必先做这个）
 
-**当前目标**：12.10 增量分析「瞎认亲戚」与目标裸 ID + 真实环境抗压 —— **T176 ~ T181.5 + T182 全部完成，本期收官**。
+**当前目标**：12.11 推理模型思维链撑爆超时（引用图分析 504）—— **T183 ~ T187 全部完成，本期收官**。
 
-**收官验证（T182 实跑，2026-12-02）**：后端全量 **1719 passed**（exit 0，540.94s，干净库 `aitest_copilot_clean`）、
-e2e 全量 **99 passed**（exit 0，350.14s；98 基线 + 本期 1）、`npm run build` 通过、
-`npm run lint` **36 warnings / 0 errors**（**整期零新增**）、迁移 head **`0031`**（31 个文件，**新增 1 个**）。
-**16 条红线逐条自证全过**（详见 `specs/12.10-incremental-match-fix/收官总结.md` §6）。
-**真实模型验证**：MiniMax-M3 跑事故场景 → `conclusion_count=0`、`code=INCREMENTAL_MATCH_UNRELATED`。
-收官文档：`specs/12.10-incremental-match-fix/收官总结.md`。
+**收官验证（T187 实跑，2026-12-02）**：后端全量 **1768 passed**（收集 1769 / 1 deselected / exit 0，
+干净库 `aitest_copilot_clean`，**串行**；较 12.10 基线 +49）、e2e 全量 **99 passed**（exit 0，380.85s）、
+`npm run build` 通过、`npm run lint` **36 warnings / 0 errors**（**整期零新增**）、
+迁移 head **`0032`**（32 个文件，**新增 1 个**），开发库 / 干净库双库升降级往返通过。
+**10 条红线逐条自证全过**（详见 `specs/12.11-thinking-disable/收官总结.md` §7）。
 
-> **下一期建议**：① **按章节筛选候选**（真实数据 66 条目标已触发截断，很迫切）；
-> ② **后端全量 pytest 切到专用测试库**（本期实测：手工点几下真实功能就会让 11 条全局行数断言变红）；
-> ③ 第二遍 / 产出的单章容错（本期只修了第一遍）。
-> 详见收官总结 §11。
+**真实模型「关 vs 开」对比（MiniMax-M3，事故现场 项目 152464 / 文档 70865 / 版本 74910）**：
+
+| 开关 | HTTP | 耗时 | 留痕 latency | 产出 |
+|---|---|---|---|---|
+| 关（原配置） | **504** | **60.92s** | 60859ms `LLM_TIMEOUT` | — |
+| **开（本期修复）** | **200** | **6.59s** | 6530ms `succeeded` | **17 条引用关系**（带 rationale） |
+
+**4 模块链路核对**（用户点名要求）：需求推导 / 流程反推 / 增量分析 / 测试点分析 /
+用例生成 / 章节引用图 —— 6 个入口**全部** `Depends(get_provider)`；
+`app/` 下只有 2 处构造 `OpenAICompatProvider`（工厂 + 连通性测试），
+**没有任何引擎自己造 provider** → **开关全局生效**。新增 7 条结构防呆测试钉住这条约束。
+
+收官文档：`specs/12.11-thinking-disable/收官总结.md`。
+
+> **下一期建议**：① 按章节筛选候选（12.10 遗留，真实数据 66 条目标已触发截断）；
+> ② 后端全量 pytest 切到专用测试库（**本期再次踩到**：`-n auto` 并发压同一库会 Deadlock）；
+> ③ 引用图分析改逐章 / 分块调用（本期只治了「思维链太长」，没治「整篇一次权衡」）。
+> 详见收官总结 §10。
+
+---
+
+### 上一期：12.10 增量分析修复（已收官 2026-12-02）
 
 **本期是用户 2026-12-02 提出、2026-12-02 收官的一整期**（根因 BUG 修复 + 真实环境抗压）：
 
@@ -550,12 +568,12 @@ e2e `-k "baseline"` **35 passed**（60 deselected）、`-k "derive or process_ba
 
 | 项 | 值 |
 |---|---|
-| 后端全量 pytest | **1719 条**（12.9 期收官 1653 + 12.10 期 66：T176 的 5 + T177 的 14 + T178 的 28 + T179 的 6 + T181.5 的 13）；**12.10 收官实跑 1719 passed / 100 deselected / exit 0 / 540.94s**（干净库 `aitest_copilot_clean`；唯一 deselect 的是 `test_config.py::test_reads_from_env_file`——它依赖 `DB_DSN` 环境变量缺失，属既有测试的环境依赖缺陷，与本期无关） |
-| e2e | **99 条**（98 基线 + 12.10 期 1 条：`test_incremental_match_fix_ui`），一条命令 `.\.venv\Scripts\python.exe scripts\run_e2e.py`（8001/5174 + `aitest_copilot_e2e`）；**12.10 收官实跑 99 passed / exit 0 / 350.14s** |
+| 后端全量 pytest | **1768 条**（12.10 期收官 1719 + 12.11 期 49：T183 的 19 + T184 的 4 + T185 的 15 + T187 的 7 + 既有补漏 4）；**12.11 收官实跑 1768 passed / 1 deselected / exit 0**（干净库 `aitest_copilot_clean`，**串行**；唯一 deselect 的是 `test_config.py::test_reads_from_env_file`——它依赖 `DB_DSN` 环境变量缺失，属既有测试的环境依赖缺陷，与本期无关）。**⚠ 必须串行**：`-n auto` 会 Deadlock（多 worker 压同一库） |
+| e2e | **99 条**（98 基线 + 12.10 期 1 条：`test_incremental_match_fix_ui`；12.11 期**零新增**——配置面板开关是纯表单字段，往返已由后端单测覆盖），一条命令 `.\.venv\Scripts\python.exe scripts\run_e2e.py`（8001/5174 + `aitest_copilot_e2e`）；**12.11 收官实跑 99 passed / exit 0 / 380.85s** |
 | 前端构建 / Lint | `npm run build`（`web/`）；`npm run lint` **0 errors / 36 warnings**（36 条全是既有的 `react(set-state-in-effect)`，12.10 期零新增） |
 | 开跑前自检 | `.\.venv\Scripts\python.exe scripts\dev_check.py`（跑 e2e 时加 `--expect-db e2e`） |
 | 账号 | `admin` / `Admin12345` |
-| 迁移 head | **`0031`**（06 期 T84 建 `0017`；`0018` 免审核开关；`0019` 第一遍模板修正；04 补期 `0020` 推导 / `0021` 分点审核；07 期 T99 建 `0022` 测试点；08 期 T105 建 `0023` 测试用例；09 期 T111 建 `0024` 自动化三表 + 清除原因枚举修正；10 期 T117 建 `0025` 流程基线四表 + 模板 CHECK 扩枚举；12 期 T129 建 `0026` 引用图 `source` 扩 `'ai'`、T130 建 `0027` 模板与留痕 `task_type` 扩枚举 + 播种「章节引用图·AI 引用分析」模板；12.5 期 T137 建 `0028` 引用图加 `status` 与 `rationale` 两列 + `ck_chlinks_status`；12.7 期 T151 建 `0029` 基线四表各加三列（`ui_elements` / `constraints` / `expected_results`）、`0030` 推导模板输出契约升级 + `version_no` +1；**12.10 期 T181.5 建 `0031` 增量分析 `status` 扩 `'partial'`（单章容错）**） |
+| 迁移 head | **`0032`**（06 期 T84 建 `0017`；`0018` 免审核开关；`0019` 第一遍模板修正；04 补期 `0020` 推导 / `0021` 分点审核；07 期 T99 建 `0022` 测试点；08 期 T105 建 `0023` 测试用例；09 期 T111 建 `0024` 自动化三表 + 清除原因枚举修正；10 期 T117 建 `0025` 流程基线四表 + 模板 CHECK 扩枚举；12 期 T129 建 `0026` 引用图 `source` 扩 `'ai'`、T130 建 `0027` 模板与留痕 `task_type` 扩枚举 + 播种「章节引用图·AI 引用分析」模板；12.5 期 T137 建 `0028` 引用图加 `status` 与 `rationale` 两列 + `ck_chlinks_status`；12.7 期 T151 建 `0029` 基线四表各加三列（`ui_elements` / `constraints` / `expected_results`）、`0030` 推导模板输出契约升级 + `version_no` +1；12.10 期 T181.5 建 `0031` 增量分析 `status` 扩 `'partial'`（单章容错）；**12.11 期 T184 建 `0032` `llm_providers` 加 `disable_thinking`（TINYINT NOT NULL DEFAULT 0）与 `max_tokens`（INT UNSIGNED NULL）两列**） |
 | 项目详情 Tab | **8 个**（概览 / 文档 / 基线管理 / 增量分析 / 测试点 / 测试用例 / 自动化执行 / 成员）——**「基线管理」内含二级子菜单**（「功能基线」/「流程基线」），**「成员」内含二级子菜单**（「成员列表」/「加入申请」）；「版本快照」并入「文档」Tab 内的卡片 |
 | 流程基线数据 | 四张表 `process_baselines` / `process_baseline_steps` / `process_baseline_links` / `process_baseline_revisions`；**开发库当前均为 0 行**（本期只做能力落地，没往开发库塞业务数据；数据由用户自己建） |
 | 截图目录 | 仓库根 `.screenshots/`（`E2E_SCREENSHOT_DIR` 可覆盖） |
@@ -1683,8 +1701,77 @@ app/process_baselines/ app/common/errors.py` **输出为空**；后端改动面
 
 **待办**：T163 收尾已完成（全量 pytest / 全量 e2e / 红线 diff 复核 / `收官总结.md`）。
 
+## 5.23 12.11 期 · T183 ~ T187 推理模型思维链导致引用图分析 504（2026-12-02 收官）
+
+**用户起点**：实测「章节引用图 AI 一键分析」报 504，后端日志
+`POST .../links/analyze HTTP/1.1" 504 Gateway Timeout`，`llm_run_logs` 连续 8 次
+`LLM_TIMEOUT` / `latency≈60s` / `call_count=1`。
+
+**根因（不是模型慢、不是 prompt 大、不是网络）**：
+
+| 观测 | 数值 | 推论 |
+|---|---|---|
+| 15k 字输入 | **2.7 秒** | 输入再大也不慢 |
+| 真实引用图 prompt（仅 3885 字符） | **54 秒**，输出 27359 字符 | **时间在输出上** |
+| 流式首 token | 2.1 秒 | 没卡在连接 / 排队 |
+| `max_tokens=2000` 的输出 | 9408 字符，**100% 是 `<think>`** | **思维链吃光预算** |
+| 加 `thinking:{"type":"disabled"}` | **5.7 秒** + 15 条引用 | 决定性验证 |
+
+**为什么引用图超时、增量分析不超时**：增量分析**逐章**调用（单次输出小），
+引用图是**整篇一次**调用（29 章、5273 字，要权衡 29×29 种关系）。
+
+**五个 Task**
+
+| Task | 内容 | 验证 |
+|---|---|---|
+| T183 | `OpenAICompatProvider` 加 `disable_thinking` / `max_tokens` 两个**可选**参数；`thinking_disabled_params()` **按模型族分派**（minimax/abab → `thinking`；qwen3/deepseek-r1 → `enable_thinking`；gpt-oss → `reasoning_effort`；**匹配不到什么都不注入**，因为发错参数会 400） | 49 → 201 passed |
+| T184 | `llm_providers` 加 `disable_thinking`（`TINYINT NOT NULL DEFAULT 0`）+ `max_tokens`（`INT UNSIGNED NULL`）+ 迁移 `0032` | 双库升降级往返；205 passed |
+| T185 | 配置接口与 `from_config` 透传；`max_tokens` **三态**（不传 / 传值 / 传 null 清空） | 220 passed |
+| T186 | 前端面板加「关闭思维链」Switch + 「输出 token 上界」；**拆出 `llmProviderColumns.tsx`** 压住 400 行阈值（394 → 326） | build / lint 0 errors / e2e 99 |
+| **T187** | **4 模块链路核对** + 真实模型「关 vs 开」对比 + 全量回归 + 文档 | 见下 |
+
+**用户点名要求的 4 模块链路核对**：需求推导 / 流程反推 / 增量分析 / 测试点 / 用例生成 /
+章节引用图 —— **6 个入口全部 `Depends(get_provider)`**；`app/` 下只有 2 处构造
+`OpenAICompatProvider`（工厂 + 连通性测试），**没有任何引擎自己造 provider**。
+新增 `tests/llm/test_provider_single_entry.py`（7 条）把这条约束钉住：
+① 源码扫描白名单；②~⑦ 6 个业务入口必须收 `provider` 参数。
+
+**真实模型「关 vs 开」对比**（MiniMax-M3，项目 152464 / 文档 70865 / 版本 74910）：
+
+| 开关 | HTTP | 耗时 | 留痕 | 产出 |
+|---|---|---|---|---|
+| 关 | **504** | **60.92s** | 60859ms `LLM_TIMEOUT` | — |
+| **开** | **200** | **6.59s** | 6530ms `succeeded` | **17 条引用关系**（带 rationale） |
+
+提升 **9.2 倍**；验证后已把配置恢复为 0（用户原状）。
+
+**三个关键决策**：① 思维链参数**按模型族分派**，匹配不到不注入（宁可慢也不能 400）；
+② `max_tokens` **不自动套兜底值**（用户要求「不传就保持原样」，`DEFAULT_MAX_TOKENS` 只是导出常量）；
+③ 默认值取「**关**」（用户拍板），数据库列 / `ProviderCreate` / 前端表单**三层统一**。
+
+**踩坑**：`-n auto` 并行跑全量会 `Deadlock` / `SAVEPOINT does not exist`（多 worker 压同一库）
+→ 全量改**串行**；`openai_compat.py` 同时承载 12.10 与 12.11 改动 → 先补 12.10 收官 commit
+再按 hunk 切 T183；FastAPI `_IncludedRouter` 让路由内省失效 → 结构测试改「源码扫描 + 签名断言」。
+
+收官文档：`specs/12.11-thinking-disable/收官总结.md`。
+
 ## 6. 待办（不属当前冲刺，等用户点头再做）
 
+- [x] **【推理模型思维链撑爆超时（引用图分析 504）】**（2026-12-02 用户提出，
+      **已由 12.11 期 T183 ~ T187 全部落地**）
+  - **状态**：**已收官**（2026-12-02）。规格与收官文档见 `specs/12.11-thinking-disable/`
+    （`spec.md` AC-296 ~ AC-300 / `plan.md` / `tasks.md` / `收官总结.md`）。
+    **裁决由用户拍板**：关闭思维链默认「**关**」（普通模型不需要；推理模型由用户主动开）。
+  - **根因**：MiniMax-M3 是推理模型，`<think>` 思维链烧光 60 秒预算——
+    3885 字符的 prompt 输出 27359 字符，其中 99% 是思维链，JSON 一个字没写。
+    **不是模型慢**（15k 字输入 2.7 秒）、**不是 prompt 大**、**不是网络**。
+  - **已落地**：provider 加两个可选参数 + 按模型族分派关思维链参数（T183）
+    → `llm_providers` 加两列 + 迁移 `0032`（T184）→ 配置接口与工厂透传（T185）
+    → 前端面板开关 + 输出上界（T186）→ **4 模块链路核对 + 真实模型「关 vs 开」对比
+    （504/60.92s → 200/6.59s，产出 17 条引用关系）** + 全量回归（T187）。
+  - **后续期**：① 按章节筛选候选（12.10 遗留）；② 后端全量 pytest 切专用测试库
+    （本期再次踩到 `-n auto` Deadlock）；③ 引用图改逐章 / 分块调用（本期只治了思维链长度，
+    没治「整篇一次权衡」）；④ 按任务类型分别配置思维链。详见收官总结 §10。
 - [x] **【增量分析「瞎认亲戚」与目标裸 ID + 真实环境抗压】**（2026-12-02 用户提出，
       **已由 12.10 期 T176 ~ T181.5 + T182 全部落地**）
   - **状态**：**已收官**（2026-12-02）。规格与收官文档见 `specs/12.10-incremental-match-fix/`

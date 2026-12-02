@@ -172,41 +172,36 @@ cd web; npm run build; npm run lint
 
 ---
 
-### T187 · 真实模型验证 + 全量回归 + 文档回填
+### T187 · 4 模块链路核对 + 真实模型验证 + 全量回归 + 文档回填
 
 **前置**：T183 ~ T186 全部完成。
 
-**产出（3 个文件）**
+**产出（4 个文件）**
 
 | 文件 | 动作 | 内容 |
 |---|---|---|
+| `tests/llm/test_provider_single_entry.py` | **新建** | 「全局只有一个 provider 入口」结构防呆：源码扫描 + 6 个业务入口签名断言（7 条） |
 | `PROGRESS.md` | 改 | §2 新增条目、§3 当前冲刺切 12.11、§4 条数更新、§5.x 收尾记录、§6 待办勾选 |
 | `specs/验证约定.md` | 改 | §1 条数更新 |
-| `specs/12.11-thinking-disable/收官总结.md` | **新建** | 根因复盘 / AC 矩阵 / 验证记录 / 踩坑 |
+| `specs/12.11-thinking-disable/收官总结.md` | **新建** | 根因复盘 / AC 矩阵 / 链路核对 / 验证记录 / 踩坑 |
 
-**验证命令**
-
-```powershell
-# 真实模型验证（手工，用开发库的 MiniMax 配置）
-.\.venv\Scripts\python.exe scripts\probe_thinking.py    # 临时脚本，跑完删
-# 后端全量（干净库）
-$env:DB_DSN="mysql+pymysql://aitest:aitestpass123@127.0.0.1:3306/aitest_copilot_clean?charset=utf8mb4"
-.\.venv\Scripts\python.exe -m pytest -m 'not e2e' --tb=no -q --deselect tests/test_config.py::test_reads_from_env_file
-Remove-Item Env:\DB_DSN
-cd web; npm run build; npm run lint
-.\.venv\Scripts\python.exe scripts\run_e2e.py
-.\.venv\Scripts\python.exe -m alembic heads
-```
+**用户追加要求（2026-12-02）**：先核对「需求推导 / 增量分析 / 测试点 / 用例生成」
+4 个模块是否都复用 06 期的 `get_provider()` 工厂——
+只有都走工厂，配置里的开关才会全局生效。
 
 **实跑核对点**
 
 | # | 核对 | 期望 |
 |---|---|---|
-| 1 | **真实模型**：引用图分析 | **不再 504**；`llm_run_logs` 里 `status='succeeded'`、`latency_ms` 从 60000 降到 **< 10000** |
-| 2 | 后端全量 | ≥ 1719 且全绿 |
-| 3 | e2e | ≥ 99 且全绿 |
-| 4 | 迁移 head | `0032 (head)` |
-| 5 | 9 条红线 | 逐条自证全过 |
+| 1 | **4 模块链路** | 6 个入口全是 `Depends(get_provider)`；`app/` 下除工厂外**零处**构造 provider |
+| 2 | **真实模型**：引用图分析 | 关 → 复现 504（~60s）；开 → **6 秒级成功**，① 不再 504；`llm_run_logs` 里 `status='succeeded'`、`latency_ms` 从 60000 降到 **< 10000** |
+| 3 | 后端全量 | ≥ 1719 且全绿 |
+| 4 | e2e | ≥ 99 且全绿 |
+| 5 | 迁移 head | `0032 (head)` |
+| 6 | 10 条红线 | 逐条自证全过 |
+
+> **后端全量必须串行跑**：`-n auto` 会让多个 worker 压同一个 MySQL 库，
+> 出现 `(1213) Deadlock` / `(1305) SAVEPOINT does not exist`——与业务代码无关。
 
 ---
 
