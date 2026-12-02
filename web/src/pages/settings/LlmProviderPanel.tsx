@@ -10,10 +10,8 @@ import {
   Space,
   Switch,
   Table,
-  Tag,
   Typography,
 } from 'antd'
-import type { ColumnsType } from 'antd/es/table'
 
 import {
   createLlmProvider,
@@ -23,6 +21,7 @@ import {
 } from '../../api'
 import type { LlmProvider, LlmProviderPayload } from '../../api'
 import { errorMessage } from '../../api/client'
+import { buildProviderColumns } from './llmProviderColumns'
 
 interface FormValues {
   name: string
@@ -32,6 +31,9 @@ interface FormValues {
   timeout_seconds: number
   status: 'active' | 'disabled'
   is_default: boolean
+  // 12.11 期：关闭推理模型的思维链（默认关）与输出 token 上界（null = 不限制）
+  disable_thinking: boolean
+  max_tokens: number | null
 }
 
 const DEFAULT_VALUES: FormValues = {
@@ -42,11 +44,9 @@ const DEFAULT_VALUES: FormValues = {
   timeout_seconds: 60,
   status: 'active',
   is_default: false,
-}
-
-const STATUS_LABELS: Record<string, string> = {
-  active: '启用',
-  disabled: '已停用',
+  // **与后端默认值保持一致（都是关）**：不一致会出现「前端没勾、实际存了 1」
+  disable_thinking: false,
+  max_tokens: null,
 }
 
 export default function LlmProviderPanel() {
@@ -93,6 +93,8 @@ export default function LlmProviderPanel() {
       timeout_seconds: row.timeout_seconds,
       status: row.status,
       is_default: row.is_default,
+      disable_thinking: row.disable_thinking,
+      max_tokens: row.max_tokens,
     })
     setOpen(true)
   }
@@ -116,6 +118,11 @@ export default function LlmProviderPanel() {
       timeout_seconds: values.timeout_seconds,
       status: values.status,
       is_default: values.is_default,
+      disable_thinking: values.disable_thinking,
+      // **清空输入框 → 显式传 null**（= 回到不限制）。
+      // 传 undefined 会被 JSON.stringify 丢掉，后端当成「没传」而不做修改——
+      // 那样用户就永远清不掉上界。
+      max_tokens: values.max_tokens ?? null,
     }
     if (values.api_key?.trim()) {
       payload.api_key = values.api_key
@@ -170,111 +177,15 @@ export default function LlmProviderPanel() {
     }
   }
 
-  const columns: ColumnsType<LlmProvider> = [
-    {
-      title: '名称',
-      dataIndex: 'name',
-      render: (name: string, row) => (
-        <Space size={4}>
-          <Typography.Text data-testid={`llm-provider-name-${row.id}`}>{name}</Typography.Text>
-          {row.is_default ? <Tag color="gold">默认</Tag> : null}
-        </Space>
-      ),
-    },
-    {
-      title: '接口地址 / 模型',
-      key: 'endpoint',
-      render: (_: unknown, row) => (
-        <span>
-          {row.base_url}
-          <br />
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            {row.model}
-          </Typography.Text>
-        </span>
-      ),
-    },
-    {
-      title: 'API Key',
-      dataIndex: 'api_key_masked',
-      width: 150,
-      render: (masked: string, row) => (
-        <Typography.Text code data-testid={`llm-provider-masked-${row.id}`}>
-          {masked}
-        </Typography.Text>
-      ),
-    },
-    {
-      title: '超时',
-      dataIndex: 'timeout_seconds',
-      width: 90,
-      render: (value: number) => `${value} 秒`,
-    },
-    {
-      title: '状态',
-      dataIndex: 'status',
-      width: 100,
-      render: (status: string) => (
-        <Tag color={status === 'active' ? 'success' : 'default'}>
-          {STATUS_LABELS[status] ?? status}
-        </Tag>
-      ),
-    },
-    {
-      title: '最近测试',
-      key: 'last_test',
-      width: 170,
-      render: (_: unknown, row) => {
-        if (!row.last_test_status) {
-          return <Typography.Text type="secondary">未测试</Typography.Text>
-        }
-        const failed = row.last_test_status === 'failed'
-        return (
-          <span data-testid={`llm-provider-last-test-${row.id}`}>
-            <Tag color={failed ? 'error' : 'success'}>{failed ? '失败' : '正常'}</Tag>
-            <Typography.Text type={failed ? 'danger' : 'secondary'} style={{ fontSize: 12 }}>
-              {failed ? row.last_test_error ?? '—' : '—'}
-            </Typography.Text>
-          </span>
-        )
-      },
-    },
-    {
-      title: '操作',
-      key: 'actions',
-      width: 260,
-      render: (_: unknown, row) => (
-        <Space size={4}>
-          <Button
-            size="small"
-            data-testid={`llm-provider-edit-${row.id}`}
-            onClick={() => openEdit(row)}
-          >
-            编辑
-          </Button>
-          <Button
-            size="small"
-            loading={testingId === row.id}
-            data-testid={`llm-provider-test-${row.id}`}
-            onClick={() => runTest(row)}
-          >
-            测试连通性
-          </Button>
-          {row.is_default ? null : (
-            <Button
-              size="small"
-              type="link"
-              loading={defaultingId === row.id}
-              data-testid={`llm-provider-default-${row.id}`}
-              onClick={() => makeDefault(row)}
-            >
-              设为默认
-            </Button>
-          )}
-        </Space>
-      ),
-    },
-  ]
+  // 列定义在 `llmProviderColumns.tsx`——纯渲染逻辑，抽出去压住 400 行阈值；
+  // 状态（testingId / defaultingId）与事件仍在主文件编排，通过 handlers 传入。
+  const columns = buildProviderColumns({
+    testingId,
+    defaultingId,
+    onEdit: openEdit,
+    onTest: runTest,
+    onMakeDefault: makeDefault,
+  })
 
   return (
     <div>
@@ -368,6 +279,27 @@ export default function LlmProviderPanel() {
               max={300}
               style={{ width: '100%' }}
               data-testid="llm-provider-form-timeout"
+            />
+          </Form.Item>
+          <Form.Item
+            name="disable_thinking"
+            label="关闭思维链"
+            valuePropName="checked"
+            extra="推理模型（MiniMax-M3 / DeepSeek-R1 等）做结构化抽取时建议开启，否则思维链会撑爆超时。普通模型无需开启。"
+          >
+            <Switch data-testid="llm-provider-form-thinking" />
+          </Form.Item>
+          <Form.Item
+            name="max_tokens"
+            label="输出 token 上界"
+            extra="留空表示不限制。设置后能防止单次输出失控烧光超时预算。"
+          >
+            <InputNumber
+              min={1}
+              precision={0}
+              style={{ width: '100%' }}
+              placeholder="留空 = 不限制"
+              data-testid="llm-provider-form-max-tokens"
             />
           </Form.Item>
           <Form.Item name="status" label="状态">

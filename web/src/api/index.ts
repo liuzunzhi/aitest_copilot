@@ -1632,6 +1632,10 @@ export interface LlmProvider {
   timeout_seconds: number
   status: LlmProviderStatus
   is_default: boolean
+  /** 12.11 期：关闭推理模型的思维链。后端默认关。 */
+  disable_thinking: boolean
+  /** 12.11 期：输出 token 上界。`null` = 不限制。 */
+  max_tokens: number | null
   last_test_status: 'succeeded' | 'failed' | null
   last_test_at: string | null
   last_test_error: string | null
@@ -1648,6 +1652,10 @@ export interface LlmProviderPayload {
   timeout_seconds?: number
   status?: LlmProviderStatus
   is_default?: boolean
+  /** 12.11 期：不传 = 不动；新建时后端默认关。 */
+  disable_thinking?: boolean
+  /** 12.11 期：**显式传 `null` 才会清空上界**（不传 = 保持原值）。 */
+  max_tokens?: number | null
 }
 
 export interface LlmProviderTestResult {

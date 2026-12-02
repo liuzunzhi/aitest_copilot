@@ -141,12 +141,18 @@
 
 **前置**：T185 完成。
 
-**产出（2 个文件）**
+**产出（3 个文件）**
 
 | 文件 | 动作 | 内容 |
 |---|---|---|
-| `web/src/api/index.ts` | 改 | `LlmProvider` / `LlmProviderPayload` 各加 `disable_thinking` |
-| `web/src/pages/settings/LlmProviderPanel.tsx` | 改 | 表单加 `Switch` + `max_tokens` 数字输入；`extra` 说明「推理模型（MiniMax-M3 / DeepSeek-R1 等）做结构化抽取时建议开启，否则思维链会撑爆超时」；表格加两列；`DEFAULT_VALUES.disable_thinking = false` |
+| `web/src/api/index.ts` | 改 | `LlmProvider` / `LlmProviderPayload` 各加 `disable_thinking` / `max_tokens` |
+| `web/src/pages/settings/llmProviderColumns.tsx` | **新建** | 表格列定义（纯渲染子组件）——原有 7 列原样搬运 + 新增「思维链」「输出上界」两列；`data-testid` **逐字不变** |
+| `web/src/pages/settings/LlmProviderPanel.tsx` | 改 | 表单加 `Switch` + `max_tokens` 数字输入；`DEFAULT_VALUES` 两字段；`openEdit` 回显；`submit` 组 payload |
+
+> **为什么多拆一个文件**：面板已 **394 行**，加两列 + 两个表单项会破 `specs/验证约定.md` §4.4 的 400 行阈值。
+> 按约定「优先拆分纯渲染子组件或常量，状态与事件编排保留在主文件」，
+> 把列定义抽成 `buildProviderColumns(handlers)`——状态（`testingId` / `defaultingId`）与事件仍在主文件。
+> 结果：主文件 **394 → 326 行**。
 
 **验证命令**
 
@@ -160,7 +166,9 @@ cd web; npm run build; npm run lint
 |---|---|---|
 | 1 | build | 通过 |
 | 2 | lint | `0 errors / 36 warnings`（零新增） |
-| 3 | 表单默认值 | 与后端一致（**都默认开**） |
+| 3 | 表单默认值 | 与后端一致（**都默认关**） |
+| 4 | 组件行数 | 主文件 < 400 行（394 → 326） |
+| 5 | 既有 e2e | LLM 设置页零破坏（`data-testid` 逐字不变） |
 
 ---
 
@@ -305,6 +313,25 @@ cd web; npm run build; npm run lint
 | 4 | 不引入前端测试框架 | 未碰 `web/` | ✅ |
 | 5 | 新建不传时行为与改造前一致 | `test_ac_300_create_without_field_defaults_to_off` + `test_factory_defaults_to_off_and_unlimited` | ✅ |
 
+**T186 实跑**：
+
+| Task | 命令 | 实跑结果 | 时间 | 备注 |
+|---|---|---|---|---|
+| **T186** | `npm run build` | **通过**（3228 modules，2.66s） | 2026-12-02 | 仅有既有的 chunk > 500kB 警告 |
+| **T186** | `npm run lint` | **0 errors / 36 warnings** | 2026-12-02 | 与基线一致，**零新增** |
+| **T186** | `python scripts/run_e2e.py` | **99 passed** / exit 0 / 385.83s | 2026-12-02 | e2e 库先升到 `0032`；全量含 `test_llm_settings_ui.py` |
+| **T186** | 行数 | `LlmProviderPanel.tsx` **394 → 326** | 2026-12-02 | 拆出 `llmProviderColumns.tsx`（纯渲染） |
+
+**T186 红线自证**：
+
+| # | 红线 | 怎么验 | 结果 |
+|---|---|---|---|
+| 1 | 不引入前端测试框架 | `git diff web/package.json` | **空** |
+| 2 | `data-testid` 不变 | 列定义逐字搬运，只新增 `llm-provider-thinking-*` / `llm-provider-max-tokens-*` | ✅ |
+| 3 | 组件 < 400 行 | 326 行 | ✅ |
+| 4 | 前后端默认值一致 | 前端 `DEFAULT_VALUES.disable_thinking = false`，后端 `bool = False` | ✅ |
+| 5 | 不越界拆其它组件 | 只拆了本次要改的列定义 | ✅ |
+
 ---
 
 ## 6. 实施中调整的地方
@@ -323,3 +350,5 @@ cd web; npm run build; npm run lint
 | 10 | T185 产出 3 个文件 | 实际 **5 个**（多出 `openai_compat.from_config` 与测试） | `from_config` 是「配置行 → provider 实例」的唯一入口，不透传等于开关存了也不生效 |
 | 11 | `max_tokens` 更新用 `payload.get()` 判断 | 改用 `if "max_tokens" in payload` | `get()` 无法区分「不传」与「显式传 null」；后者是**清空上界**这个有效动作 |
 | 12 | 给 `max_tokens` 设上界 | **不设上界**，只校验正整数 | 各家模型上界 4k~128k 不等，平台侧写死会误伤大上下文模型 |
+| 13 | T186 产出 2 个文件 | 实际 **3 个**（多拆 `llmProviderColumns.tsx`） | 面板已 394 行，加两列 + 两个表单项必破 400 行阈值；按 `验证约定.md` §4.4 拆纯渲染子组件 |
+| 14 | 前端 `max_tokens` 清空时传 `undefined` | 改为 `values.max_tokens ?? null`（**显式传 null**） | `undefined` 会被 `JSON.stringify` 丢掉，后端当成「没传」→ 用户永远清不掉上界 |
