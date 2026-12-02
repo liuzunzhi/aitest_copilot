@@ -9,6 +9,7 @@
 """
 
 import json
+import logging
 from collections.abc import Callable
 from datetime import datetime, timezone
 
@@ -20,6 +21,7 @@ from app.baselines import derive as derive_engine
 from app.baselines.constants import CLEAR_REASONS, LABEL_TYPES
 from app.baselines.references import snapshot_references
 from app.baselines.schemas import trace_fields_in
+from app.common import progress as progress_store
 from app.common.audit import write_audit
 from app.common.config import get_settings
 from app.common.deps import SYSTEM_ADMIN
@@ -98,6 +100,9 @@ from app.models.user import User
 #
 # 之所以不放在本模块：`service.py` import 了 `schemas.py`，
 # 让 `schemas.py` 反向 import 本模块会形成**循环导入**。
+
+
+logger = logging.getLogger(__name__)
 
 
 def _now() -> datetime:
@@ -2505,6 +2510,33 @@ def _persist_candidates(
     return counts
 
 
+def _finish_progress(
+    task_id: str | None,
+    *,
+    project_id: int,
+    status: str,
+    error_code: str | None = None,
+    error_message: str | None = None,
+) -> None:
+    """写进度的终态。**没传 task_id 就什么都不做**。
+
+    进度写在进程内存里，写失败**绝不能影响推导本身**——
+    所以这里吞掉异常只记日志。
+    """
+    if not task_id:
+        return
+    try:
+        progress_store.finish(
+            task_id,
+            project_id=project_id,
+            status=status,
+            error_code=error_code,
+            error_message=error_message,
+        )
+    except Exception:  # noqa: BLE001 - 进度写不进去不能拖垮推导
+        logger.warning("写进度终态失败：task_id=%s", task_id, exc_info=True)
+
+
 def run_document_derive(
     session: Session,
     *,
@@ -2514,11 +2546,17 @@ def run_document_derive(
     document_version_id: int,
     template_id: int,
     provider: LLMProvider,
+    progress_task_id: str | None = None,
 ) -> BaselineDerive:
     """发起一次推导（同步跑完）。
 
     校验顺序固定：项目（404/409/403）→ 文档（404）→ 版本（404/400）
     → 模板（400）。失败只留痕在 `baseline_derives`，不写审计。
+
+    **12.9 期**：`progress_task_id` 非空时，把章节进度写进
+    `app/common/progress.py`（**进程内存**，不碰业务事务）。
+    整次推导仍是**一个事务**，commit 位置不变——
+    「推导失败整批回滚」的语义**零变化**。
     """
     _ensure_writable_project(session, project_id)
     _ensure_admin(session, project_id=project_id, actor=actor)
@@ -2565,6 +2603,35 @@ def run_document_derive(
         session, project_id=project_id, max_chars=limit
     )
 
+    # 12.9 期：进度走**独立**存储（进程内存），与业务事务彻底解耦。
+    # 写进 `baseline_derives` 是不可行的——整次推导一个事务，
+    # 未提交的数据轮询接口在 REPEATABLE-READ 下读不到。
+    on_chapter = None
+    if progress_task_id:
+        progress_store.start(
+            progress_task_id,
+            task_type="baseline_derive",
+            project_id=project_id,
+            total=len(derive_engine.flatten_chapters(chapters)),
+        )
+
+        def on_chapter(progress: derive_engine.ChapterProgress) -> None:
+            """每章处理完更新进度。**只写内存，不碰业务 session。**"""
+            progress_store.update(
+                progress_task_id,
+                project_id=project_id,
+                line=progress_store.ProgressLogLine(
+                    index=progress.index,
+                    total=progress.total,
+                    title=progress.title,
+                    level=progress.level,
+                    new_modules=progress.new_modules,
+                    new_functions=progress.new_functions,
+                    new_points=progress.new_points,
+                    skipped_reason=progress.skipped_reason,
+                ),
+            )
+
     try:
         result = derive_engine.run_derive(
             provider=provider,
@@ -2574,15 +2641,30 @@ def run_document_derive(
             chapters=chapters,
             existing_brief=existing_brief,
             max_chars=limit,
+            on_chapter=on_chapter,
         )
     except AppError as exc:
         _mark_derive_failed(
             session, derive, code=exc.code, message=exc.message
         )
+        _finish_progress(
+            progress_task_id,
+            project_id=project_id,
+            status=progress_store.STATUS_FAILED,
+            error_code=exc.code,
+            error_message=exc.message,
+        )
         raise
     except Exception as exc:  # provider 抛任何异常都算调用失败
         message = f"推导模型调用失败：{exc}"
         _mark_derive_failed(session, derive, code="LLM_CALL_FAILED", message=message)
+        _finish_progress(
+            progress_task_id,
+            project_id=project_id,
+            status=progress_store.STATUS_FAILED,
+            error_code="LLM_CALL_FAILED",
+            error_message=message,
+        )
         raise LLMCallFailed(message) from exc
 
     counts = _persist_candidates(
@@ -2601,6 +2683,12 @@ def run_document_derive(
     derive.status = "succeeded"
     derive.finished_at = _now()
     session.flush()
+
+    _finish_progress(
+        progress_task_id,
+        project_id=project_id,
+        status=progress_store.STATUS_SUCCEEDED,
+    )
 
     write_audit(
         session,
