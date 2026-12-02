@@ -17,7 +17,7 @@
 | 既有最大任务号 | **T182**（12.10 收尾）+ T181.5 |
 | 本期 AC 区间 | **AC-296 ~ AC-300**（5 条） |
 | 本期任务区间 | **T183 ~ T187**（5 个） |
-| 待用户拍板 | **无** —— 裁决点 ① 已拍板：**默认「关」（`False` / `0`）**，2026-12-02 |
+| 待用户拍板 | **无** —— 裁决点 ① **二次拍板（2026-12-02）**：接口层默认 `disable_thinking=True`（新建默认关闭思维链），DB 列仍默认 `0` |
 
 ---
 
@@ -113,7 +113,7 @@
 
 | 文件 | 动作 | 内容 |
 |---|---|---|
-| `app/llm_admin/schemas.py` | 改 | `ProviderCreate` 加 `disable_thinking: bool = False` / `max_tokens: int \| None = None`；`ProviderUpdate` 两者均 `\| None = None`；`ProviderOut` 加两字段 |
+| `app/llm_admin/schemas.py` | 改 | `ProviderCreate` 加 `disable_thinking: bool = True` / `max_tokens: int \| None = None`；`ProviderUpdate` 两者均 `\| None = None`；`ProviderOut` 加两字段 |
 | `app/llm_admin/provider_service.py` | 改 | `to_out` 回显两字段；`create_provider` 透传；`update_provider` 处理两字段（**`max_tokens` 用 `in` 判断以区分「不传」与「传 null」**）；新增 `_validate_max_tokens`；**`_audit_snapshot` 函数体零改动** |
 | `app/llm_admin/router.py` | 改 | `create` 透传 2 个参数 |
 | `app/llm/openai_compat.py` | 改 | `from_config` 透传两字段（`getattr` 兜底，兼容轻量 config） |
@@ -129,7 +129,7 @@
 
 | # | 核对 | 期望 |
 |---|---|---|
-| 1 | AC-300 | 新建不传 → 落库 **0**；显式传 true → 落库 **1** |
+| 1 | AC-300 | 新建不传 → 落库 **1**（默认关闭思维链）；显式传 false → 落库 **0** |
 | 2 | 更新 | 传 `disable_thinking` → 能改；不传 → 不变 |
 | 3 | `max_tokens` 三态 | 不传 → 不变；传 `null` → **清空**；传 `0` / `-1` → 400 |
 | 4 | 审计 | `after_data` **不含** `disable_thinking` / `max_tokens`（红线 8） |
@@ -166,7 +166,7 @@ cd web; npm run build; npm run lint
 |---|---|---|
 | 1 | build | 通过 |
 | 2 | lint | `0 errors / 36 warnings`（零新增） |
-| 3 | 表单默认值 | 与后端一致（**都默认关**） |
+| 3 | 表单默认值 | 与后端一致（**新建即关闭思维链**：表单 `thinking_enabled=false` → 提交 `disable_thinking=true`） |
 | 4 | 组件行数 | 主文件 < 400 行（394 → 326） |
 | 5 | 既有 e2e | LLM 设置页零破坏（`data-testid` 逐字不变） |
 
