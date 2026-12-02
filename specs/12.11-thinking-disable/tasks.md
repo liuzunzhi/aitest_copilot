@@ -109,13 +109,15 @@
 
 **前置**：T184 完成。
 
-**产出（3 个文件）**
+**产出（5 个文件）**
 
 | 文件 | 动作 | 内容 |
 |---|---|---|
-| `app/llm_admin/schemas.py` | 改 | `ProviderCreate.disable_thinking: bool = False`（**新建也默认关**，用户拍板）、`ProviderCreate.max_tokens: int \| None = None`、`ProviderUpdate` 两个字段均 `\| None = None`、`ProviderOut` 两个字段 |
-| `app/llm_admin/provider_service.py` | 改 | `to_out` / `create_provider` / `update_provider` 透传；**`_audit_snapshot` 零改动** |
+| `app/llm_admin/schemas.py` | 改 | `ProviderCreate` 加 `disable_thinking: bool = False` / `max_tokens: int \| None = None`；`ProviderUpdate` 两者均 `\| None = None`；`ProviderOut` 加两字段 |
+| `app/llm_admin/provider_service.py` | 改 | `to_out` 回显两字段；`create_provider` 透传；`update_provider` 处理两字段（**`max_tokens` 用 `in` 判断以区分「不传」与「传 null」**）；新增 `_validate_max_tokens`；**`_audit_snapshot` 函数体零改动** |
 | `app/llm_admin/router.py` | 改 | `create` 透传 2 个参数 |
+| `app/llm/openai_compat.py` | 改 | `from_config` 透传两字段（`getattr` 兜底，兼容轻量 config） |
+| `tests/llm/test_disable_thinking_api.py` | **新建** | 15 条：AC-300 / 更新语义 / 审计红线 / 工厂透传 / 端到端请求体 |
 
 **验证命令**
 
@@ -127,9 +129,11 @@
 
 | # | 核对 | 期望 |
 |---|---|---|
-| 1 | AC-300 | 新建不传 → 落库 **0**；显式传 1 → 落库 **1** |
+| 1 | AC-300 | 新建不传 → 落库 **0**；显式传 true → 落库 **1** |
 | 2 | 更新 | 传 `disable_thinking` → 能改；不传 → 不变 |
-| 3 | 审计 | `after_data` **不含** `disable_thinking` / `max_tokens`（红线 8） |
+| 3 | `max_tokens` 三态 | 不传 → 不变；传 `null` → **清空**；传 `0` / `-1` → 400 |
+| 4 | 审计 | `after_data` **不含** `disable_thinking` / `max_tokens`（红线 8） |
+| 5 | 端到端 | DB 行 → `from_config` → 请求体（MiniMax 注入 `thinking`；DeepSeek 不注入） |
 
 ---
 
@@ -283,6 +287,24 @@ cd web; npm run build; npm run lint
 | 4 | 迁移可降级 | 双库 `downgrade 0031` 成功 | ✅ |
 | 5 | 不引入新错误码 | `git diff app/common/errors.py` | **空** |
 
+**T185 实跑**：
+
+| Task | 命令 | 实跑结果 | 时间 | 备注 |
+|---|---|---|---|---|
+| **T185** | `pytest tests\llm\test_disable_thinking_api.py -q` | **15 passed** | 2026-12-02 | AC-300 / 更新三态 / 审计 / 工厂 / 端到端 |
+| **T185** | `pytest tests\llm -q` | **220 passed** / exit 0（205 + 15） | 2026-12-02 | 既有断言的**一行未改** |
+| **T185** | `pytest tests\incremental -q` | **367 passed** / exit 0 | 2026-12-02 | deselect 2 条已知开发库污染的全局 AuditLog 断言 |
+
+**T185 红线自证**：
+
+| # | 红线 | 怎么验 | 结果 |
+|---|---|---|---|
+| 1 | 审计快照不含新字段 | `test_audit_snapshot_excludes_new_fields` | ✅ |
+| 2 | `_audit_snapshot` 函数体零改动 | `git diff` 只改 docstring，`return` 字典未动 | ✅ |
+| 3 | 既有错误码零增删 | `git diff app/common/errors.py` | **空** |
+| 4 | 不引入前端测试框架 | 未碰 `web/` | ✅ |
+| 5 | 新建不传时行为与改造前一致 | `test_ac_300_create_without_field_defaults_to_off` + `test_factory_defaults_to_off_and_unlimited` | ✅ |
+
 ---
 
 ## 6. 实施中调整的地方
@@ -298,3 +320,6 @@ cd web; npm run build; npm run lint
 | 7 | T184 用 `add_column` + `alter_column` 收紧（沿用 0028 写法） | 改为**一步 `add_column` 直接 NOT NULL + `server_default=0`** | `alter_column` 的「先可空再收紧」是给**已有列**改非空用的；新增列带 `server_default` 时 MySQL 会用默认值回填存量行，一步即可 |
 | 8 | 迁移文件名 `0032_disable_thinking.py` | 实际 `0032_disable_thinking_max_tokens.py` | 迁移做两件事（两列），文件名要如实反映 |
 | 9 | 4 条 head 断言期望值 `0031` | 跟随改为 `0032`（函数名同步改名） | 加迁移的**机械伴随动作**——断言强度不变（仍是全等），docstring 里一路累加迁移层说明是既有惯例 |
+| 10 | T185 产出 3 个文件 | 实际 **5 个**（多出 `openai_compat.from_config` 与测试） | `from_config` 是「配置行 → provider 实例」的唯一入口，不透传等于开关存了也不生效 |
+| 11 | `max_tokens` 更新用 `payload.get()` 判断 | 改用 `if "max_tokens" in payload` | `get()` 无法区分「不传」与「显式传 null」；后者是**清空上界**这个有效动作 |
+| 12 | 给 `max_tokens` 设上界 | **不设上界**，只校验正整数 | 各家模型上界 4k~128k 不等，平台侧写死会误伤大上下文模型 |

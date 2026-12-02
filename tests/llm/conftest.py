@@ -61,6 +61,8 @@ def make_provider(db: Session):
         timeout_seconds: int = 60,
         status: str = "active",
         is_default: int = 1,
+        disable_thinking: int = 0,
+        max_tokens: int | None = None,
     ) -> LLMProviderConfig:
         row = LLMProviderConfig(
             name=name,
@@ -72,6 +74,9 @@ def make_provider(db: Session):
             timeout_seconds=timeout_seconds,
             status=status,
             is_default=is_default,
+            # 12.11 期（迁移 0032）：默认「关 + 不限制」= 改造前行为
+            disable_thinking=disable_thinking,
+            max_tokens=max_tokens,
             created_by=1,
         )
         db.add(row)

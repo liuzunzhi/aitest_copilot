@@ -128,6 +128,10 @@ class OpenAICompatProvider:
         `api_key` 必须是**解密后**的明文——配置行里只有密文
         （`api_key_ciphertext`），解密由调用方（工厂）负责，
         解密失败在那里抛 `LLMConfigInvalid`。
+
+        12.11 期：这两列由迁移 `0032` 加入；用 `getattr` 兜底是为了
+        兼容测试里用 `SimpleNamespace` 之类造的轻量 config——
+        缺字段时退化成「关 / 不限制」，与改造前行为一致。
         """
         return cls(
             base_url=config.base_url,
@@ -137,6 +141,8 @@ class OpenAICompatProvider:
             transport=transport,
             provider_name=getattr(config, "name", None),
             provider_id=getattr(config, "id", None),
+            disable_thinking=bool(getattr(config, "disable_thinking", 0) or 0),
+            max_tokens=getattr(config, "max_tokens", None),
         )
 
     def chat(self, req: LLMRequest) -> LLMResponse:

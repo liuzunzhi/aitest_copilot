@@ -49,6 +49,9 @@ NAME_MAX = 64
 MODEL_MAX = 128
 TIMEOUT_MIN = 1
 TIMEOUT_MAX = 300
+# 12.11 期：`max_tokens` 的下界。**不设上界**——各家模型的上界从 4k 到 128k
+# 不等，在平台侧写死一个数字只会误伤大上下文模型。
+MAX_TOKENS_MIN = 1
 
 
 # ------------------------------------------------------------ 校验
@@ -101,6 +104,25 @@ def _validate_status(status: str) -> str:
     if status not in ("active", "disabled"):
         raise LLMProviderInvalid("状态只能是 active 或 disabled")
     return status
+
+
+def _validate_max_tokens(value: int | None) -> int | None:
+    """`None` = 不限制；给了就必须是正整数。
+
+    **为什么必须有这条校验**：列是 `INT UNSIGNED`，负数或 0 到了 MySQL
+    要么被截断成 0、要么在严格模式报 1146 —— 变成 500 而不是可读的 400。
+    在服务层挡掉，用户拿到的是「max_tokens 必须大于 0」。
+
+    **为什么不设上界**：见 `MAX_TOKENS_MIN` 的注释。
+    """
+    if value is None:
+        return None
+    # `bool` 是 `int` 的子类——`True` 会被当成 1 静默通过，必须显式排除
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise LLMProviderInvalid("max_tokens 必须是整数")
+    if value < MAX_TOKENS_MIN:
+        raise LLMProviderInvalid(f"max_tokens 必须大于等于 {MAX_TOKENS_MIN}")
+    return value
 
 
 # ------------------------------------------------------------ 默认互斥
@@ -164,6 +186,9 @@ def to_out(row: LLMProviderConfig) -> dict[str, Any]:
         "timeout_seconds": row.timeout_seconds,
         "status": row.status,
         "is_default": bool(row.is_default),
+        # 12.11 期：开关与上界回显——前端表单要能回显用户上次存的值
+        "disable_thinking": bool(row.disable_thinking),
+        "max_tokens": row.max_tokens,
         "last_test_status": row.last_test_status,
         "last_test_at": row.last_test_at,
         "last_test_error": row.last_test_error,
@@ -187,7 +212,12 @@ def masked_of(row: LLMProviderConfig) -> str:
 
 
 def _audit_snapshot(row: LLMProviderConfig) -> dict[str, Any]:
-    """审计里记的字段集。**不含密文，也不含明文。**"""
+    """审计里记的字段集。**不含密文，也不含明文。**
+
+    **12.11 期红线**：`disable_thinking` / `max_tokens` **不进审计**——
+    它们与 `api_key` 同级的「调用行为参数」，改动频繁且对合规审计无意义；
+    加了只会让审计表膨胀。本函数因此**零改动**。
+    """
     return {
         "name": row.name,
         "base_url": row.base_url,
@@ -212,13 +242,21 @@ def create_provider(
     model: str,
     timeout_seconds: int = 60,
     is_default: bool = False,
+    disable_thinking: bool = False,
+    max_tokens: int | None = None,
 ) -> LLMProviderConfig:
-    """新建配置。"""
+    """新建配置。
+
+    12.11 期：`disable_thinking` **默认关**（用户裁决），
+    `max_tokens` 默认 `None`（不限制）——两者都不传时，
+    新建的配置与改造前的配置行为完全一致。
+    """
     clean_name = _validate_name(name)
     clean_url = _validate_base_url(base_url)
     clean_model = _validate_model(model)
     clean_timeout = _validate_timeout(timeout_seconds)
     clean_key = _validate_api_key(api_key)
+    clean_max_tokens = _validate_max_tokens(max_tokens)
 
     duplicate = session.scalar(
         select(LLMProviderConfig).where(LLMProviderConfig.name == clean_name)
@@ -234,6 +272,9 @@ def create_provider(
         api_key_last4=clean_key[-4:],
         model=clean_model,
         timeout_seconds=clean_timeout,
+        # 库里是 `TINYINT(1)`，显式转成 0/1（不依赖驱动对 bool 的转换）
+        disable_thinking=1 if disable_thinking else 0,
+        max_tokens=clean_max_tokens,
         status="active",
         is_default=0,
         created_by=actor.id,
@@ -309,6 +350,17 @@ def update_provider(
         clean_key = _validate_api_key(api_key)
         row.api_key_ciphertext = encrypt(clean_key)
         row.api_key_last4 = clean_key[-4:]
+
+    # 12.11 期：关闭思维链开关。`None` 与「不传」等价（都不动），
+    # 因为 bool 没有「清空」语义——它只有开和关两种状态。
+    if payload.get("disable_thinking") is not None:
+        row.disable_thinking = 1 if payload["disable_thinking"] else 0
+
+    # 12.11 期：输出 token 上界。**必须用 `in` 判断而不是 `.get() is not None`**——
+    # 显式传 `null` 是「清空上界（回到不限制）」这个有效动作，
+    # 用 `.get()` 会把「传 null」和「没传」混成同一件事。
+    if "max_tokens" in payload:
+        row.max_tokens = _validate_max_tokens(payload["max_tokens"])
 
     # 停用默认行 → 一并清掉默认标记
     if row.status == "disabled" and row.is_default == 1:

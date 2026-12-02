@@ -78,6 +78,9 @@ def create_llm_provider(
         model=payload.model,
         timeout_seconds=payload.timeout_seconds,
         is_default=payload.is_default,
+        # 12.11 期：两个可选字段，不传时走服务层的默认（关 / 不限制）
+        disable_thinking=payload.disable_thinking,
+        max_tokens=payload.max_tokens,
     )
     return ProviderOut(**provider_service.to_out(row))
 

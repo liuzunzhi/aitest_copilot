@@ -43,12 +43,22 @@ class ProviderCreate(BaseModel):
     model: str
     timeout_seconds: int = 60
     is_default: bool = False
+    # 12.11 期：关闭推理模型的思维链。
+    # **默认关**（用户裁决）——普通模型本来没有思维链，默认关不改变任何既有行为；
+    # 推理模型（MiniMax-M3 / DeepSeek-R1 等）由用户在配置面板主动开启。
+    disable_thinking: bool = False
+    # 12.11 期：输出 token 上界。`None` = 不限制（请求体不发 `max_tokens`）。
+    max_tokens: int | None = None
 
 
 class ProviderUpdate(BaseModel):
     """更新配置。字段全可选，只传要改的。
 
     `api_key` 为 `None` 或不传 → **保持原密文与 `last4` 不变**。
+
+    `max_tokens` 有「不传」与「传 null」两种语义，靠 FastAPI 的
+    `model_dump(exclude_unset=True)` 区分：不传 → 键不存在 → 不动；
+    传 `null` → 键存在且为 `None` → **清空上界**（回到不限制）。
     """
 
     name: str | None = None
@@ -58,6 +68,8 @@ class ProviderUpdate(BaseModel):
     timeout_seconds: int | None = None
     status: str | None = None
     is_default: bool | None = None
+    disable_thinking: bool | None = None
+    max_tokens: int | None = None
 
 
 class ProviderOut(BaseModel):
@@ -72,6 +84,8 @@ class ProviderOut(BaseModel):
     timeout_seconds: int
     status: str
     is_default: bool
+    disable_thinking: bool
+    max_tokens: int | None = None
     last_test_status: str | None = None
     last_test_at: datetime | None = None
     last_test_error: str | None = None
