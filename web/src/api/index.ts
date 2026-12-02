@@ -957,6 +957,36 @@ export interface BaselineDeriveDetail extends BaselineDerive {
   candidates: BaselineDeriveCandidate[]
 }
 
+/* ------------------------------------------- 长耗时任务的进度（12.9） */
+
+export type DeriveProgressStatus = 'running' | 'succeeded' | 'failed'
+
+export interface DeriveProgressLog {
+  index: number
+  total: number
+  title: string
+  level: number
+  new_modules: number
+  new_functions: number
+  new_points: number
+  /** 跳过原因（后端常量原值），null 表示这一章正常处理完了。 */
+  skipped_reason: string | null
+}
+
+export interface DeriveProgress {
+  task_id: string
+  task_type: string
+  status: DeriveProgressStatus
+  total: number
+  completed: number
+  current_chapter_title: string | null
+  logs: DeriveProgressLog[]
+  error_code: string | null
+  error_message: string | null
+  started_at: string | null
+  finished_at: string | null
+}
+
 export interface DeriveAdoptItem {
   candidate_id: number
   action: 'reuse' | 'create' | 'skip'
@@ -989,9 +1019,37 @@ const DERIVES = (projectId: number) => `${BASELINES(projectId)}/derive`
 
 export async function runBaselineDerive(
   projectId: number,
-  payload: { document_id: number; document_version_id: number; template_id: number },
+  payload: {
+    document_id: number
+    document_version_id: number
+    template_id: number
+    /**
+     * 12.9 期：进度任务键。**可选**——不传就不写进度（旧调用方零行为变化）。
+     *
+     * 前端用 `crypto.randomUUID()` 生成并随请求带上，
+     * 这样「发起推导」一次往返就能开始轮询。
+     */
+    progress_task_id?: string
+  },
 ): Promise<BaselineDeriveDetail> {
   const { data } = await client.post<BaselineDeriveDetail>(DERIVES(projectId), payload)
+  return data
+}
+
+/**
+ * 读一次长耗时推导的进度（12.9 期）。
+ *
+ * **任务不存在 / 不属于本项目 → 404**：调用方据此停止轮询，
+ * 但**不要**中断正在进行的推导请求——推导本身仍在后端跑着。
+ */
+export async function fetchDeriveProgress(
+  projectId: number,
+  taskId: string,
+): Promise<DeriveProgress> {
+  const { data } = await client.get<DeriveProgress>(
+    `${DERIVES(projectId)}/progress`,
+    { params: { task_id: taskId } },
+  )
   return data
 }
 
