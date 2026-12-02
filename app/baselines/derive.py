@@ -12,10 +12,15 @@
    单个候选名字为空 / 超长只丢弃该候选，不失败（这是"建议"不是"结论"）。
 3. **跨章节合并**：同名模块 / 功能 / 功能点按名字合并，
    `source_chapter_id` 取第一次出现的章节——不合并必然撞结构表唯一索引。
+
+12.9 期加了一条**可选**的进度回调 `on_chapter`：每章处理完抛一次
+`ChapterProgress`，让长耗时推导能被前端看见「正在解析第几章」。
+不传回调时行为与从前**逐字节一致**；回调**不传 `session`**，引擎仍是纯函数。
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
@@ -57,6 +62,29 @@ class CandidateNode:
     source_chapter_id: int | None = None
     source_chapter_title: str | None = None
     children: list["CandidateNode"] = field(default_factory=list)
+
+
+@dataclass
+class ChapterProgress:
+    """单章处理完后的进度快照。**只读观测，不含业务语义。**
+
+    12.9 期：长耗时推导要让前端看得见「正在解析第几章」，
+    这里把每章的处理结果抛给调用方。**不传 `session`**——
+    引擎保持纯函数（照抄 10 期 `tests/process_baselines/test_derive.py:211`
+    的结构性口径），进度怎么存是调用方的事。
+
+    `new_*` 是「**本章新增**」而不是「本章抽出」——
+    跨章节同名模块按名字合并，只有第一次出现才算新增。
+    """
+
+    index: int
+    total: int
+    title: str
+    level: int
+    new_modules: int
+    new_functions: int
+    new_points: int
+    skipped_reason: str | None = None
 
 
 @dataclass
@@ -374,6 +402,31 @@ def _fill_missing(node: CandidateNode, raw: dict) -> None:
         node.rationale = raw["rationale"]
 
 
+def _notify(
+    on_chapter: Callable[[ChapterProgress], None] | None,
+    progress: ChapterProgress,
+) -> None:
+    """调用进度回调。**没传回调就什么都不做**——行为与从前逐字节一致。"""
+    if on_chapter is not None:
+        on_chapter(progress)
+
+
+def _tree_size(tree: _MergedTree) -> tuple[int, int, int]:
+    """合并树的当前规模：模块数 / 功能数 / 功能点数。**只读，不改树。**
+
+    12.9 期用来算「本章新增了几个」：合并前后各取一次，差值就是增量。
+    `_MergedTree.add()` 的合并语义（同名只留一条、只补空缺）**完全不受影响**。
+    """
+    modules = len(tree.modules)
+    functions = 0
+    points = 0
+    for module in tree.modules.values():
+        functions += len(module.children)
+        for function in module.children:
+            points += len(function.children)
+    return modules, functions, points
+
+
 def run_derive(
     *,
     provider: LLMProvider,
@@ -383,23 +436,46 @@ def run_derive(
     chapters: list[dict],
     existing_brief: str,
     max_chars: int | None = None,
+    on_chapter: Callable[[ChapterProgress], None] | None = None,
 ) -> DeriveResult:
     """逐章节调用模型并合并候选。
 
     - `char_count == 0` 的章节**不调模型**，记 `empty_content`；
     - 模型返回 `{"modules": []}` 不算失败，记 `no_structured_content`；
     - 坏 JSON / 根结构不对 → `LLMOutputInvalid` 向上抛，由服务层整次置 failed。
+
+    **12.9 期**：`on_chapter` 是**可选**的进度回调，每章处理完调用一次
+    （空章节 / 无结构化内容的章节**也**调用，带 `skipped_reason`）。
+    不传时行为与从前**逐字节一致**——这是 AC-272 的保证。
+
+    回调**只传数据、不传 `session`**：引擎保持纯函数，
+    进度往哪存是调用方的事（对齐 `incremental/engine.py` / `test_points/engine.py`
+    的既有范式）。
     """
     flat = flatten_chapters(chapters)
     tree = _MergedTree()
     skipped: list[dict] = []
     processed = 0
+    total = len(flat)
 
-    for chapter in flat:
+    for position, chapter in enumerate(flat, start=1):
         content = chapter.get("content") or ""
         if not chapter.get("char_count") or not content.strip():
             skipped.append(
                 {"chapter_id": chapter["id"], "reason": EMPTY_CHAPTER_REASON}
+            )
+            _notify(
+                on_chapter,
+                ChapterProgress(
+                    index=position,
+                    total=total,
+                    title=chapter.get("title") or "",
+                    level=chapter.get("level") or 1,
+                    new_modules=0,
+                    new_functions=0,
+                    new_points=0,
+                    skipped_reason=EMPTY_CHAPTER_REASON,
+                ),
             )
             continue
 
@@ -423,11 +499,40 @@ def run_derive(
             skipped.append(
                 {"chapter_id": chapter["id"], "reason": NO_STRUCTURE_REASON}
             )
+            _notify(
+                on_chapter,
+                ChapterProgress(
+                    index=position,
+                    total=total,
+                    title=chapter.get("title") or "",
+                    level=chapter.get("level") or 1,
+                    new_modules=0,
+                    new_functions=0,
+                    new_points=0,
+                    skipped_reason=NO_STRUCTURE_REASON,
+                ),
+            )
             continue
+
+        before = _tree_size(tree)
         tree.add(
             modules,
             chapter_id=chapter["id"],
             chapter_title=chapter["title"],
+        )
+        after = _tree_size(tree)
+        _notify(
+            on_chapter,
+            ChapterProgress(
+                index=position,
+                total=total,
+                title=chapter.get("title") or "",
+                level=chapter.get("level") or 1,
+                new_modules=after[0] - before[0],
+                new_functions=after[1] - before[1],
+                new_points=after[2] - before[2],
+                skipped_reason=None,
+            ),
         )
 
     return DeriveResult(
@@ -440,6 +545,7 @@ def run_derive(
 
 __all__ = [
     "CandidateNode",
+    "ChapterProgress",
     "DeriveResult",
     "EMPTY_CHAPTER_REASON",
     "NO_STRUCTURE_REASON",

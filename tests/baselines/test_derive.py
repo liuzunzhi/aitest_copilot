@@ -5,11 +5,13 @@
 权限与归档、审计落库。
 """
 
+import inspect
 import json
 
 import pytest
 from sqlalchemy import select
 
+from app.baselines import derive as derive_engine
 from app.llm.mock import MockProvider
 from app.llm.provider import get_provider
 from app.main import app as fastapi_app
@@ -759,3 +761,185 @@ def headers_for(client, user) -> dict[str, str]:
     from tests.baselines.helpers import login
 
     return login(client, user)
+
+
+# ---------------------------------------------- AC-272 / AC-273：进度回调
+#
+# 12.9 期：`run_derive()` 补可选的 `on_chapter` 回调，
+# 让长耗时推导能被前端「看见正在解析第几章」。
+#
+# 这些用例**直接调引擎**（不走 HTTP）——进度是引擎级能力，
+# 服务层接线是 T170 的事。
+
+
+def _engine_chapters(*pairs: tuple[str, str]) -> list[dict]:
+    """构造引擎用的章节列表（`flatten_chapters` 的输入形状）。"""
+    return [
+        {"id": index, "title": title, "level": 1, "content": content, "char_count": len(content)}
+        for index, (title, content) in enumerate(pairs, start=1)
+    ]
+
+
+def _run_engine(chapters, *, provider, template, on_chapter=None):
+    return derive_engine.run_derive(
+        provider=provider,
+        template=template,
+        document_name="需求说明书",
+        version_no=1,
+        chapters=chapters,
+        existing_brief="",
+        on_chapter=on_chapter,
+    )
+
+
+def test_ac_272_on_chapter_is_optional_and_defaults_to_none():
+    """`on_chapter` 是**可选**的、默认 `None`。
+
+    不传时行为与 12.9 期之前**逐字节一致**——这是「引擎纯加法」的结构性保证。
+    同时守住「引擎签名里没有 `session`」这条 04 期的既有约束
+    （照抄 10 期 `tests/process_baselines/test_derive.py:211` 的口径）。
+    """
+    params = inspect.signature(derive_engine.run_derive).parameters
+    assert "on_chapter" in params
+    assert params["on_chapter"].default is None
+    # 引擎只吃「输入」，不吃「会话」——查库、落库都在服务层。
+    assert "session" not in params
+    assert "db" not in params
+
+
+def test_ac_272_without_callback_behavior_is_unchanged(db, provider):
+    """不传 `on_chapter` → 候选、统计与既有口径完全一致。"""
+    template = derive_template(db)
+    chapters = _engine_chapters(("登录", "账号密码登录"), ("背景", ""))
+    provider.queue = [
+        modules_json(module_node("用户登录", function_node("账号密码登录")))
+    ]
+
+    result = _run_engine(chapters, provider=provider, template=template)
+
+    assert result.chapter_count == 2
+    assert result.processed_count == 1
+    assert result.module_count == 1
+    assert result.function_count == 1
+    assert result.feature_point_count == 0
+    assert result.skipped_chapters == [
+        {"chapter_id": 2, "reason": derive_engine.EMPTY_CHAPTER_REASON}
+    ]
+
+
+def test_ac_273_callback_fires_once_per_chapter(db, provider):
+    """每章处理完调用一次回调，参数带 `index` / `total` / `title` / `level`。"""
+    template = derive_template(db)
+    chapters = _engine_chapters(
+        ("1.1 引言", "背景介绍"), ("4.2 登录失败次数限制", "连续输错密码后锁定")
+    )
+    provider.queue = [
+        modules_json(module_node("用户登录")),
+        modules_json(module_node("账号安全")),
+    ]
+    seen: list = []
+
+    _run_engine(chapters, provider=provider, template=template, on_chapter=seen.append)
+
+    assert len(seen) == 2
+    assert [item.index for item in seen] == [1, 2]
+    assert {item.total for item in seen} == {2}
+    assert [item.title for item in seen] == ["1.1 引言", "4.2 登录失败次数限制"]
+    assert {item.level for item in seen} == {1}
+    assert all(item.skipped_reason is None for item in seen)
+
+
+def test_ac_273_empty_chapter_also_fires_with_reason(db, provider):
+    """空章节**也**触发回调——前端要看到「第 2 章是空的」，而不是进度卡住。"""
+    template = derive_template(db)
+    chapters = _engine_chapters(("登录", "账号密码登录"), ("背景", ""))
+    provider.queue = [modules_json(module_node("用户登录"))]
+    seen: list = []
+
+    _run_engine(chapters, provider=provider, template=template, on_chapter=seen.append)
+
+    assert len(seen) == 2
+    assert seen[1].index == 2
+    assert seen[1].skipped_reason == derive_engine.EMPTY_CHAPTER_REASON
+    assert (seen[1].new_modules, seen[1].new_functions, seen[1].new_points) == (0, 0, 0)
+    # 空章节不调模型
+    assert len(provider.calls) == 1
+
+
+def test_ac_273_no_structured_content_also_fires_with_reason(db, provider):
+    """模型返回空结构也算「这一章处理完了」，回调要带 `no_structured_content`。"""
+    template = derive_template(db)
+    chapters = _engine_chapters(("背景", "这是一段背景介绍"))
+    provider.queue = [modules_json()]
+    seen: list = []
+
+    _run_engine(chapters, provider=provider, template=template, on_chapter=seen.append)
+
+    assert len(seen) == 1
+    assert seen[0].skipped_reason == derive_engine.NO_STRUCTURE_REASON
+    assert seen[0].new_modules == 0
+
+
+def test_ac_273_callback_not_fired_when_model_output_is_invalid(db, provider):
+    """坏 JSON → 整次失败，回调**不**被调用（失败前就抛了）。"""
+    template = derive_template(db)
+    chapters = _engine_chapters(("登录", "账号密码登录"))
+    provider.queue = ["这不是 JSON"]
+    seen: list = []
+
+    with pytest.raises(Exception):
+        _run_engine(chapters, provider=provider, template=template, on_chapter=seen.append)
+
+    assert seen == []
+
+
+def test_ac_274_progress_reports_new_entities_per_chapter(db, provider):
+    """`new_*` 是「本章**新增**」——跨章同名模块只在首次出现计数。"""
+    template = derive_template(db)
+    chapters = _engine_chapters(
+        ("登录-账号", "账号密码登录"),
+        ("登录-短信", "短信验证码登录"),
+        ("支付", "下单与退款"),
+    )
+    provider.queue = [
+        modules_json(module_node("用户登录", function_node("账号密码登录"))),
+        modules_json(
+            module_node(
+                "用户登录",
+                function_node("短信登录"),
+                function_node("账号密码登录"),
+            )
+        ),
+        modules_json(module_node("支付", function_node("下单"), function_node("退款"))),
+    ]
+    seen: list = []
+
+    _run_engine(chapters, provider=provider, template=template, on_chapter=seen.append)
+
+    assert len(seen) == 3
+    # 第 1 章：1 模块 1 功能
+    assert (seen[0].new_modules, seen[0].new_functions, seen[0].new_points) == (1, 1, 0)
+    # 第 2 章：「用户登录」已存在 → 0 新增模块；「短信登录」是新的 → 1 新增功能
+    assert (seen[1].new_modules, seen[1].new_functions, seen[1].new_points) == (0, 1, 0)
+    # 第 3 章：全新模块
+    assert (seen[2].new_modules, seen[2].new_functions, seen[2].new_points) == (1, 2, 0)
+
+
+def test_ac_274_new_points_are_counted(db, provider):
+    """功能点也计入增量（三层结构全都要能报出来）。"""
+    template = derive_template(db)
+    chapters = _engine_chapters(("登录", "账号密码登录"))
+    provider.queue = [
+        modules_json(
+            module_node(
+                "用户登录",
+                function_node("账号密码登录", point_node("错误次数限制")),
+            )
+        )
+    ]
+    seen: list = []
+
+    _run_engine(chapters, provider=provider, template=template, on_chapter=seen.append)
+
+    assert len(seen) == 1
+    assert (seen[0].new_modules, seen[0].new_functions, seen[0].new_points) == (1, 1, 1)
