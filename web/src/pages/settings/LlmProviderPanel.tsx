@@ -31,8 +31,12 @@ interface FormValues {
   timeout_seconds: number
   status: 'active' | 'disabled'
   is_default: boolean
-  // 12.11 期：关闭推理模型的思维链（默认关）与输出 token 上界（null = 不限制）
-  disable_thinking: boolean
+  // 12.11 期：开关的正向语义（**与后端字段相反**）。
+  // 后端存的是 `disable_thinking`（true = 关闭思维链），
+  // 但 UI 上说「关闭思维链 = 开启开关」要转两次弯，极易误操作。
+  // 所以表单用正向的 `thinking_enabled`：开 = 开启思维链，关 = 关闭思维链，
+  // 提交时取反写回 `disable_thinking`（见 submit / openEdit）。
+  thinking_enabled: boolean
   max_tokens: number | null
 }
 
@@ -44,8 +48,11 @@ const DEFAULT_VALUES: FormValues = {
   timeout_seconds: 60,
   status: 'active',
   is_default: false,
-  // **与后端默认值保持一致（都是关）**：不一致会出现「前端没勾、实际存了 1」
-  disable_thinking: false,
+  // 默认**关闭思维链**（极速）：正向开关为 false，
+  // 提交时取反 → `disable_thinking=true`，新建配置落库为 1。
+  // 与后端 `ProviderCreate.disable_thinking=True` 的默认值一致，
+  // 不存在「前端显示已关闭、直连 API 却落 0」的漂移。
+  thinking_enabled: false,
   max_tokens: null,
 }
 
@@ -93,7 +100,8 @@ export default function LlmProviderPanel() {
       timeout_seconds: row.timeout_seconds,
       status: row.status,
       is_default: row.is_default,
-      disable_thinking: row.disable_thinking,
+      // 后端 `disable_thinking` → UI 正向开关**取反**
+      thinking_enabled: !row.disable_thinking,
       max_tokens: row.max_tokens,
     })
     setOpen(true)
@@ -118,7 +126,8 @@ export default function LlmProviderPanel() {
       timeout_seconds: values.timeout_seconds,
       status: values.status,
       is_default: values.is_default,
-      disable_thinking: values.disable_thinking,
+      // UI 正向开关 → 后端 `disable_thinking` **取反**
+      disable_thinking: !values.thinking_enabled,
       // **清空输入框 → 显式传 null**（= 回到不限制）。
       // 传 undefined 会被 JSON.stringify 丢掉，后端当成「没传」而不做修改——
       // 那样用户就永远清不掉上界。
@@ -282,12 +291,16 @@ export default function LlmProviderPanel() {
             />
           </Form.Item>
           <Form.Item
-            name="disable_thinking"
-            label="关闭思维链"
+            name="thinking_enabled"
+            label="思维链 (Thinking)"
             valuePropName="checked"
-            extra="推理模型（MiniMax-M3 / DeepSeek-R1 等）做结构化抽取时建议开启，否则思维链会撑爆超时。普通模型无需开启。"
+            extra="打开 = 开启思维链（较慢）；关闭 = 关闭思维链（极速）。如果是推理模型（如 MiniMax-M3、DeepSeek-R1），在做格式抽取时建议关闭以提升速度；普通模型保持关闭即可。"
           >
-            <Switch data-testid="llm-provider-form-thinking" />
+            <Switch
+              checkedChildren="开启"
+              unCheckedChildren="关闭"
+              data-testid="llm-provider-form-thinking"
+            />
           </Form.Item>
           <Form.Item
             name="max_tokens"

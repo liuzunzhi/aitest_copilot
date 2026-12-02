@@ -82,7 +82,8 @@ export function buildProviderColumns(
       width: 100,
       render: (disabled: boolean, row) => (
         <span data-testid={`llm-provider-thinking-${row.id}`}>
-          {disabled ? <Tag color="blue">已关闭</Tag> : <Tag>未关闭</Tag>}
+          {/* 已关闭 = 结构化抽取的常规态，用灰色；未关闭（思维链开着、较慢）才用蓝色提示 */}
+          {disabled ? <Tag>已关闭</Tag> : <Tag color="blue">未关闭</Tag>}
         </span>
       ),
     },
