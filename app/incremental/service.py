@@ -52,6 +52,7 @@ from app.common.errors import (
     TemplateDisabled,
     TemplateNotFound,
 )
+from app.baselines import new_drafts as drafts_service
 from app.incremental import apply as apply_engine, engine, links, second_pass
 from app.incremental.context import baseline_index
 from app.incremental.engine import ChapterResult, PassResult
@@ -211,6 +212,8 @@ def _stats(
         "chapter_count": chapter_count,
         "conclusion_count": len(conclusions),
         "discarded_count": len(discarded),
+        # 13 期 T191 起 `new` 转草稿表，`discarded` 里不再出现这个码，
+        # 该键恒为 0；保留它是因为历史记录的 `stats` 里有这个键，前端按 `?? 0` 兜底。
         "dropped_new_count": sum(
             1 for item in discarded if item.get("code") == engine.NEW_DROPPED
         ),
@@ -350,6 +353,20 @@ def create_analysis(
         if rows:
             session.add_all(rows)
             session.flush()
+        # 13 期 T191：第一遍的 `new` 落草稿表（不再丢弃）。
+        # 文档 / 版本溯源从归属分析记录继承（spec §3.8.5），不从章节反查。
+        for draft in result.new_drafts:
+            drafts_service.create_draft(
+                session,
+                project_id=project_id,
+                actor=actor,
+                payload={
+                    **draft,
+                    "analysis_id": analysis.id,
+                    "document_id": analysis.document_id,
+                    "document_version_id": analysis.document_version_id,
+                },
+            )
         conclusions.extend(rows)
         discarded.extend(result.discarded)
         if result.failed:

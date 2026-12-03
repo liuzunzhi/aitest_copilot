@@ -165,10 +165,10 @@
 ```
 
 **实跑核对点**：
-- [ ] **有** `incremental_labels` 映射行（不是游离标签）
-- [ ] `source_method='incremental_new'` 真的写进去了
-- [ ] 流程场景**不**产生 `baseline_labels` 行
-- [ ] `git diff --stat app/incremental/apply.py` 为空（只被调用）
+- [x] **无** `incremental_labels` 映射行（2026-12-03 裁决：只写 `baseline_labels`）
+- [x] `source_method='incremental_new'` 真的写进去了
+- [x] 流程场景**不**产生 `baseline_labels` 行
+- [x] `git diff --stat app/incremental/apply.py` 为空（只被调用）
 
 ---
 
@@ -179,25 +179,37 @@
 **背景**（spec §3.8.2 / D17 / D19）：`label_type='new'` 在第一遍被 `NEW_DROPPED` 丢弃。
 现在它要进草稿表。**越界丢弃保持不动**。
 
-**产出**（4 个文件）：
+**产出**（7 个文件；其中 3 个测试文件是**报备后**的连带修正，见 §6 第 7 条）：
 - **改** `app/incremental/engine.py`
   - `ChapterResult` 加 `new_drafts: list[dict]` 字段
-  - `if label_type == "new":` 分支 → 产草稿对象（`source='first_pass'`、
-    `suspected_target_type` / `suspected_target_id` / `source_chapter_id` = 当前章）
+  - `if label_type == "new":` 分支 → 产草稿 payload（`source='first_pass'`、
+    `entity_type` = 目标类型、`name` / `description` 取基线索引里的当前值、
+    `suspected_target_type` / `suspected_target_id` / `source_chapter_id` = 当前章、
+    `confidence` / `rationale` 原样带过来）
     **不再** `result.discarded.append(...)`
   - `OUT_OF_BASELINE` 分支**不动**
 - **改** `app/incremental/service.py`
-  - `_persist` 回调里把 `new_drafts` 落草稿表
+  - `_persist` 回调里把 `new_drafts` 落草稿表（`document_id` / `document_version_id`
+    从 `analysis` 继承，spec §3.8.5）
   - `stats` 的 `dropped_new_count` 归零（保留字段，前端 `?? 0` 兜底）
 - **改** `tests/incremental/test_discards.py`
-  - `test_ac_80_new_label_discarded` → 改为断言「**不再丢弃，进草稿表**」
-    （spec §7.1 第 1 条，**已声明**，实现时按声明改）
+  - `test_ac_80_new_label_discarded` → 更名 `test_ac_316_new_label_goes_to_draft`，
+    改为断言「**不再丢弃，进草稿表**」（spec §7.1 第 1 条，**已声明**）
 - **新建** `tests/incremental/test_new_draft_capture.py`
   - AC-316：`dropped_new_count == 0`、`discarded` 里无 `new`、
     草稿表新增 1 行（含 `suspected_target_id` / `suspected_target_type` / `source='first_pass'`）
   - 越界丢弃仍然生效（`discarded` 里有 `OUT_OF_BASELINE`）
   - **文档溯源继承**（spec §3.8.5）：草稿的 `document_id` / `document_version_id`
     等于归属分析记录的对应字段
+- **改** `tests/incremental/test_match_guard.py`（连带，已报备）
+  - `test_new_label_still_wins_over_guards`：意图不变（new 判定先于三条防呆），
+    断言从「丢弃」改成「进草稿、`discarded` 为空」
+- **改** `tests/incremental/test_llm_json_fallback.py`（连带，已报备）
+  - `test_ac_120_first_pass_discards_still_work` → 更名
+    `test_ac_120_first_pass_judgement_still_works`，断言同上调整
+- **改** `tests/incremental/test_conclusion_target_name.py`（连带，已报备）
+  - `_mixed_payloads` 第二章造数从 `new` 换成「未涉及」触发的防呆丢弃，
+    AC-288 的断言与意图零改动
 
 **验证命令**：
 ```powershell
@@ -205,10 +217,10 @@
 ```
 
 **实跑核对点**：
-- [ ] `new` 不再进 `discarded`
-- [ ] 草稿表有一行，且 `suspected_target_id` 指向原 `target_id`
-- [ ] **越界丢弃仍然生效**（这是 D19 红线）
-- [ ] `git diff -U0 app/incremental/engine.py` 的删除行只涉及 `NEW_DROPPED` 分支
+- [x] `new` 不再进 `discarded`
+- [x] 草稿表有一行，且 `suspected_target_id` 指向原 `target_id`
+- [x] **越界丢弃仍然生效**（这是 D19 红线）
+- [x] `git diff -U0 app/incremental/engine.py` 的删除行只涉及 `NEW_DROPPED` 分支
 
 ---
 
@@ -762,7 +774,8 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | T189 | `pytest tests/baselines tests/incremental` | ✅ | **568 passed** | 干净库 `aitest_copilot_clean`，零回归 |
 | T190 | `pytest test_new_drafts_adopt.py -v` | ✅ | **12 passed** | AC-319~321：三条采纳路径 / `incremental_new` / 六列溯源 / `new` 标签无映射 / 同名 409 / 父级 400 / 审计 |
 | T190 | `pytest tests/baselines tests/incremental` | ✅ | **581 passed** | 干净库，串行，零回归 |
-| T191 | `pytest test_new_draft_capture.py test_discards.py -v` | | | |
+| T191 | `pytest test_new_draft_capture.py test_discards.py -v` | ✅ | **5 passed** | AC-316：new 转草稿 / 越界仍丢弃（D19）/ 文档溯源继承 / 功能点类型跟随 |
+| T191 | `pytest tests/incremental tests/baselines` | ✅ | **584 passed** | 干净库，串行，零回归（T190 的 581 + 本期新增 3 条） |
 | T192 | `pytest test_new_draft_second_pass.py -v` | | | |
 | T193 | `pytest test_incremental_conclusion_archive.py -v` | | | |
 | T194 | `pytest test_impact_seeds.py -v` | | | |
@@ -793,3 +806,5 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | 4 | spec §5.4「skip 流程：… → 审计 → commit」 | **skip 不写审计** | spec §2.1 / §7.2 第 11 条 / T203 三处都只登记**三个**新 action（`incremental.impact.review` / `incremental.impact.settle` / `baseline.new_draft.adopt`），且丢弃与前端「忽略」同性质（§3.4「忽略不落库」）。若要给 skip 单独记审计，需把 action 增到 4 个并同步登记 `SCENARIOS`——**留待用户裁决** |
 | 5 | spec §5.4「`source_chapter_id` 校验：章节必须属于该草稿的 `document_version_id`」 | 口径**不变**（严格相等），但补了一条「**同一份文档的另一个版本**」的用例 | 用户 2026-12-03 拍板：「只接受文档的一个版本，在文档界面只允许一个版本生效，其他版本作废，**在源头处严格控制**」。`document_versions` 的 `uk_versions_active`（`IF(status='active', document_id, NULL)`）已经保证「每份文档最多一个生效版本」，激活新版时旧版自动 `archived`，已生效版本不可作废。所以「同文档跨版本」= 跨「生效/归档」，与跨文档一样拒绝。原用例只用两个不同文档造数，漏了用户真正关心的场景，已补 |
 | 6 | spec §5.4 采纳流程「复用 `apply.write_labels` 写 `baseline_labels` + `incremental_labels` 映射」 | **只写 `baseline_labels`**（带 `source_analysis_id`），**不写**映射；快照仍复用 `apply.resolve_revision` | 实现时发现硬冲突：`write_labels` 第 322 行显式拒绝非 changed/affected，`incremental_labels.label_type` 的 CHECK 也只允许这两个值 —— 写 `new` 要么报错、要么要加第三个迁移（超期）。更关键的是**语义**：写了映射，重跑分析的 `clear_previous` 会把人工采纳的标签当成「上轮自动产出」清掉。04 期人工打标本就是「有标签行、无映射行」，本路径与它同构。用户 2026-12-03 拍板「只写 baseline_labels」 |
+| 7 | T191 产出「4 个文件」，只改 `test_discards.py` 一处 `new` 断言（spec §7.1 第 1 条） | **7 个文件**：额外改 `test_match_guard.py` / `test_llm_json_fallback.py` / `test_conclusion_target_name.py` 三处 | 实跑发现 3 个测试函数**隐式依赖**「`new` 进 `discarded`」：`test_new_label_still_wins_over_guards`、`test_ac_120_first_pass_discards_still_work`（已更名 `…judgement_still_works`）、`test_ac_288_discarded_rows_carry_target_name` 的造数。均**先停下报备、经用户同意**后按最小改法同步（意图不变，只改「进草稿」这一事实）。因断言与实现必须同提交才跑绿，本 Task 单提交 7 文件，**超出「单个 Task ≤ 5 文件」**，属同因连带、无法拆分（拆开必有红提交） |
+| 8 | T191 只写「`suspected_target_*` + 章节」 | 草稿**同时**带 `entity_type` / `name` / `description`（取基线索引当前值）、`confidence` / `rationale` | `baseline_new_drafts.name` 是 NOT NULL，`create_draft` 的 payload 必须有名字；模型不返回名字，而 `new` 的 `target_id` 指向**已存在**实体，索引里正好有当前名称与描述——取它比留空更利于人工判断是否采纳 |

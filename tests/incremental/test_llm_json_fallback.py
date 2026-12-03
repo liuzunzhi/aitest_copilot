@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.models.baseline_new_drafts import BaselineNewDraft
 from app.models.incremental import IncrementalAnalysis, IncrementalConclusion
 from tests.incremental import helpers as H
 
@@ -125,8 +126,12 @@ def test_ac_120_first_pass_with_leading_explanation(
     assert response.json()["stats"]["conclusion_count"] == 1
 
 
-def test_ac_120_first_pass_discards_still_work(client: TestClient, db: Session, provider):
-    """判定逻辑零改动：`new` 标签照样被丢弃（容错只放宽「怎么读」）。"""
+def test_ac_120_first_pass_judgement_still_works(client: TestClient, db: Session, provider):
+    """判定口径不变：`new` 仍不落结论表——13 期 T191 起改为进草稿表。
+
+    容错只放宽「怎么读」（围栏 / reasoning 噪声），没动「怎么判」：
+    `new` 依旧不是一条结论，只是从「丢弃」改成「转草稿」。
+    """
     chain = H.build_chain(db)
     function_id = chain["structure"]["function"].id
     headers = H.login(client, chain["admin"])
@@ -153,8 +158,8 @@ def test_ac_120_first_pass_discards_still_work(client: TestClient, db: Session, 
     assert response.status_code == 201, response.text
     body = response.json()
     assert body["status"] == "succeeded"
-    assert body["stats"]["dropped_new_count"] == 1
-    assert body["stats"]["discarded"][0]["code"] == "INCREMENTAL_LABEL_NEW_DROPPED"
+    assert body["stats"]["dropped_new_count"] == 0
+    assert body["stats"]["discarded"] == []
     assert (
         db.scalar(
             select(IncrementalConclusion).where(
@@ -163,6 +168,12 @@ def test_ac_120_first_pass_discards_still_work(client: TestClient, db: Session, 
         )
         is None
     )
+
+    draft = db.scalar(
+        select(BaselineNewDraft).where(BaselineNewDraft.analysis_id == body["id"])
+    )
+    assert draft is not None
+    assert draft.label_type == "new"
 
 
 def test_ac_120_first_pass_broken_json_isolated_to_one_chapter(

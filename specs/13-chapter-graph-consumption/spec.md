@@ -33,7 +33,7 @@
 | AC 编号区间 | **AC-301 ~ AC-323**（上一期最大 AC-300） |
 | 任务号区间 | **T188 ~ T203**（上一期最大 T187） |
 | 迁移号 | **`0033` + `0034`**（当前 head `0032`） |
-| 既有测试改动 | **3 类 7 个函数**（唯一键断言 1 + 迁移 head 断言 5 + `NEW_DROPPED` 断言 1），**均需用户显式同意** |
+| 既有测试改动 | **3 类 10 个函数**（唯一键断言 1 + 迁移 head 断言 5 + `new` 改道连带 4），**均需用户显式同意** |
 
 ---
 
@@ -1198,12 +1198,21 @@ export const NEW_DRAFT_ENTITY_META = {
 
 | # | 位置 | 现状 | 为什么过期 | 改成 |
 |---|---|---|---|---|
-| 1 | `tests/incremental/test_discards.py::test_ac_80_new_label_discarded`（:64-100） | 断言 `label_type='new'` 被丢弃：`dropped_new_count==1`、`discarded[0].code=='INCREMENTAL_LABEL_NEW_DROPPED'`、结论表为空 | 本期**明确要改 `new` 的处理**（D17）：不再丢弃，进草稿表 | 断言：`dropped_new_count==0`、`discarded` 里无 `new`、**草稿表新增 1 行**（含 `suspected_target_id` / `suspected_target_type` / `source='first_pass'`） |
+| 1 | `tests/incremental/test_discards.py::test_ac_80_new_label_discarded`（:64-100，已更名 `test_ac_316_new_label_goes_to_draft`） | 断言 `label_type='new'` 被丢弃：`dropped_new_count==1`、`discarded[0].code=='INCREMENTAL_LABEL_NEW_DROPPED'`、结论表为空 | 本期**明确要改 `new` 的处理**（D17）：不再丢弃，进草稿表 | 断言：`dropped_new_count==0`、`discarded` 里无 `new`、**草稿表新增 1 行**（含 `suspected_target_id` / `suspected_target_type` / `source='first_pass'`） |
 | 2 | `tests/incremental/test_models.py::test_conclusion_unique_per_target`（:184-194） | 断言插入重复结论行时撞 `uk_iconclusions_unique`（1062） | 本期**明确要改唯一键**（加 `status` 列），spec §4.2 已声明 | 断言仍然撞 `uk_iconclusions_unique`（**约束名不变**），但需补一行：同一结论用**不同 `status`** 可共存（证明新键含 `status`） |
 | 3 | 迁移 head 断言（5 处：`test_structured_description.py:86-91`、`test_migration.py:212-217`、`test_chapter_link_migration.py:46-51`、`test_chapter_link_review_migration.py:152-157`、新增 `test_new_drafts_migration.py`） | 断言 head == `0032` | 本期加迁移 `0033` + `0034` | 全部断言 head == `0034` |
 
-> **合计**：3 类断言、**7 个测试函数**（head 断言分散在 4 个文件里 + 新增 1 个迁移测试）。
+> **合计**：3 类断言、**10 个测试函数**（唯一键 1 + head 断言分散在 4 个文件 + 新增 1 个迁移测试 + `new` 改道连带 3 个，见下方补充）。
 > head 断言的改动内容**只有那一行**（`"0032"` → `"0034"`），断言强度不变。
+
+> **补充（2026-12-03 · T191 实跑发现，已报备并经用户同意）**：
+> 上表第 1 条之外，还有 **3 个测试函数**隐式依赖「`new` 进 `discarded`」，
+> T191 改道后必然变红，按**最小改法**同步调整（断言意图不变，只把「被丢弃」换成「进草稿」）：
+> - `test_match_guard.py::test_new_label_still_wins_over_guards`：仍锁「new 判定先于三条防呆」
+> - `test_llm_json_fallback.py::test_ac_120_first_pass_discards_still_work`
+>   → 更名 `test_ac_120_first_pass_judgement_still_works`
+> - `test_conclusion_target_name.py::_mixed_payloads`：第二章造数从 `new` 换成
+>   「章节未涉及…」触发的防呆丢弃（目标仍真实存在），AC-288 断言本身不动
 
 ### 7.2 逐条核对：既有断言是否受影响
 
@@ -1216,7 +1225,7 @@ export const NEW_DRAFT_ENTITY_META = {
 | 5 | `tests/incremental/test_apply_*.py` | **不受影响** | `apply.py` 零改动（本期只**调用**它） |
 | 6 | `tests/e2e/test_incremental_second_pass_ui.py` | **不受影响** | `possible_impact` 语义、`IncrementalSecondPass.tsx` 均零改动 |
 | 7 | `tests/e2e/test_chapter_link_review_ui.py` | **不受影响** | 引用图抽屉零改动 |
-| 8 | `tests/incremental/test_discards.py::test_ac_80_new_label_discarded` | **受影响** | 已列入 §7.1 第 1 条 —— 本期明确要改 `new` 的处理 |
+| 8 | `tests/incremental/test_discards.py::test_ac_80_new_label_discarded`（已更名 `test_ac_316_new_label_goes_to_draft`） | **受影响** | 已列入 §7.1 第 1 条 —— 本期明确要改 `new` 的处理；另有 3 处隐式依赖见 §7.1 补充 |
 | 9 | `tests/incremental/test_discards.py` 的**其余**用例（越界丢弃等） | **不受影响** | 「越界丢弃」语义零改动（D19） |
 | 10 | `tests/e2e/support.py:293` 的注释提到 `uk_iconclusions_unique` 四列 | **受影响（仅注释）** | 该处是 e2e 造数脚本的注释；造数逻辑仍可运行（新键是它的超集），但**注释需更新**为五列 |
 | 11 | `tests/common/test_audit_coverage.py` 的 `SCENARIOS` | **需新增** | 新增**三个** action 必须登记，否则审计覆盖清单缺项（`specs/验证约定.md` 硬约定 12） |
@@ -1499,7 +1508,7 @@ documents.id → 文档标识（接口 / 前端通过该关联拼接文档来源
 | 3 跳在稠密图上爆炸 | 响应过大、慢 | `max_hops` 钳制 1~3；**全局** visited 断环；每实体只留最高置信路径 |
 | 规则边 0.80 连乘 3 跳 = 0.51 | 置信度普遍偏低 | 这是**真实语义**（3 跳确实弱）；用强/中/弱分档呈现，避免裸数字误导 |
 | `new` 实体无基线 id | 评审回写无法打标 | 本期明确不支持对 `new` 评审（§3.4）；它走**草稿采纳**路径 |
-| **改 `NEW_DROPPED` 语义破既有测试** | `test_ac_80_new_label_discarded` 失败 | 已列入 §7.1 第 1 条，**经用户同意后**改；断言从「被丢弃」改成「进草稿表」 |
+| **改 `NEW_DROPPED` 语义破既有测试** | 4 个函数的断言失败（`test_ac_80` + 3 处隐式依赖） | 均**先报备、经用户同意**后改；断言从「被丢弃」改成「进草稿表」，语义意图不变（§7.1 第 1 条 + 补充） |
 | **`dropped_new_count` 归零影响前端显示** | 分析详情的统计变化 | 该字段在 `stats` 里是可选的，前端 `?? 0` 兜底已有 |
 | **草稿采纳撞同名实体** | 409 挡住用户 | 明确报错 `NEW_DRAFT_DUPLICATE`，提示先在草稿上改名称 |
 | **草稿改章节后图谱位置变了** | 用户预期落空 | 草稿编辑面板**实时显示**该章节在图谱中的位置，改完可立即重扫 |

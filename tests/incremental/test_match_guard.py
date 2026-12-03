@@ -26,10 +26,10 @@ from sqlalchemy.orm import Session
 from app.incremental.engine import (
     EVIDENCE_INVALID,
     NEGATION_MARKERS,
-    NEW_DROPPED,
     OUT_OF_BASELINE,
     UNRELATED_DROPPED,
 )
+from app.models.baseline_new_drafts import BaselineNewDraft
 from app.models.incremental import IncrementalConclusion
 from tests.incremental import helpers as H
 
@@ -283,7 +283,12 @@ def test_out_of_baseline_still_wins_over_guards(client, db, provider):
 
 
 def test_new_label_still_wins_over_guards(client, db, provider):
-    """`new` 丢弃仍在防呆之前：new + 否定式理由必须报 LABEL_NEW_DROPPED。"""
+    """`new` 判定仍在三条防呆之前：new + 否定式理由必须进草稿，而不是被防呆丢弃。
+
+    13 期 T191 起 `new` 不再丢弃（改落草稿表），但**顺序不变**：
+    若三条防呆跑在 new 判定之前，这条会变成 `INCREMENTAL_MATCH_UNRELATED`
+    且草稿表为空——本用例同时锁住这两点。
+    """
     chain = _chain(db)
 
     body = _analyze(
@@ -293,8 +298,23 @@ def test_new_label_still_wins_over_guards(client, db, provider):
         [_conclusion(chain, label_type="new", rationale=INCIDENT_RATIONALE)],
     )
 
-    assert body["stats"]["dropped_new_count"] == 1
-    assert body["stats"]["discarded"][0]["code"] == NEW_DROPPED
+    assert body["stats"]["dropped_new_count"] == 0
+    assert body["stats"]["discarded"] == []
+    assert (
+        db.scalar(
+            select(IncrementalConclusion).where(
+                IncrementalConclusion.analysis_id == body["id"]
+            )
+        )
+        is None
+    )
+
+    draft = db.scalar(
+        select(BaselineNewDraft).where(BaselineNewDraft.analysis_id == body["id"])
+    )
+    assert draft is not None
+    assert draft.label_type == "new"
+    assert draft.suspected_target_id == chain["function_id"]
 
 
 # ---------------------------------------------------------------- AC-289

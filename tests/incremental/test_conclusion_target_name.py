@@ -66,7 +66,12 @@ def _run(client: TestClient, chain: dict, provider, per_chapter: list[dict]) -> 
 
 
 def _mixed_payloads(chain: dict) -> list[dict]:
-    """三章：一条正常结论 + 一条 new 丢弃 + 一条越界丢弃。"""
+    """三章：一条正常结论 + 一条防呆丢弃（目标存在，用于验 `target_name`）+ 一条越界丢弃。
+
+    第二章原为 `new` 丢弃；13 期 T191 起 `new` 改落草稿表、不再进 `discarded`，
+    这里换成「未涉及」理由触发的 `INCREMENTAL_MATCH_UNRELATED`——
+    目标仍是**真实存在**的功能，AC-288「已知目标出名字」的覆盖不变。
+    """
     return [
         {
             "conclusions": [
@@ -84,9 +89,9 @@ def _mixed_payloads(chain: dict) -> list[dict]:
                 {
                     "target_type": "function",
                     "target_id": chain["function_id"],
-                    "label_type": "new",
+                    "label_type": "unchanged",
                     "confidence": 0.8,
-                    "rationale": "新增账号注销能力。",
+                    "rationale": "章节未涉及账号注销能力。",
                 }
             ]
         },

@@ -1,9 +1,10 @@
-"""AC-79 / AC-80：越界目标与 `new` 标签的丢弃留痕。"""
+"""AC-79 越界丢弃留痕；AC-316 第一遍的 `new` 转草稿、不再丢弃（13 期 T191 改道）。"""
 
 import json
 
 from sqlalchemy import select
 
+from app.models.baseline_new_drafts import BaselineNewDraft
 from app.models.incremental import IncrementalConclusion
 from tests.incremental import helpers as H
 
@@ -61,7 +62,13 @@ def test_ac_79_out_of_baseline_discarded(client, db, provider):
     )
 
 
-def test_ac_80_new_label_discarded(client, db, provider):
+def test_ac_316_new_label_goes_to_draft(client, db, provider):
+    """AC-316：`label_type='new'` 不再进 `discarded`，转成草稿（13 期 T191）。
+
+    原 AC-80 断言「new 被丢弃」，本期已按 spec §7.1 第 1 条声明改道：
+    `new` 指向的是**已存在**的基线实体，语义是「模型认为它该是新增的」，
+    交给人工在草稿里确认，而不是直接扔掉。
+    """
     chain = H.build_chain(db)
     function_id = chain["structure"]["function"].id
 
@@ -77,9 +84,9 @@ def test_ac_80_new_label_discarded(client, db, provider):
     body = response.json()
 
     assert body["status"] == "succeeded"
-    assert body["stats"]["dropped_new_count"] == 1
-    assert body["stats"]["discarded_count"] == 1
-    assert body["stats"]["discarded"][0]["code"] == "INCREMENTAL_LABEL_NEW_DROPPED"
+    assert body["stats"]["dropped_new_count"] == 0
+    assert body["stats"]["discarded_count"] == 0
+    assert body["stats"]["discarded"] == []
 
     assert (
         db.scalar(
@@ -90,6 +97,14 @@ def test_ac_80_new_label_discarded(client, db, provider):
         is None
     )
 
+    drafts = db.scalars(
+        select(BaselineNewDraft).where(BaselineNewDraft.analysis_id == body["id"])
+    ).all()
+    assert len(drafts) == 1
+    assert drafts[0].source == "first_pass"
+    assert drafts[0].suspected_target_type == "function"
+    assert drafts[0].suspected_target_id == function_id
+
     listing = client.get(
         H.ANALYSES.format(project_id=chain["project"].id)
         + f"/{body['id']}/conclusions",
@@ -97,4 +112,3 @@ def test_ac_80_new_label_discarded(client, db, provider):
     )
     assert listing.status_code == 200, listing.text
     assert listing.json()["total"] == 0
-    assert all(row["label_type"] != "new" for row in listing.json()["items"])

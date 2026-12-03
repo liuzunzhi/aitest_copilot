@@ -13,7 +13,7 @@
   立刻拿到 `failed` 而不干等的做法；第二期接真实模型、引入后台队列后
   再改成异步重试。
 - 单条结论分类：越界 → `INCREMENTAL_TARGET_OUT_OF_BASELINE`；
-  `label_type='new'` → `INCREMENTAL_LABEL_NEW_DROPPED`；其余待落库。
+  `label_type='new'` → 转成草稿（13 期 T191，不再丢弃）；其余待落库。
 """
 
 import logging
@@ -134,6 +134,10 @@ class ChapterResult:
     chapter: DocumentChapter
     conclusions: list[PendingConclusion] = field(default_factory=list)
     discarded: list[dict[str, Any]] = field(default_factory=list)
+    # 13 期 T191：第一条路的新实体草稿（`label_type='new'` 不再丢弃）。
+    # 这里是「待落库的 payload」，落 `baseline_new_drafts` 由 service 的
+    # `_persist` 回调完成——引擎仍然不写库。
+    new_drafts: list[dict[str, Any]] = field(default_factory=list)
     # 12.10 期 T181.5：单章容错。该章失败时记下原因，**不中断整次分析**。
     failed: bool = False
     error_code: str | None = None
@@ -423,14 +427,24 @@ def _process_chapter(
             )
             continue
         if label_type == "new":
-            result.discarded.append(
+            # 13 期 T191：基线实体被判为「新增」不再丢弃，转成草稿。
+            # 它的 `target_id` 指向**已存在**的实体（模型说「这个已有功能是新增的」），
+            # 所以实体名 / 描述直接取基线索引里的值，`suspected_target_*` 留作溯源线索。
+            # 越界（`OUT_OF_BASELINE`）的判定在上一段，仍然先于本段——红线不动。
+            target = index[key]
+            result.new_drafts.append(
                 {
-                    "chapter_id": chapter.id,
-                    "chapter_title": chapter.title,
-                    "target_type": target_type,
-                    "target_id": target_id,
+                    "entity_type": target_type,
+                    "name": target.name,
+                    "description": target.description,
                     "label_type": label_type,
-                    "code": NEW_DROPPED,
+                    "confidence": parsed.confidence,
+                    "rationale": parsed.rationale,
+                    "source_chapter_id": chapter.id,
+                    "source_chapter_title": chapter.title,
+                    "suspected_target_type": target_type,
+                    "suspected_target_id": target_id,
+                    "source": "first_pass",
                 }
             )
             continue
