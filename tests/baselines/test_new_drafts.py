@@ -38,19 +38,35 @@ def _project(db: Session, *, name: str | None = None) -> Project:
 
 
 def _version(
-    db: Session, project: Project, user: User, titles: list[str]
+    db: Session,
+    project: Project,
+    user: User,
+    titles: list[str],
+    *,
+    document: Document | None = None,
+    version_no: int = 1,
+    status: str = "active",
 ) -> tuple[DocumentVersion, list[DocumentChapter]]:
-    """建文档 + 版本 + 若干章节，返回 (版本, 章节列表)。"""
-    document = Document(
-        project_id=project.id, name=f"需求-{uuid.uuid4().hex[:6]}", created_by=user.id
-    )
-    db.add(document)
-    db.flush()
+    """建（或复用）文档 + 一个版本 + 若干章节，返回 (版本, 章节列表)。
+
+    `document` 传进来即在同一份文档上追加新版本——这正是
+    「同一份需求文档从 v1 升到 v2」的真实形态：**每个版本重新解析，
+    章节是两套完全独立的行**（`document_chapters.version_id` + 唯一键
+    `(version_id, seq)`）。
+    """
+    if document is None:
+        document = Document(
+            project_id=project.id,
+            name=f"需求-{uuid.uuid4().hex[:6]}",
+            created_by=user.id,
+        )
+        db.add(document)
+        db.flush()
 
     version = DocumentVersion(
         document_id=document.id,
-        version_no=1,
-        status="active",
+        version_no=version_no,
+        status=status,
         file_name=f"{document.name}.md",
         file_path=f"var/uploads/{project.id}/{uuid.uuid4().hex}.md",
         file_size=128,
@@ -198,11 +214,51 @@ def test_ac_318_update_rejects_non_pending(db: Session, status: str):
     db.rollback()
 
 
-def test_update_ignores_chapter_from_other_version(db: Session):
-    """跨版本的章节 id 被忽略（spec §5.4 允许「忽略或报错」）。
+def test_update_ignores_chapter_from_same_document_other_version(db: Session):
+    """**同一份文档的另一个版本**的章节同样被忽略（用户 2026-12-03 拍板的口径）。
 
-    章节选择器只列该版本的章节，跨版本 id 只可能来自构造请求——
-    此时**改不了**比**改错**好：宁可字段不动，也不让草稿漂到别的版本上。
+    每个版本重新解析，章节是两套独立的行（`document_chapters.version_id`），
+    所以「v1 的第 1 章」与「v2 的第 1 章」是两个不同 id。
+    文档层面 `uk_versions_active` 保证**每份文档最多一个生效版本**，
+    其余为 archived / void —— 草稿的归属章节只能落在它自己那个版本上。
+    """
+    user = _user(db)
+    project = _project(db)
+    version, chapters = _version(db, project, user, ["1 概述", "2 登录"])
+    document = db.get(Document, version.document_id)
+    # 同一份文档又传了一版（v2）：v1 仍生效，v2 待确认 —— 章节是另一套行
+    _, v2_chapters = _version(
+        db,
+        project,
+        user,
+        ["1 概述", "2 登录"],
+        document=document,
+        version_no=2,
+        status="pending",
+    )
+    draft = _make_draft(db, project, user, version=version, chapter=chapters[1])
+    db.commit()
+
+    new_drafts.update_draft(
+        db,
+        project_id=project.id,
+        actor=user,
+        draft_id=draft.id,
+        payload={"source_chapter_id": v2_chapters[0].id},
+    )
+    db.commit()
+    db.refresh(draft)
+
+    # 字段一个都没动——连章节标题都不该被 v2 的标题覆盖
+    assert draft.source_chapter_id == chapters[1].id
+    assert draft.source_chapter_title == "2 登录"
+    assert draft.document_version_id == version.id
+
+
+def test_update_ignores_chapter_from_other_document(db: Session):
+    """**另一份文档**的章节同样被忽略。
+
+    与「同文档跨版本」是两件事，但结论一致：章节 id 只能在自己的版本里选。
     """
     user = _user(db)
     project = _project(db)

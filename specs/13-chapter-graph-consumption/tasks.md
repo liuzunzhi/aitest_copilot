@@ -748,7 +748,7 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | T188 | 5 个迁移测试文件同跑（含 4 处 head 断言） | ✅ | **67 passed** | 干净库 `aitest_copilot_clean` |
 | T188 | `alembic upgrade/downgrade/upgrade`（两库） | ✅ | head `0033 (head)` | `aitest_copilot_v2` + `_clean` 往返干净 |
 | T188 | 后端全量（干净库，串行，deselect `test_config`） | ✅ | **1783 passed / 100 deselected** | 基线 1768 + 本期 14 + 12.11 后续补的 1 条 = 1783 |
-| T189 | `pytest test_new_drafts.py -v` | ✅ | **16 passed** | 四字段持久化 / 只改传了的字段 / 409 / 跨版本章节忽略 / 丢弃不删行 / 幂等 / 分页与筛选 |
+| T189 | `pytest test_new_drafts.py -v` | ✅ | **17 passed** | 四字段持久化 / 只改传了的字段 / 409 / **同文档跨版本 + 跨文档**章节忽略 / 丢弃不删行 / 幂等 / 分页与筛选 |
 | T189 | `pytest tests/baselines tests/incremental` | ✅ | **568 passed** | 干净库 `aitest_copilot_clean`，零回归 |
 | T190 | `pytest test_new_drafts_adopt.py -v` | | | |
 | T191 | `pytest test_new_draft_capture.py test_discards.py -v` | | | |
@@ -780,3 +780,4 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | 2 | 迁移列注释由迁移脚本承载即可 | 迁移与 ORM **双向对齐同一条注释** | 既有表存在「迁移没写 / ORM 写了」的历史漂移，`alembic check` 本就报一堆既有条目；新表两侧注释一致后，`alembic check` 输出里 `baseline_new_drafts` **零条目**，不给仓库新增漂移 |
 | 3 | T198 一次性新增 5 个错误码（含 `NewDraftNotFound` / `NewDraftNotEditable`） | **T189 先加这两个**，T198 再加剩余 3 个（`GuestNotAllowed` / `InvalidImpactReview` / `NewDraftDuplicate`） | T189 的编辑与丢弃约束立刻要用这两个码；若等 T198 才加，T189 的用例无法断言 404/409。T198 仍然只负责接口层的 3 个，总数不变 |
 | 4 | spec §5.4「skip 流程：… → 审计 → commit」 | **skip 不写审计** | spec §2.1 / §7.2 第 11 条 / T203 三处都只登记**三个**新 action（`incremental.impact.review` / `incremental.impact.settle` / `baseline.new_draft.adopt`），且丢弃与前端「忽略」同性质（§3.4「忽略不落库」）。若要给 skip 单独记审计，需把 action 增到 4 个并同步登记 `SCENARIOS`——**留待用户裁决** |
+| 5 | spec §5.4「`source_chapter_id` 校验：章节必须属于该草稿的 `document_version_id`」 | 口径**不变**（严格相等），但补了一条「**同一份文档的另一个版本**」的用例 | 用户 2026-12-03 拍板：「只接受文档的一个版本，在文档界面只允许一个版本生效，其他版本作废，**在源头处严格控制**」。`document_versions` 的 `uk_versions_active`（`IF(status='active', document_id, NULL)`）已经保证「每份文档最多一个生效版本」，激活新版时旧版自动 `archived`，已生效版本不可作废。所以「同文档跨版本」= 跨「生效/归档」，与跨文档一样拒绝。原用例只用两个不同文档造数，漏了用户真正关心的场景，已补 |
