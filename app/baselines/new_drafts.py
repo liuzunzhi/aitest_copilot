@@ -25,7 +25,21 @@ from sqlalchemy.orm import Session
 
 from app.baselines.constants import LABEL_TYPES
 from app.baselines.service import _page
-from app.common.errors import InvalidLabelType, NewDraftNotEditable, NewDraftNotFound
+from app.common.audit import write_audit
+from app.common.errors import (
+    AdoptTargetInvalid,
+    InvalidLabelType,
+    NewDraftDuplicate,
+    NewDraftNotEditable,
+    NewDraftNotFound,
+)
+from app.incremental import apply as apply_module
+from app.models.baseline import (
+    BaselineFeaturePoint,
+    BaselineFunction,
+    BaselineLabel,
+    BaselineModule,
+)
 from app.models.baseline_new_drafts import (
     NEW_DRAFT_ENTITY_TYPES,
     NEW_DRAFT_LABEL_TYPES,
@@ -33,6 +47,8 @@ from app.models.baseline_new_drafts import (
     BaselineNewDraft,
 )
 from app.models.document import DocumentChapter
+from app.models.incremental import IncrementalAnalysis
+from app.models.process_baseline import ProcessBaseline
 from app.models.user import User
 
 # 编辑接口允许改的字段。**只有这四个**——
@@ -264,8 +280,293 @@ def skip_draft(
     return draft
 
 
+# ---------------------------------------------------------------- 采纳进基线
+
+
+def _load_active_module(
+    session: Session, *, project_id: int, module_id: int
+) -> BaselineModule:
+    module = session.scalar(
+        select(BaselineModule).where(
+            BaselineModule.id == module_id,
+            BaselineModule.project_id == project_id,
+            BaselineModule.status == "active",
+        )
+    )
+    if module is None:
+        raise AdoptTargetInvalid("所属模块不存在或已归档")
+    return module
+
+
+def _load_active_function(
+    session: Session, *, project_id: int, function_id: int
+) -> BaselineFunction:
+    function = session.scalar(
+        select(BaselineFunction).where(
+            BaselineFunction.id == function_id,
+            BaselineFunction.project_id == project_id,
+            BaselineFunction.status == "active",
+        )
+    )
+    if function is None:
+        raise AdoptTargetInvalid("所属功能不存在或已归档")
+    return function
+
+
+def _trace_fields(draft: BaselineNewDraft) -> dict:
+    """实体行的六列溯源字段（spec §3.8.5 / §3.10）。
+
+    **文档 / 版本用草稿继承来的值，不从章节反查**——草稿必然是某次分析
+    产出的，那次分析必然挂在某个文档版本上，继承是信息完备的；
+    反查会多一次查询，且结果相同。
+    """
+    return {
+        "source_document_id": draft.document_id,
+        "source_version_id": draft.document_version_id,
+        "source_chapter_id": draft.source_chapter_id,
+        "source_chapter_title": draft.source_chapter_title,
+        "source_method": "incremental_new",
+        "source_analysis_id": draft.analysis_id,
+    }
+
+
+def _write_new_label(
+    session: Session,
+    *,
+    project_id: int,
+    actor: User,
+    analysis: IncrementalAnalysis,
+    entity_type: str,
+    entity_id: int,
+    label_type: str,
+) -> BaselineLabel | None:
+    """给刚建出来的实体打一条 `new` 标签。
+
+    **只写 `baseline_labels`，不写 `incremental_labels`**：
+
+    - `incremental_labels.label_type` 的 CHECK 只允许 `changed` / `affected`
+      （`app/models/incremental.py` 的 `ck_ilabels_label_type`），写 `new` 会被库拒绝；
+    - 就算能写，那条映射会让重跑分析的 `clear_previous` 把**人工采纳**的标签
+      当成「上轮自动产出」清掉——采纳是人工确认的正式动作，不该被重跑覆盖；
+    - 04 期的人工打标（`create_label`）本来就是「有 `baseline_labels` 行、
+      无映射行」，本路径与它同构，不是游离数据。溯源由
+      `baseline_labels.source_analysis_id` 承担（→ `incremental_analyses.document_id`）。
+
+    `unchanged` 不落标签：与 04「确实没变不落标签」同口径。
+    """
+    if label_type == "unchanged":
+        # 与 04「确实没变不落标签」同口径
+        return None
+
+    revision = apply_module.resolve_revision(
+        session, project_id=project_id, actor=actor, analysis=analysis
+    )
+    label = BaselineLabel(
+        project_id=project_id,
+        revision_id=revision.id,
+        target_type=entity_type,
+        target_id=entity_id,
+        label_type=label_type,
+        source_analysis_id=analysis.id,
+        confirmed_by=actor.id,
+    )
+    session.add(label)
+    session.flush()
+    return label
+
+
+def _adopt_function(
+    session: Session,
+    *,
+    draft: BaselineNewDraft,
+    actor: User,
+    parent_id: int | None,
+) -> BaselineFunction:
+    if parent_id is None:
+        raise AdoptTargetInvalid("功能草稿必须指定所属模块")
+    module = _load_active_module(session, project_id=draft.project_id, module_id=parent_id)
+
+    duplicated = session.scalar(
+        select(BaselineFunction.id).where(
+            BaselineFunction.module_id == module.id,
+            BaselineFunction.name == draft.name,
+        )
+    )
+    if duplicated is not None:
+        raise NewDraftDuplicate(f"模块「{module.name}」下已有同名功能「{draft.name}」")
+
+    function = BaselineFunction(
+        project_id=draft.project_id,
+        module_id=module.id,
+        name=draft.name,
+        description=draft.description,
+        source_type="document_derived",
+        created_by=actor.id,
+        **_trace_fields(draft),
+    )
+    session.add(function)
+    session.flush()
+    return function
+
+
+def _adopt_feature_point(
+    session: Session,
+    *,
+    draft: BaselineNewDraft,
+    actor: User,
+    parent_id: int | None,
+) -> BaselineFeaturePoint:
+    if parent_id is None:
+        raise AdoptTargetInvalid("功能点草稿必须指定所属功能")
+    function = _load_active_function(
+        session, project_id=draft.project_id, function_id=parent_id
+    )
+
+    duplicated = session.scalar(
+        select(BaselineFeaturePoint.id).where(
+            BaselineFeaturePoint.function_id == function.id,
+            BaselineFeaturePoint.name == draft.name,
+        )
+    )
+    if duplicated is not None:
+        raise NewDraftDuplicate(f"功能「{function.name}」下已有同名功能点「{draft.name}」")
+
+    point = BaselineFeaturePoint(
+        project_id=draft.project_id,
+        function_id=function.id,
+        name=draft.name,
+        description=draft.description,
+        source_type="document_derived",
+        created_by=actor.id,
+        **_trace_fields(draft),
+    )
+    session.add(point)
+    session.flush()
+    return point
+
+
+def _adopt_process_scenario(
+    session: Session,
+    *,
+    draft: BaselineNewDraft,
+    actor: User,
+) -> ProcessBaseline:
+    """流程场景：`parent_id` 忽略（流程基线没有父级）。
+
+    **不写 `baseline_labels`**：`baseline_labels.target_type` 的 CHECK 写死
+    `('function','feature_point')`，加 `process_scenario` 会污染既有约束
+    （spec §3.9）。标签只保留在草稿行上（`status='adopted'` 可查）。
+    """
+    duplicated = session.scalar(
+        select(ProcessBaseline.id).where(
+            ProcessBaseline.project_id == draft.project_id,
+            ProcessBaseline.name == draft.name,
+        )
+    )
+    if duplicated is not None:
+        raise NewDraftDuplicate(f"已存在同名流程场景「{draft.name}」")
+
+    scenario = ProcessBaseline(
+        project_id=draft.project_id,
+        name=draft.name,
+        description=draft.description,
+        source_type="document_derived",
+        created_by=actor.id,
+        **_trace_fields(draft),
+    )
+    session.add(scenario)
+    session.flush()
+    return scenario
+
+
+def adopt_draft(
+    session: Session,
+    *,
+    project_id: int,
+    actor: User,
+    draft_id: int,
+    parent_id: int | None = None,
+) -> tuple[BaselineNewDraft, object]:
+    """采纳草稿，生成真实基线实体（T190）。
+
+    三条路径（spec §3.10）：
+
+    | `entity_type` | 创建什么 | 父级 | 标签 |
+    |---|---|---|---|
+    | `function` | `baseline_functions` | 模块 id（必填） | `baseline_labels` 写 `new` |
+    | `feature_point` | `baseline_feature_points` | 功能 id（必填） | 同上 |
+    | `process_scenario` | `process_baselines` | 忽略 | **不写**（流程基线无标签体系） |
+
+    实体行统一写六列溯源，`source_method='incremental_new'` ——
+    正好补上 04 期预留但至今无写入方的取值（`source_method` 的
+    `incremental_new` 分支前端来源气泡早就支持，本期零改动即可显示）。
+    """
+    draft = _load_draft(session, project_id=project_id, draft_id=draft_id)
+    _ensure_pending(draft)
+
+    analysis: IncrementalAnalysis | None = None
+    if draft.analysis_id is not None:
+        analysis = session.get(IncrementalAnalysis, draft.analysis_id)
+
+    before = {
+        "status": draft.status,
+        "name": draft.name,
+        "entity_type": draft.entity_type,
+    }
+
+    if draft.entity_type == "function":
+        entity = _adopt_function(session, draft=draft, actor=actor, parent_id=parent_id)
+    elif draft.entity_type == "feature_point":
+        entity = _adopt_feature_point(
+            session, draft=draft, actor=actor, parent_id=parent_id
+        )
+    else:
+        entity = _adopt_process_scenario(session, draft=draft, actor=actor)
+
+    # 标签只给功能 / 功能点写（流程场景无落点）；且必须有分析记录，
+    # 否则没有 `source_analysis_id` 可挂，标签会变成查不到出处的孤儿。
+    if draft.entity_type in ("function", "feature_point"):
+        if analysis is None:
+            raise AdoptTargetInvalid("草稿未关联增量分析记录，无法写标签")
+        _write_new_label(
+            session,
+            project_id=project_id,
+            actor=actor,
+            analysis=analysis,
+            entity_type=draft.entity_type,
+            entity_id=entity.id,
+            label_type=draft.label_type,
+        )
+
+    draft.status = "adopted"
+    draft.adopted_entity_type = draft.entity_type
+    draft.adopted_entity_id = entity.id
+    draft.updated_at = _now()
+    session.flush()
+
+    write_audit(
+        session,
+        "baseline.new_draft.adopt",
+        actor_id=actor.id,
+        actor_role=actor.global_role,
+        project_id=project_id,
+        target_type="baseline_new_draft",
+        target_id=draft.id,
+        before_data=before,
+        after_data={
+            "status": "adopted",
+            "entity_type": draft.entity_type,
+            "entity_id": entity.id,
+            "source_method": "incremental_new",
+        },
+    )
+    session.commit()
+    return draft, entity
+
+
 __all__ = [
     "EDITABLE_FIELDS",
+    "adopt_draft",
     "create_draft",
     "list_drafts",
     "skip_draft",

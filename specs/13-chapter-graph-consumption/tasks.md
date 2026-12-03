@@ -130,24 +130,34 @@
     - 三条路径（`function` / `feature_point` / `process_scenario`）
     - 功能 / 功能点：查同名 → 存在则 409 `NEW_DRAFT_DUPLICATE`；
       创建实体行（写六列追溯字段，`source_method='incremental_new'`）；
-      **标签走 `apply.write_labels`**（不自己插，避免游离标签）
+      **标签自己 insert `baseline_labels`（不写 `incremental_labels`）**，
+      快照复用 `apply.resolve_revision`（理由见下方裁决）
     - **文档溯源用草稿继承来的字段**（spec §3.8.5）：
       `source_document_id = 草稿.document_id`、`source_version_id = 草稿.document_version_id`
       （不从章节反查）
     - 流程场景：创建 `process_baselines` 行，**不写 `baseline_labels`**（spec §3.9）
     - 草稿 `status='adopted'` + `adopted_entity_type` + `adopted_entity_id`
     - `write_audit("baseline.new_draft.adopt", ...)`
-  - 父级校验：功能→模块，功能点→功能（必须是同项目的 active 实体）
+  - 父级校验：功能→模块，功能点→功能（必须是同项目的 active 实体；
+    不合法 → 400 `ADOPT_TARGET_INVALID`，复用 04 期既有码）
+
+> **【裁决 2026-12-03】采纳的标签不写 `incremental_labels`**：`write_labels`
+> 显式拒绝 `new`（`APPLIED_LABEL_TYPES` 只有 changed/affected），
+> `incremental_labels.label_type` 的 CHECK 也只允许这两个值；
+> 更要紧的是写了映射会让重跑分析的 `clear_previous` 把**人工采纳**的标签
+> 当成「上轮自动产出」清掉。04 期人工打标本来就是「有标签行、无映射行」。
+> 详见 spec §3.10 / plan §2.8。
 - **新建** `tests/baselines/test_new_drafts_adopt.py`
   - AC-319：功能草稿采纳 → `baseline_functions` 新增行 + `source_method='incremental_new'` +
     `source_analysis_id` + `source_chapter_id` 是**人工改过的那个** +
     **`source_document_id` / `source_version_id` 等于草稿继承来的值** +
-    `baseline_labels` 有 `label_type='new'` + `incremental_labels` 有映射行
-  - AC-320：采纳后实体有真实 `target_id`；再编辑草稿 → 409
+    `baseline_labels` 有 `label_type='new'`（带 `source_analysis_id`）
+    + **`incremental_labels` 无映射行**
+  - AC-320：采纳后实体有真实 `target_id`；再编辑草稿 → 409；再采纳 → 409
   - AC-321：流程场景采纳 → `process_baselines` 新增行 + **不产生** `baseline_labels` 行
     + `source_document_id` / `source_version_id` 同样来自继承
-  - 同名实体 → 409 `NEW_DRAFT_DUPLICATE`
-  - 已采纳再采纳 → 409 `NEW_DRAFT_NOT_EDITABLE`
+  - 同名实体 → 409 `NEW_DRAFT_DUPLICATE`；父级缺失 / 已归档 → 400 `ADOPT_TARGET_INVALID`
+  - 采纳写一条 `baseline.new_draft.adopt` 审计
 
 **验证命令**：
 ```powershell
@@ -729,7 +739,7 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | 16 | 不物理删除任何草稿行 | 丢弃后 `BaselineNewDraft` 行数不变，只有 `status` 变 |
 | 17 | 「越界丢弃」语义不动 | `git diff -U0 app/incremental/engine.py` 的删除行只涉及 `NEW_DROPPED` 分支 |
 | 18 | 评审回写必须带 `incremental_labels` 映射 | AC-314 断言映射行存在 |
-| 19 | 草稿采纳必须带 `incremental_labels` 映射 | AC-319 断言映射行存在 |
+| 19 | 草稿采纳**不写** `incremental_labels` 映射（写了会被重跑清掉） | AC-319 断言**无**映射行 |
 | 20 | 访客**全部**端点 403 | AC-313 + e2e |
 | 21 | 审计覆盖不缺项 | `SCENARIOS` 含三个新 action，`test_write_action_writes_audit` 全绿 |
 | 22 | 既有测试零改动（除 spec §7.1 的 7 个函数） | `git diff tests/` 只出现 §7.1 列出的文件 + 新建文件 |
@@ -750,7 +760,8 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | T188 | 后端全量（干净库，串行，deselect `test_config`） | ✅ | **1783 passed / 100 deselected** | 基线 1768 + 本期 14 + 12.11 后续补的 1 条 = 1783 |
 | T189 | `pytest test_new_drafts.py -v` | ✅ | **17 passed** | 四字段持久化 / 只改传了的字段 / 409 / **同文档跨版本 + 跨文档**章节忽略 / 丢弃不删行 / 幂等 / 分页与筛选 |
 | T189 | `pytest tests/baselines tests/incremental` | ✅ | **568 passed** | 干净库 `aitest_copilot_clean`，零回归 |
-| T190 | `pytest test_new_drafts_adopt.py -v` | | | |
+| T190 | `pytest test_new_drafts_adopt.py -v` | ✅ | **12 passed** | AC-319~321：三条采纳路径 / `incremental_new` / 六列溯源 / `new` 标签无映射 / 同名 409 / 父级 400 / 审计 |
+| T190 | `pytest tests/baselines tests/incremental` | ✅ | **581 passed** | 干净库，串行，零回归 |
 | T191 | `pytest test_new_draft_capture.py test_discards.py -v` | | | |
 | T192 | `pytest test_new_draft_second_pass.py -v` | | | |
 | T193 | `pytest test_incremental_conclusion_archive.py -v` | | | |
@@ -781,3 +792,4 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | 3 | T198 一次性新增 5 个错误码（含 `NewDraftNotFound` / `NewDraftNotEditable`） | **T189 先加这两个**，T198 再加剩余 3 个（`GuestNotAllowed` / `InvalidImpactReview` / `NewDraftDuplicate`） | T189 的编辑与丢弃约束立刻要用这两个码；若等 T198 才加，T189 的用例无法断言 404/409。T198 仍然只负责接口层的 3 个，总数不变 |
 | 4 | spec §5.4「skip 流程：… → 审计 → commit」 | **skip 不写审计** | spec §2.1 / §7.2 第 11 条 / T203 三处都只登记**三个**新 action（`incremental.impact.review` / `incremental.impact.settle` / `baseline.new_draft.adopt`），且丢弃与前端「忽略」同性质（§3.4「忽略不落库」）。若要给 skip 单独记审计，需把 action 增到 4 个并同步登记 `SCENARIOS`——**留待用户裁决** |
 | 5 | spec §5.4「`source_chapter_id` 校验：章节必须属于该草稿的 `document_version_id`」 | 口径**不变**（严格相等），但补了一条「**同一份文档的另一个版本**」的用例 | 用户 2026-12-03 拍板：「只接受文档的一个版本，在文档界面只允许一个版本生效，其他版本作废，**在源头处严格控制**」。`document_versions` 的 `uk_versions_active`（`IF(status='active', document_id, NULL)`）已经保证「每份文档最多一个生效版本」，激活新版时旧版自动 `archived`，已生效版本不可作废。所以「同文档跨版本」= 跨「生效/归档」，与跨文档一样拒绝。原用例只用两个不同文档造数，漏了用户真正关心的场景，已补 |
+| 6 | spec §5.4 采纳流程「复用 `apply.write_labels` 写 `baseline_labels` + `incremental_labels` 映射」 | **只写 `baseline_labels`**（带 `source_analysis_id`），**不写**映射；快照仍复用 `apply.resolve_revision` | 实现时发现硬冲突：`write_labels` 第 322 行显式拒绝非 changed/affected，`incremental_labels.label_type` 的 CHECK 也只允许这两个值 —— 写 `new` 要么报错、要么要加第三个迁移（超期）。更关键的是**语义**：写了映射，重跑分析的 `clear_previous` 会把人工采纳的标签当成「上轮自动产出」清掉。04 期人工打标本就是「有标签行、无映射行」，本路径与它同构。用户 2026-12-03 拍板「只写 baseline_labels」 |

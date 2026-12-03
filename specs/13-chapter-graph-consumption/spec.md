@@ -415,11 +415,28 @@ F21 —— 前端来源气泡**已支持**这个值（「由《文档名》增�
 
 | `entity_type` | 创建什么 | 标签落点 | 父级 |
 |---|---|---|---|
-| `function` | `baseline_functions` | `baseline_labels`（`label_type='new'`）+ `incremental_labels` 映射 | 模块 id |
+| `function` | `baseline_functions` | `baseline_labels`（`label_type='new'` + `source_analysis_id`），**不写** `incremental_labels` | 模块 id |
 | `feature_point` | `baseline_feature_points` | 同上 | 功能 id |
 | `process_scenario` | `process_baselines` | **不写**（见 §3.9） | — |
 
-**标签写入必须复用 `apply.write_labels`**（§3.4 的理由：避免游离标签）。
+**【裁决 2026-12-03】采纳生成的标签只写 `baseline_labels`，不写 `incremental_labels`。**
+
+理由（三条，第二条是决定性的）：
+
+1. `incremental_labels.label_type` 的 CHECK 只允许 `changed` / `affected`
+   （[incremental.py](file:///d:/aitest_copilot/app/models/incremental.py#L443-L445)），
+   写 `new` 会被库直接拒绝（3819）；要放开就得加迁移，超出本期 `0033` + `0034`。
+2. `clear_previous()` 会按 `incremental_labels` 映射清除「本分析上一轮产出的标签」。
+   若把人工采纳的标签写进映射，**重跑分析会把用户已确认的采纳结果清掉**——
+   采纳是人工确认的正式动作，不该被重跑覆盖。**这一条决定了不能写映射。**
+3. 04 期人工打标（`create_label`）本来就是「有 `baseline_labels` 行、无映射行」，
+   本路径与它同构，不是游离数据。溯源由 `baseline_labels.source_analysis_id`
+   → `incremental_analyses.document_id` 承担（§9.2 / AC-323）。
+
+> **代价（必须知道）**：`apply.write_labels` 无法复用（它显式拒绝非
+> `changed`/`affected`，且 `apply.py` 是本期红线零改动）。采纳路径自己 insert
+> `baseline_labels`，但**仍然复用 `apply.resolve_revision`** 拿快照，
+> 避免另起一份游离快照。
 
 **同名冲突**：采纳时若目标父级下已有同名实体 → 409 `NEW_DRAFT_DUPLICATE`
 （参照 `uk_bfunctions_module_name` / `uk_pbaselines_project_name` 两条唯一键）。
@@ -434,8 +451,8 @@ F21 —— 前端来源气泡**已支持**这个值（「由《文档名》增�
 | **对象** | **已经存在的**正式基线实体 | `baseline_new_drafts` 内 `status='pending'` 的新增实体草稿 |
 | **行为** | 复用 `apply.write_labels`，写入 `baseline_labels` + `incremental_labels`，打上 `new`/`changed`/`affected` 差异标签 | **创建全新**正式基线实体（`function` / `feature_point` / `process_scenario`），`source_method='incremental_new'` |
 | **是否创建基线实体** | ❌ **不会创建** | ✅ **会创建** |
-| **标签落点** | `baseline_labels` + `incremental_labels` 映射 | 功能 / 功能点：**同步写** `baseline_labels` 标签<br>流程场景：**受现有表 CHECK 约束，不写** `baseline_labels`，标签**仅保存在草稿记录** |
-| **复用产出段** | ✅ `apply.resolve_revision` + `apply.write_labels` | ✅ 标签部分复用 `apply.write_labels`；实体行自建 |
+| **标签落点** | `baseline_labels` + `incremental_labels` 映射 | 功能 / 功能点：**同步写** `baseline_labels` 标签（**不写** `incremental_labels`，见 §3.10 的裁决）<br>流程场景：**受现有表 CHECK 约束，不写** `baseline_labels`，标签**仅保存在草稿记录** |
+| **复用产出段** | ✅ `apply.resolve_revision` + `apply.write_labels` | ✅ 快照复用 `apply.resolve_revision`；标签行自建（`write_labels` 拒绝 `new`） |
 | **幂等性** | 不幂等（撞 `uk_blabels_active` → 409） | 不幂等（已采纳 → 409 `NEW_DRAFT_NOT_EDITABLE`） |
 
 **为什么必须写清这个**：两条路径都叫「把变更写进基线」，
@@ -849,9 +866,11 @@ op.alter_column("incremental_conclusions", "status", nullable=False,
         source_method='incremental_new'        ← 补上 04 期空洞
         source_analysis_id=草稿的 analysis_id
         created_by=actor.id
-     d. 复用 apply.resolve_revision + apply.write_labels
-        写 baseline_labels(label_type='new') + incremental_labels 映射
-        ⚠️ 不自己插 —— 避免游离标签（§3.4）
+     d. 复用 apply.resolve_revision 拿快照，自己 insert 一条 baseline_labels
+        (label_type='new' + source_analysis_id=草稿的 analysis_id)
+        ⚠️ **不写** incremental_labels（§3.10 的裁决：写了会被重跑 clear_previous 清掉，
+           且它的 CHECK 只允许 changed/affected）
+        ⚠️ label_type='unchanged' 时**不写标签**（与 04「没变不落标签」同口径）
    process_scenario：
      a. 查同名 → 存在 → 409 NEW_DRAFT_DUPLICATE
      b. 创建 ProcessBaseline（source_type='document_derived' + 同样的溯源六列）
@@ -864,8 +883,10 @@ op.alter_column("incremental_conclusions", "status", nullable=False,
 **幂等性**：已采纳的草稿再采纳 → 409 `NEW_DRAFT_NOT_EDITABLE`（不幂等，
 因为它会创建实体，重复创建会产生重复实体）。
 
-**`skip` 流程**：校验同上 → `status='skipped'` → 审计 → commit。
+**`skip` 流程**：校验同上 → `status='skipped'` → commit。
 **幂等**：已跳过再跳 → 200 空操作。
+**不写审计**（用户 2026-12-03 裁决）：丢弃与前端「忽略」同性质（§3.4），
+不是正式基线变更；本期只登记三个新 action，见 §2.1。
 
 ### 5.5 `POST /analyses/{analysis_id}/impact/review`（新增）
 
@@ -1296,8 +1317,9 @@ export const NEW_DRAFT_ENTITY_META = {
 > 当采纳时，则 `baseline_functions` 新增一行，
 > 且该行 `source_method='incremental_new'`、`source_analysis_id` 指向本次分析、
 > `source_chapter_id` 是**人工改过的那个章节**；
-> 同时 `baseline_labels` 新增一行 `label_type='new'`，
-> 且 `incremental_labels` 有对应映射行。
+> 同时 `baseline_labels` 新增一行 `label_type='new'`（带 `source_analysis_id`），
+> 且 `incremental_labels` **没有**对应的映射行
+> （写了会被重跑 `clear_previous` 清掉，且其 CHECK 只允许 `changed`/`affected`，见 §3.10）。
 
 **AC-320 草稿采纳后有 `target_id`，已采纳不可再改**
 > 给定一条已被采纳的草稿，
@@ -1350,7 +1372,9 @@ export const NEW_DRAFT_ENTITY_META = {
   - 结清：**幂等**——第二次是空操作，返回 200。
 - **可追溯**：评审、结清、草稿采纳都写审计（`incremental.impact.review` /
   `incremental.impact.settle` / `baseline.new_draft.adopt`）；
-  标签有 `source_analysis_id` + `incremental_labels` 双向映射；
+  评审回写的标签有 `source_analysis_id` + `incremental_labels` 双向映射；
+  草稿采纳的标签只有 `source_analysis_id`（无映射行，见 §3.10 裁决），
+  溯源走 `source_analysis_id` → `incremental_analyses.document_id`；
   草稿有 `source` / `confidence` / `rationale` / `suspected_target_*`；
   结清批次标识在审计 `after_data`。
 - **零真实 socket**：本期不调模型；测试不产生任何网络请求。

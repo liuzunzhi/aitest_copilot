@@ -1082,6 +1082,13 @@ class NewDraftNotEditable(AppError):
     code = "NEW_DRAFT_NOT_EDITABLE"
 
 
+class NewDraftDuplicate(AppError):
+    """AC-319：采纳时目标父级下已有同名实体。"""
+
+    status_code = 409
+    code = "NEW_DRAFT_DUPLICATE"
+
+
 def install_error_handlers(app: FastAPI) -> None:
     """把 AppError 统一渲染成 {"code","message",**extra}。"""
 
@@ -1177,6 +1184,7 @@ __all__ = [
     "MemberNotFound",
     "ModuleNotEmpty",
     "ModuleNotFound",
+    "NewDraftDuplicate",
     "NewDraftNotEditable",
     "NewDraftNotFound",
     "NoActiveDocumentVersion",

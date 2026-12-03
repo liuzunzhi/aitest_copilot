@@ -261,13 +261,26 @@ def _strength(value: float) -> str:
 
 | 方案 | 说明 | 结论 |
 |---|---|---|
-| A. 复用 `apply.write_labels` 写标签 + 自建实体行 | 与产出段同源，标签有映射、可被清 | ✅ **采纳** |
-| B. 自插 `baseline_labels` | 游离标签 | ❌ |
+| A. 复用 `apply.write_labels` 写标签 + 自建实体行 | 与产出段同源，标签有映射、可被清 | ❌ **2026-12-03 否决** |
+| B. 自己 insert `baseline_labels`（不写映射）+ 复用 `apply.resolve_revision` 拿快照 | `write_labels` 显式拒绝 `new`（`APPLIED_LABEL_TYPES` 只有 changed/affected），且 `incremental_labels.label_type` 的 CHECK 也只允许这两个值；更关键的是写了映射会让重跑 `clear_previous` 把**人工采纳**的标签清掉 | ✅ **采纳** |
 | C. 走 04 期的「手工新建功能」接口 | 那样 `source_method` / `source_analysis_id` 不会被写 → 丢失溯源 | ❌ |
 
-**采纳 A**。**关键点**：实体行自己建（`baseline_functions` / `baseline_feature_points` /
-`process_baselines`），**标签行**走 `write_labels`。
-这样既拿到 `source_method='incremental_new'`，又拿到 `incremental_labels` 映射。
+**采纳 B**（用户 2026-12-03 拍板，详见 spec §3.10）。
+
+**为什么 A 不行**（两条硬约束 + 一条语义问题）：
+
+1. `apply.write_labels` 第一行就 `if target.label_type not in APPLIED_LABEL_TYPES: raise ValueError`，
+   而采纳的标签是 `new`；
+2. `incremental_labels` 的 `ck_ilabels_label_type` 只允许 `changed` / `affected`，
+   写 `new` 会被库拒绝 —— 要放开就得加第三个迁移，超出本期；
+3. **语义上更不该写**：`clear_previous` 按映射清「本分析上一轮产出」，
+   人工采纳的标签被算进去就会被重跑清掉。
+
+**关键点**：实体行自己建（`baseline_functions` / `baseline_feature_points` /
+`process_baselines` 写六列溯源 + `source_method='incremental_new'`），
+标签行自己 insert（`baseline_labels`，带 `source_analysis_id`），
+**快照仍复用 `apply.resolve_revision`** 以免另起游离快照。
+与 04 期人工打标同构 —— 那条路径本来也是「有标签行、无映射行」。
 
 ### 2.9 流程场景的标签落点
 
@@ -355,7 +368,7 @@ def _strength(value: float) -> str:
 | 对象 | **已存在**的正式基线实体 | `baseline_new_drafts` 的 `pending` 草稿 |
 | 行为 | 复用 `apply.write_labels` 打差异标签 | **创建新实体** + 写标签 |
 | 是否建实体 | ❌ 不建 | ✅ 建（function / feature_point / process_scenario） |
-| 标签落点 | `baseline_labels` + `incremental_labels` | 功能/功能点：写 `baseline_labels`；流程场景：**不写**（CHECK 限制） |
+| 标签落点 | `baseline_labels` + `incremental_labels` | 功能/功能点：只写 `baseline_labels`（不写映射，见 §2.8）；流程场景：**不写**（CHECK 限制） |
 
 详见 spec §3.11。
 
@@ -539,8 +552,8 @@ T188 迁移 0033（建 baseline_new_drafts）
 
 **采纳**（AC-319~321）：
 - 功能草稿 → `baseline_functions` 新增行 + `source_method='incremental_new'` +
-  `source_chapter_id` 是**人工改过的那个** + `baseline_labels` 有 `label_type='new'` +
-  `incremental_labels` 有映射行；
+  `source_chapter_id` 是**人工改过的那个** + `baseline_labels` 有 `label_type='new'`
+  （带 `source_analysis_id`）+ `incremental_labels` **无**映射行（§2.8 裁决）；
 - 流程场景草稿 → `process_baselines` 新增行 + **不产生** `baseline_labels` 行；
 - 同名实体 → 409 `NEW_DRAFT_DUPLICATE`。
 
