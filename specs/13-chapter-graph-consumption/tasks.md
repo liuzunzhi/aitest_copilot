@@ -1,0 +1,779 @@
+# 13 期 · 变更波及分析（影响面探测）+ new 实体草稿 · 任务拆分
+
+> 配套：[spec.md](./spec.md)（验收标准）、[plan.md](./plan.md)（技术方案）。
+> **本文只是任务计划，一行业务代码都还没写。**
+
+---
+
+## 0. 前置条件与基线
+
+| 项 | 值 | 来源 |
+|---|---|---|
+| 当前期号 | 13 期（12.11 已于 2026-12-02 归档） | `PROGRESS.md:34-37` |
+| 后端基线 | **1768 passed**（干净库 `aitest_copilot_clean`，**必须串行**） | `PROGRESS.md:41-45` |
+| e2e 基线 | **99 passed** | `PROGRESS.md:41-45` |
+| 前端基线 | `npm run build` 通过；`npm run lint` 36 warnings / 0 errors | `PROGRESS.md:41-45` |
+| 迁移 head | **`0032`** | `alembic heads` |
+| AC 区间 | **AC-301 ~ AC-323**（上一期最大 AC-300） | `specs/*/spec.md` 扫描 |
+| 任务号区间 | **T188 ~ T203**（上一期最大 T187） | `specs/*/tasks.md` 扫描 |
+| 迁移号 | **`0033`（建草稿表）+ `0034`（结论表归档）** | — |
+| 工作区状态 | 干净，本地与 origin/main 一致 | 用户 2026-12-02 收盘 |
+| 目录 | `specs/13-chapter-graph-consumption/` | — |
+
+---
+
+## 1. 执行约定
+
+**完整约定见 [specs/验证约定.md](../../验证约定.md)，此处不复制。** 与本期强相关的三条：
+
+1. **每个 Task 一个提交**，做完停下汇报，不攒着一起提交。
+2. **严禁修改既有测试来「强行通过」**（§2 第 6 条）。
+   本期**已声明**的既有测试改动只有 spec §7.1 的 3 类（7 个函数），
+   **实现时若发现清单外的既有断言破了，必须先停下向用户说明原因，经同意后才改**。
+3. **后端必须串行跑**（`-n auto` 会 Deadlock）；**任何测试不许产生真实 socket**。
+
+---
+
+## 2. 任务拆分
+
+### T188 · 迁移 0033：建 `baseline_new_drafts` 表
+
+**前置**：无（本期第一个 Task）。
+
+**背景**（spec §4.1 / F19）：「AI 推出基线库里没有的功能/流程」既没有 `target_id`，
+`incremental_conclusions.target_id` 是 NOT NULL + 唯一键，**插不进去** →
+需要一张独立的草稿表。
+
+**产出**（4 个文件）：
+- **新建** `migrations/versions/0033_new_drafts.py`
+  - `revision="0033"` / `down_revision="0032"`
+  - `op.create_table`：22 列（照 spec §4.1 的字段表）
+  - 4 个 CHECK：`ck_bnewd_entity_type` / `ck_bnewd_label_type` / `ck_bnewd_source` / `ck_bnewd_status`
+  - 4 个索引：`idx_bnewd_project` / `idx_bnewd_analysis` / `idx_bnewd_chapter` / `idx_bnewd_status`
+  - `**TABLE_OPTS`（utf8mb4 / utf8mb4_0900_ai_ci / InnoDB）
+  - downgrade 直接 `op.drop_table`（索引随表一起删）
+  - docstring 写清「为什么需要草稿表」与「为什么 `suspected_target_id` 不用 `target_id`」
+- **新建** `app/models/baseline_new_drafts.py`
+  - 常量 `NEW_DRAFT_ENTITY_TYPES` / `NEW_DRAFT_LABEL_TYPES` / `NEW_DRAFT_SOURCES` / `NEW_DRAFT_STATUSES`
+  - `class BaselineNewDraft`（`__tablename__ = "baseline_new_drafts"`）
+- **改** `app/models/__init__.py`
+  - `from app.models.baseline_new_drafts import BaselineNewDraft`
+  - （该文件明写「新增模型后必须 import，否则 autogenerate 检测不到」）
+- **新建** `tests/baselines/test_new_drafts_migration.py`
+  - 迁移 head == `0033`
+  - 表有 22 列，列名集合断言
+  - 4 个 CHECK 分别拒绝非法值（3819）
+  - `status` 默认 `'pending'`
+
+**验证命令**：
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\baselines\test_new_drafts_migration.py -v
+.\.venv\Scripts\python.exe -m alembic upgrade head
+.\.venv\Scripts\python.exe -m alembic downgrade -1
+.\.venv\Scripts\python.exe -m alembic upgrade head
+```
+
+**实跑核对点**：
+- [ ] 表建成功，4 个 CHECK 生效
+- [ ] downgrade → upgrade 往返无报错
+- [ ] `git diff --stat migrations/versions/` 只出现 `0033_*` 一个新文件
+
+---
+
+### T189 · 草稿服务层①：列表 / 创建 / 编辑 / 丢弃
+
+**前置**：T188 跑绿。
+
+**背景**（spec §3.8.3 / D15）：草稿必须支持**完整手动调整**——
+改名、改描述、改归属章节、改标签，外加丢弃。
+
+**产出**（2 个文件）：
+- **新建** `app/baselines/new_drafts.py`
+  - `list_drafts(session, *, project_id, analysis_id=None, status=None, page, page_size)`
+  - `create_draft(session, *, project_id, actor, payload)`（引擎侧落库用）
+  - `update_draft(session, *, project_id, actor, draft_id, payload)`
+    - 可改：`name` / `description` / `source_chapter_id` / `label_type`
+    - **只有 `status='pending'` 可改**；否则 409 `NEW_DRAFT_NOT_EDITABLE`
+    - `source_chapter_id` 校验：必须属于该草稿的 `document_version_id`
+  - `skip_draft(session, *, project_id, actor, draft_id)`
+    - `status='skipped'`，**行不删**
+    - 幂等：已跳过再跳 → 200 空操作
+- **新建** `tests/baselines/test_new_drafts.py`
+  - AC-318：改名 / 改描述 / 改章节 / 改标签四个字段都持久化
+  - 改已采纳 / 已丢弃 → 409 `NEW_DRAFT_NOT_EDITABLE`
+  - 改章节时校验版本归属（跨版本的章节 id → 忽略或报错）
+  - 丢弃后**行数不变**（只改 `status`）
+  - 列表分页正确
+
+**验证命令**：
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\baselines\test_new_drafts.py -v
+```
+
+**实跑核对点**：
+- [ ] 编辑约束生效（只有 pending 可改）
+- [ ] 丢弃不删行
+- [ ] `git diff --stat app/baselines/` 仍为空（新文件不算）
+
+---
+
+### T190 · 草稿服务层②：采纳进基线
+
+**前置**：T189 跑绿。
+
+**背景**（spec §3.10 / F20 / F21）：采纳要生成真实基线实体 + 写 `baseline_labels`
++ **`source_method='incremental_new'`**（正好补上 04 期至今的空洞）。
+
+**产出**（2 个文件）：
+- **改** `app/baselines/new_drafts.py`
+  - `adopt_draft(session, *, project_id, actor, draft_id, parent_id=None)`
+    - 三条路径（`function` / `feature_point` / `process_scenario`）
+    - 功能 / 功能点：查同名 → 存在则 409 `NEW_DRAFT_DUPLICATE`；
+      创建实体行（写六列追溯字段，`source_method='incremental_new'`）；
+      **标签走 `apply.write_labels`**（不自己插，避免游离标签）
+    - **文档溯源用草稿继承来的字段**（spec §3.8.5）：
+      `source_document_id = 草稿.document_id`、`source_version_id = 草稿.document_version_id`
+      （不从章节反查）
+    - 流程场景：创建 `process_baselines` 行，**不写 `baseline_labels`**（spec §3.9）
+    - 草稿 `status='adopted'` + `adopted_entity_type` + `adopted_entity_id`
+    - `write_audit("baseline.new_draft.adopt", ...)`
+  - 父级校验：功能→模块，功能点→功能（必须是同项目的 active 实体）
+- **新建** `tests/baselines/test_new_drafts_adopt.py`
+  - AC-319：功能草稿采纳 → `baseline_functions` 新增行 + `source_method='incremental_new'` +
+    `source_analysis_id` + `source_chapter_id` 是**人工改过的那个** +
+    **`source_document_id` / `source_version_id` 等于草稿继承来的值** +
+    `baseline_labels` 有 `label_type='new'` + `incremental_labels` 有映射行
+  - AC-320：采纳后实体有真实 `target_id`；再编辑草稿 → 409
+  - AC-321：流程场景采纳 → `process_baselines` 新增行 + **不产生** `baseline_labels` 行
+    + `source_document_id` / `source_version_id` 同样来自继承
+  - 同名实体 → 409 `NEW_DRAFT_DUPLICATE`
+  - 已采纳再采纳 → 409 `NEW_DRAFT_NOT_EDITABLE`
+
+**验证命令**：
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\baselines\test_new_drafts_adopt.py -v
+```
+
+**实跑核对点**：
+- [ ] **有** `incremental_labels` 映射行（不是游离标签）
+- [ ] `source_method='incremental_new'` 真的写进去了
+- [ ] 流程场景**不**产生 `baseline_labels` 行
+- [ ] `git diff --stat app/incremental/apply.py` 为空（只被调用）
+
+---
+
+### T191 · 第一遍改道：`new` 进草稿表（不再丢弃）
+
+**前置**：T190 跑绿。
+
+**背景**（spec §3.8.2 / D17 / D19）：`label_type='new'` 在第一遍被 `NEW_DROPPED` 丢弃。
+现在它要进草稿表。**越界丢弃保持不动**。
+
+**产出**（4 个文件）：
+- **改** `app/incremental/engine.py`
+  - `ChapterResult` 加 `new_drafts: list[dict]` 字段
+  - `if label_type == "new":` 分支 → 产草稿对象（`source='first_pass'`、
+    `suspected_target_type` / `suspected_target_id` / `source_chapter_id` = 当前章）
+    **不再** `result.discarded.append(...)`
+  - `OUT_OF_BASELINE` 分支**不动**
+- **改** `app/incremental/service.py`
+  - `_persist` 回调里把 `new_drafts` 落草稿表
+  - `stats` 的 `dropped_new_count` 归零（保留字段，前端 `?? 0` 兜底）
+- **改** `tests/incremental/test_discards.py`
+  - `test_ac_80_new_label_discarded` → 改为断言「**不再丢弃，进草稿表**」
+    （spec §7.1 第 1 条，**已声明**，实现时按声明改）
+- **新建** `tests/incremental/test_new_draft_capture.py`
+  - AC-316：`dropped_new_count == 0`、`discarded` 里无 `new`、
+    草稿表新增 1 行（含 `suspected_target_id` / `suspected_target_type` / `source='first_pass'`）
+  - 越界丢弃仍然生效（`discarded` 里有 `OUT_OF_BASELINE`）
+  - **文档溯源继承**（spec §3.8.5）：草稿的 `document_id` / `document_version_id`
+    等于归属分析记录的对应字段
+
+**验证命令**：
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\incremental\test_new_draft_capture.py tests\incremental\test_discards.py -v
+```
+
+**实跑核对点**：
+- [ ] `new` 不再进 `discarded`
+- [ ] 草稿表有一行，且 `suspected_target_id` 指向原 `target_id`
+- [ ] **越界丢弃仍然生效**（这是 D19 红线）
+- [ ] `git diff -U0 app/incremental/engine.py` 的删除行只涉及 `NEW_DROPPED` 分支
+
+---
+
+### T192 · 第二遍改道：`new_points` 同时进草稿表
+
+**前置**：T191 跑绿。
+
+**背景**（spec §3.8.2 / D17 / F18）：第二遍的 `new_points` 也进草稿表。
+但它**没有章节归属**（`_parse_payload` 只返 name + rationale）。
+
+**产出**（3 个文件）：
+- **改** `app/incremental/second_pass.py`
+  - `run_point_pass` 里 `for point in points: _merge_new_point(...)` **同时**产草稿对象
+    （`source='second_pass'`、`source_chapter_id=None`）
+  - **`propagate_impacts` 零改动**（既有第二遍传播不动）
+  - 既有 `new` 冲突机制**保留**（`incremental_conflicts` 里 `conflict_type='new'` 照旧）
+- **改** `app/incremental/service.py`
+  - 第二遍落库时把草稿一并写入
+- **新建** `tests/incremental/test_new_draft_second_pass.py`
+  - AC-317：第二遍返回 `new_points` → 草稿表新增一行（`source='second_pass'`）
+  - 既有的 `new` 冲突**仍然存在**（`incremental_conflicts` 有 `conflict_type='new'`）
+  - 草稿的 `source_chapter_id` 为 NULL
+  - **文档溯源继承**（spec §3.8.5）：该草稿的 `document_id` / `document_version_id`
+    **等于**归属分析记录的 `analysis.document_id` / `analysis.document_version_id`
+    （不是 NULL）
+
+**验证命令**：
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\incremental\test_new_draft_second_pass.py -v
+.\.venv\Scripts\python.exe -m pytest tests\incremental\test_second_pass_*.py -v
+```
+
+**实跑核对点**：
+- [ ] 草稿表新增一行，既有 `new` 冲突仍在
+- [ ] 草稿的 `document_id` / `document_version_id` 从 analysis **继承**（非 NULL，spec §3.8.5）
+- [ ] `git diff -U0 app/incremental/second_pass.py` 的删除行**不涉及** `propagate_impacts`
+
+---
+
+### T193 · 迁移 0034：`incremental_conclusions` 加归档状态
+
+**前置**：T192 跑绿。
+
+**背景**（spec §4.2 / F11）：唯一键 `uk_iconclusions_unique(analysis_id, chapter_id, target_type, target_id)`
+让「归档而不删除」与「后续重跑产生新行」撞键。
+
+**产出**（3 个文件）：
+- **新建** `migrations/versions/0034_incremental_conclusion_archive.py`
+  - `revision="0034"` / `down_revision="0033"`
+  - upgrade：`add_column(status, server_default='active')` →
+    `drop_constraint(uk_iconclusions_unique)` → `create_unique_constraint(五列)` →
+    `create_check_constraint(ck_iconclusions_status)` → `alter_column(nullable=False)`
+  - downgrade：`drop_constraint(CHECK)` → `drop_constraint + create_unique_constraint(四列)` →
+    **`DELETE FROM incremental_conclusions WHERE status='archived'`**（必须先删）→
+    `alter_column(nullable=True)` → `drop_column(status)`
+  - docstring 写清「为什么改唯一键」与「downgrade 为什么删数据」
+- **改** `app/models/incremental.py`
+  - 加 `CONCLUSION_STATUSES = ("active", "archived")` 常量
+  - `ck_iconclusions_status` CHECK
+  - `status` 列（`String(16)`, `nullable=False`, `server_default=text("'active'")`）
+  - `uk_iconclusions_unique` 索引加 `status` 列
+- **新建** `tests/incremental/test_incremental_conclusion_archive.py`
+  - 迁移 head == `0034`
+  - `status` 列存在且默认 `'active'`
+  - `ck_iconclusions_status` 拒绝非法值（3819）
+  - 同键不同 `status` 可共存
+  - **归档后重跑不撞键**（对应 plan §8 坑 1）
+
+**同时更新既有 head 断言**（spec §7.1 第 3 条，4 个文件）：
+- `tests/baselines/test_structured_description.py:86-91`
+- `tests/process_baselines/test_migration.py:212-217`
+- `tests/incremental/test_chapter_link_migration.py:46-51`
+- `tests/incremental/test_chapter_link_review_migration.py:152-157`
+
+> 这 4 处**只改 `"0032"` → `"0034"` 一行**，断言强度不变。
+
+**验证命令**：
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\incremental\test_incremental_conclusion_archive.py -v
+.\.venv\Scripts\python.exe -m pytest tests\incremental\test_models.py tests\incremental\test_chapter_link_migration.py tests\incremental\test_chapter_link_review_migration.py tests\baselines\test_structured_description.py tests\process_baselines\test_migration.py -v
+.\.venv\Scripts\python.exe -m alembic upgrade head
+.\.venv\Scripts\python.exe -m alembic downgrade -1
+.\.venv\Scripts\python.exe -m alembic upgrade head
+```
+
+**实跑核对点**：
+- [ ] `status` 列存在且默认 `'active'`
+- [ ] downgrade → upgrade 往返无报错（先删 archived 行生效）
+- [ ] `test_conclusion_unique_per_target`（既有，:184-194）**仍绿**——约束名未变
+
+---
+
+### T194 · 引擎①：种子提取（含草稿种子通道）
+
+**前置**：T193 跑绿。
+
+**背景**（spec §3.3）：种子由三个通道合并——结论种子（changed/affected）、
+草稿种子（有 `source_chapter_id` 的待处理草稿）、手动种子（查询参数）。
+
+**产出**（2 个文件）：
+- **新建** `app/incremental/impact.py`
+  - `ImpactSeed` / `ImpactEdge` / `ImpactPath` / `ImpactEntity` / `ImpactResult` 数据结构
+  - `_seed_chapters(session, *, project_id, analysis_id, manual_chapter_ids, include_history)`
+    - 结论通道：`IncrementalConclusion`（`analysis_id` 匹配、`status='active'`、
+      `label_type IN ('changed','affected')`）
+    - 草稿通道：`BaselineNewDraft`（`analysis_id` 匹配、`status='pending'`、
+      `label_type != 'unchanged'`、`source_chapter_id IS NOT NULL`）
+    - 手动通道：校验 `chapter_id` 属于 `analysis.document_version_id`
+    - 历史通道（`include_history=True` 时）
+    - 同章节多通道命中 → `source` 优先级 `manual` > `draft` > `analysis` > `history`
+  - `build_adjacency` / `traverse` / `resolve_entities` 先留空壳（T195/T196 填）
+- **新建** `tests/incremental/test_impact_seeds.py`
+  - AC-301：`changed`/`affected` 章节进种子，`unchanged` 章节不进
+  - 草稿种子：有 `source_chapter_id` 的待处理草稿 → 章节进种子（`source='draft'`）
+  - 草稿 `source_chapter_id` 为 NULL → **不进种子**
+  - 手动通道：传入不在该版本的 `chapter_id` → 忽略
+  - 历史通道：`include_history=False` 时不含历史章节
+
+**验证命令**：
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\incremental\test_impact_seeds.py -v
+```
+
+**实跑核对点**：
+- [ ] `unchanged` 章节不在种子集合里
+- [ ] 草稿章节进种子，且 `source='draft'`
+- [ ] 手动传入非法 `chapter_id` 不抛异常
+
+---
+
+### T195 · 引擎②：章节级 3 跳扩散
+
+**前置**：T194 跑绿。
+
+**背景**（spec §3.1 / plan §2.6）：沿 `approved` 边做 BFS，最多 3 跳，
+全局 visited 断环，路径置信度沿路连乘（NULL 视 1.0）。
+
+**产出**（2 个文件）：
+- **改** `app/incremental/impact.py`
+  - `build_adjacency(session, version_id) -> dict[int, list[ImpactEdge]]`
+    - **照抄** `second_pass.py:177-189` 的过滤条件，额外取 `confidence`/`rationale`/`link_type`
+    - `confidence` 为 `None` → 存 `1.0`
+  - `traverse(adjacency, seeds, max_hops) -> list[ImpactPath]`
+    - BFS 层序；**全局 visited**（按 `chapter_id`）；`max_hops` 钳制 1~3
+    - `path_confidence = Π edge.confidence`
+    - 同一章节被多条路径命中 → 保留置信度最高的那条
+  - `_strength(value) -> str`（`strong`/`medium`/`weak`）
+  - **不按边来源做额外加权/折减**（spec §3.12.4）：`rule` / `manual` / `ai` 三种来源
+    只要 `status='approved'` 就**同等参与**连乘
+- **新建** `tests/incremental/test_impact_traverse.py`
+  - AC-302：3 跳可达（`hops=3` 存在）
+  - AC-303：4 跳不可达（`hops=4` 不存在）
+  - AC-304：环路 A→B→A 停止，不无限递归
+  - AC-305：`status='pending'` 边产生 0 条路径
+  - AC-306：`link_type='mentions_entity'` 边产生 0 条路径
+  - AC-307：0.85 × 0.80 = 0.68
+  - AC-308：NULL 置信度边不使路径归零
+  - AC-309：0.85/0.68/0.49 → strong/medium/weak
+  - **来源不加权**：同置信度、不同 `source`（rule/manual/ai）的三条边，
+    算出的 `path_confidence` **完全一致**
+
+**验证命令**：
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\incremental\test_impact_traverse.py -v
+```
+
+**实跑核对点**：
+- [ ] 环路测试**不卡死**（全局 visited 生效）
+- [ ] `Decimal` 精度：断言用 `Decimal` 或 `approx`，不是裸 `== 0.68`
+- [ ] pending 边与 `mentions_entity` 边都产生 0 条路径
+- [ ] `max_hops=5` 被钳制到 3
+
+---
+
+### T196 · 引擎③：实体级映射
+
+**前置**：T195 跑绿。
+
+**背景**（spec §3.2 / plan §2.11）：拿「种子章节 + 波及章节」集合映射基线实体。
+通道 A（`incremental_conclusions`）优先并保留原有标签；通道 B（`source_chapter_id`）兜底，
+标签恒为 `unchanged`。
+
+**产出**（2 个文件）：
+- **改** `app/incremental/impact.py`
+  - `resolve_entities(session, *, project_id, version_id, chapter_ids, path_by_chapter)`
+    - 通道 A：`IncrementalConclusion`（`chapter_id IN (...)`、`status='active'`）→ 保留 `label_type`
+    - 通道 B：`BaselineFunction.source_chapter_id IN (...)` +
+      `BaselineFeaturePoint.source_chapter_id IN (...)`
+      - 强制 `source_version_id == version_id`（**实现时先查真实数据该列的 NULL 分布再定「NULL 时是否不过滤」**）
+      - 只收 `status='active'`
+      - **排除** `baseline_derive_candidates`
+      - 标签恒为 `unchanged`，`source='fallback'`
+    - 同一实体两通道都命中 → 取通道 A（`source='conclusions'`）
+    - 多路径命中 → 取最高 `path_confidence` 的那条作为展示路径
+    - 实体名读时联表（`target_name` 可为 None）
+  - `scan_impact(...)` 主入口串起三阶段
+- **新建** `tests/incremental/test_impact_entities.py`
+  - AC-310：双通道（已分析章节 → `conclusions`；未分析章节 → `fallback`）
+  - AC-311：通道优先级（两通道都命中 → `source='conclusions'`，只出现一次）
+  - AC-312：兜底通道实体 `label_type='unchanged'`
+  - 跨版本实体不进清单（`source_version_id` 过滤生效）
+
+**验证命令**：
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\incremental\test_impact_entities.py -v
+```
+
+**实跑核对点**：
+- [ ] 兜底通道实体标签是 `unchanged`，不是 `changed`
+- [ ] 归档结论（`status='archived'`）不参与映射
+- [ ] `source_version_id` 过滤生效，跨版本实体不出现
+
+---
+
+### T197 · 接口①：扫描 + 变更实体清单 + 草稿 CRUD
+
+**前置**：T196 跑绿。
+
+**背景**（spec §5.2~§5.4 / F14 / F15）：把引擎暴露成只读端点；
+变更实体清单必须**独立分页**（抽屉那个数组硬取 200 条、无分页）；
+草稿的 4 个端点。
+
+**产出**（4 个文件）：
+- **新建** `app/incremental/impact_router.py`
+  - `router = APIRouter(prefix="/api/projects/{project_id}/incremental", tags=["incremental"])`
+  - `GET /analyses/{analysis_id}/impact`（`max_hops` / `chapter_ids` / `include_history`）
+  - `GET /analyses/{analysis_id}/changed-entities`（`page` / `page_size` / `label_type`）
+  - `GET /analyses/{analysis_id}/new-drafts`
+  - `PATCH /new-drafts/{draft_id}`
+  - `POST /new-drafts/{draft_id}/adopt`
+  - `POST /new-drafts/{draft_id}/skip`
+  - 访客拦截辅助 `_reject_guest(actor)`
+- **改** `app/incremental/schemas.py`
+  - 新增 `ImpactSeedOut` / `ImpactPathOut` / `ImpactEdgeOut` / `ImpactEntityOut` /
+    `ImpactStatsOut` / `ImpactScanOut` / `ChangedEntityOut` / `ChangedEntityPageOut` /
+    `NewDraftOut` / `NewDraftPageOut` / `NewDraftUpdateIn` / `NewDraftAdoptIn` /
+    `NewDraftAdoptOut` / `ImpactReviewIn` / `ImpactReviewOut` / `ImpactSettleOut`
+  - **不改**任何既有 schema；`__all__` 补上新名字
+- **改** `app/main.py`
+  - `from app.incremental.impact_router import router as incremental_impact_router`
+  - `app.include_router(incremental_impact_router)`
+- **新建** `tests/incremental/test_impact_api.py`
+  - 契约：字段齐全、`strength` 取值合法、`via_chapters` 顺序正确
+  - `max_hops` 越界被钳制（不 422）
+  - `chapter_ids` 非法值被忽略
+  - 变更实体清单分页生效（`total` 正确），**两组**（entities + drafts）
+  - 草稿 4 个端点的 CRUD 契约
+  - AC-313：访客 403（**全部端点**都测）
+  - 权限矩阵：管理员 / 普通成员 / 访客 / 非成员
+
+**验证命令**：
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\incremental\test_impact_api.py -v
+```
+
+**实跑核对点**：
+- [ ] 访客访问**全部端点**都 403 `GUEST_NOT_ALLOWED`
+- [ ] 非成员 403 `NOT_PROJECT_MEMBER`（既有码，未新增）
+- [ ] `git diff --stat app/incremental/router.py` 为空（既有端点零改动）
+
+---
+
+### T198 · 接口②：评审回写 + 访客拦截 + 新错误码
+
+**前置**：T197 跑绿。
+
+**背景**（spec §5.5 / §3.4 / F9 / plan §2.7）：
+评审通过要回写 `baseline_labels`，**必须复用产出段**（`resolve_revision` + `write_labels`），
+否则产生游离标签（无 `incremental_labels` 映射），产出段清不掉。
+
+**产出**（4 个文件）：
+- **改** `app/common/errors.py`
+  - 新增 `GuestNotAllowed`（403 / `GUEST_NOT_ALLOWED`）
+  - 新增 `InvalidImpactReview`（400 / `INVALID_IMPACT_REVIEW`）
+  - 新增 `NewDraftNotFound`（404 / `NEW_DRAFT_NOT_FOUND`）
+  - 新增 `NewDraftNotEditable`（409 / `NEW_DRAFT_NOT_EDITABLE`）
+  - 新增 `NewDraftDuplicate`（409 / `NEW_DRAFT_DUPLICATE`）
+  - **不改**任何既有错误码类
+- **改** `app/incremental/impact.py`
+  - `review_entities(session, *, project_id, analysis, actor, items) -> tuple[int, int]`
+    - 标签校验：只允许 `changed` / `affected`
+    - `apply.resolve_revision` 拿 `revision_id`
+    - `apply.write_labels` 写标签 + 映射
+    - `write_audit("incremental.impact.review", ...)`
+    - 返回 `(reviewed_count, skipped_missing)`
+- **改** `app/incremental/impact_router.py`
+  - `POST /analyses/{analysis_id}/impact/review`
+- **新建** `tests/incremental/test_impact_review.py`
+  - AC-314：`baseline_labels` 新增行 **且** `incremental_labels` 新增映射行
+  - **AC-323**：该标签的 `source_analysis_id` 能联查到 `incremental_analyses.document_id`，
+    间接溯源到原始文档；且 `baseline_labels` 表**没有** `source_document_id` 列（零迁移）
+  - 标签类型校验：传 `unchanged` / `new` → 400
+  - 目标已归档 → 记入 `skipped_missing`，不报错
+  - 重复评审同一目标 → 409 `DUPLICATE_LABEL`（不幂等）
+  - 访客 403
+
+**验证命令**：
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\incremental\test_impact_review.py -v
+```
+
+**实跑核对点**：
+- [ ] **有** `incremental_labels` 映射行（不是游离标签）——这是本 Task 的核心断言
+- [ ] `git diff --stat app/incremental/apply.py` 为空（只被调用）
+- [ ] `git diff --stat app/incremental/second_pass.py` 为空
+
+---
+
+### T199 · 接口③：【结清本轮变更】
+
+**前置**：T198 跑绿。
+
+**背景**（spec §5.6 / §3.5 / F10 / plan §2.10）：
+结清 = 归档本轮结论（行不删）+ 逻辑清除本轮回写的标签（行不删）+ 审计留痕。
+**只清有 `incremental_labels` 映射的标签**，人工/审核来源的不动。
+
+**产出**（3 个文件）：
+- **改** `app/incremental/impact.py`
+  - `settle_round(session, *, project_id, analysis, actor) -> tuple[int, int]`
+    - `UPDATE incremental_conclusions SET status='archived' WHERE analysis_id=? AND status='active'`
+    - 定位标签：`IncrementalLabel JOIN BaselineLabel WHERE IncrementalLabel.analysis_id=? AND BaselineLabel.status='active'`
+    - 逐条 `baseline_service.clear_label(..., clear_reason='requirement_done')`
+    - `write_audit("incremental.impact.settle", after_data={analysis_id, settled_at, 两个计数})`
+    - **不动草稿**
+- **改** `app/incremental/impact_router.py`
+  - `POST /analyses/{analysis_id}/settle`（**结清限管理员**）
+    - 后端 `ensure_admin` 鉴权
+    - 非管理员 → 403 `NOT_PROJECT_ADMIN`
+    - 项目已归档 → 409 `PROJECT_ARCHIVED`
+- **新建** `tests/incremental/test_impact_settle.py`
+  - AC-315：结论行 `status='archived'` **且行数不变**；标签 `status='cleared'` **且行数不变**
+  - 人工来源标签**不受影响**
+  - 草稿**不受影响**（草稿是待人工决定的，不属本轮差异标记）
+  - 非管理员 403 `NOT_PROJECT_ADMIN`
+  - 归档项目 409 `PROJECT_ARCHIVED`
+  - 幂等：结清两次 → 第二次返回 0/0 且 200
+
+**验证命令**：
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\incremental\test_impact_settle.py -v
+```
+
+**实跑核对点**：
+- [ ] 结清后**行数不变**（只改 `status`）
+- [ ] 人工标签仍在 `active`
+- [ ] 草稿不受影响
+- [ ] `git diff --stat app/baselines/` 为空（只被调用）
+
+---
+
+### T200 · 前端①：API 客户端 + 枚举映射 + 错误码文案
+
+**前置**：T199 跑绿。
+
+**产出**（3 个文件）：
+- **改** `web/src/api/index.ts`
+  - 类型 `IncrementalImpactResult` / `ImpactSeed` / `ImpactPath` / `ImpactEntity` /
+    `ChangedEntity` / `NewDraft` / `ImpactReviewResult` / `ImpactSettleResult`
+  - 函数 `fetchIncrementalImpact` / `fetchChangedEntities` / `reviewImpactEntities` /
+    `settleIncrementalRound` / `fetchNewDrafts` / `updateNewDraft` /
+    `adoptNewDraft` / `skipNewDraft`
+  - 路径常量 `IMPACT` / `NEW_DRAFTS`（参照 `INCREMENTAL` 在 :1203 的写法）
+- **改** `web/src/pages/incrementalMeta.tsx`
+  - `IMPACT_SEED_SOURCE_META` / `IMPACT_ENTITY_SOURCE_META` / `STRENGTH_META` /
+    `NEW_DRAFT_SOURCE_META` / `NEW_DRAFT_STATUS_META` / `NEW_DRAFT_ENTITY_META`
+  - 渲染函数 `strengthTag()` / `impactSeedSourceTag()` / `impactEntitySourceTag()` /
+    `newDraftStatusTag()`
+  - **不改**既有 `LABEL_META` / `labelTag()`
+- **改** `web/src/api/client.ts`
+  - `CODE_TEXT` 加 5 个错误码（按期分段注释）
+
+**验证命令**：
+```powershell
+cd web; npm run build; npm run lint
+```
+
+**实跑核对点**：
+- [ ] `npm run lint` 的 warnings 数**不增加**（基线 36 warnings / 0 errors）
+- [ ] `git diff --stat web/package.json` 为空（不引入新依赖）
+
+---
+
+### T201 · 前端②：草稿面板 + 章节树选择器
+
+**前置**：T200 跑绿。
+
+**产出**（2 个文件）：
+- **新建** `web/src/pages/ChapterPicker.tsx`
+  - antd `Tree`（`checkable` 可选），单选 / 多选两种模式
+  - 数据源 `listChapters`（返回嵌套树 → 转换 `treeData`）
+  - 照 `BaselineReviewDrawer.tsx:320-344` 范式
+- **新建** `web/src/pages/NewDraftPanel.tsx`
+  - 表格：选择 | 名称 | 类型 | 标签 | 归属章节 | 置信度 | 来源 | 操作
+  - 编辑弹窗：名称 / 描述 / **归属章节**（`ChapterPicker` 单选）/ 标签
+  - 批量采纳 / 批量丢弃 / 清空选择
+  - 空态：「本次分析未识别出新增基线实体。」
+
+**验证命令**：
+```powershell
+cd web; npm run build; npm run lint
+```
+
+**实跑核对点**：
+- [ ] 编辑弹窗四个字段都在
+- [ ] 「采纳」先弹父级选择再调接口
+- [ ] 空态文案与 spec §7.4 逐字一致
+
+---
+
+### T202 · 前端③：波及分析面板 + 实体表 + 抽屉改 Tabs
+
+**前置**：T201 跑绿。
+
+**背景**（spec §6.1~§6.3 / F14 / F16）：抽屉当前是纵向 `Space` 堆叠；
+结论表硬取 200 条无分页 → 变更实体清单必须独立拉、独立分页。
+
+**产出**（3 个文件）：
+- **新建** `web/src/pages/IncrementalImpactPanel.tsx`
+  - 种子多选树（`ChapterPicker` 多选模式）
+  - 跳数上限选择器（1~3）、含历史分析开关
+  - 章节链路区：antd `Collapse`，每条路径一个折叠项，逐跳展示边类型/置信度/理由
+  - 受影响实体区：`<ImpactEntityTable />`
+  - 空态三条（spec §7.4）
+- **新建** `web/src/pages/ImpactEntityTable.tsx`
+  - 列：选择 | 基线名称 | 实体标签（带释义 Tooltip） | 置信度 | 溯源章节路径 | 来源通道 | 操作（忽略）
+  - `rowSelection` + 批量按钮（照 `ChapterLinkDrawer.tsx:170-173, 320-339`）
+  - `label_type='unchanged'` 的行**可见但勾选框禁用**
+- **改** `web/src/pages/ProjectIncrementalDrawer.tsx`
+  - 外层改成 antd `Tabs`：`incremental-tab-overview` / `incremental-tab-impact`
+  - Tab1 内：新增【本次变更实体清单】区（含草稿分组），置于原有结论表**之上**
+  - Tab2 内：挂 `<IncrementalImpactPanel analysis={analysis} />`
+  - 原有 `Descriptions` / 结论表 / 丢弃明细 / `IncrementalSecondPass` / `IncrementalApply` **原样保留**
+  - 访客（`role==='guest'`）**不渲染** Tab2
+
+**验证命令**：
+```powershell
+cd web; npm run build; npm run lint
+```
+
+**实跑核对点**：
+- [ ] Tab1 的原有内容**一个都没少**
+- [ ] 变更实体清单是**独立分页**（不复用 200 条数组）
+- [ ] 访客看不到 Tab2
+- [ ] 强/中/弱 Tag 阈值与后端一致（0.8 / 0.5）
+
+---
+
+### T203 · 前端④ + e2e + 收官
+
+**前置**：T202 跑绿。
+
+**产出**（5 个文件）：
+- **改** `web/src/pages/ProjectBaselineManagementTab.tsx`
+  - 按钮【结清本轮变更】（`data-testid="baseline-settle-btn"`），**结清限管理员**（仅 `canManage` 可见）
+  - `Popconfirm` 二次确认：「将归档本轮增量结论并清除本轮回写的基线标签，确认？」
+  - 调 `settleIncrementalRound`；成功后 `message.success`
+- **新建** `tests/e2e/test_incremental_impact_ui.py`
+  - 抽屉 Tab 切换、链路区渲染、实体清单渲染、草稿区渲染
+  - 草稿编辑 → 采纳 → 断言 `baseline_functions` 新增行 + `source_method='incremental_new'`
+  - 批量评审：勾选 → 评审通过 → 断言 `baseline_labels` 新增行
+  - 结清按钮：**结清限管理员**（非管理员不渲染）→ 点击 → 断言结论行 `status='archived'`
+  - 评审回写后的标签能在基线侧看到文档来源（经 `source_analysis_id` 间接溯源，AC-323）
+  - 访客看不到 Tab2
+  - 造数：新增 `seed_impact_rows`（章节 + 边 + 结论 + 草稿），照 `tests/e2e/support.py:280-330` 的体例
+- **改** `tests/common/test_audit_coverage.py`
+  - `SCENARIOS` 加 3 项：`incremental.impact.review` / `incremental.impact.settle` /
+    `baseline.new_draft.adopt`
+  - **这是硬约定 12**（新增写操作必须登记，否则审计覆盖清单缺项）
+- **改** `PROGRESS.md`
+  - §2 清单加 13 期行；§3 写本期结论；§4 更新测试条数；§6 待办更新
+- **新建** `specs/13-chapter-graph-consumption/收官总结.md`
+  - 按 12.10 / 12.11 的体例：做了什么 / 踩了什么坑 / 数字 / 后续期
+
+**验证命令**（收尾必跑全量）：
+```powershell
+.\.venv\Scripts\python.exe scripts\dev_check.py
+.\.venv\Scripts\python.exe -m pytest -m "not e2e"
+.\.venv\Scripts\python.exe scripts\run_e2e.py
+cd web; npm run build; npm run lint
+```
+
+**实跑核对点**：
+- [ ] 后端全量 **≥ 1768 passed**（本期只增不减）
+- [ ] e2e **≥ 99 passed**
+- [ ] `npm run lint` **0 errors**（warnings 不增加）
+- [ ] 迁移 head == `0034`
+- [ ] 红线自检清单（§4）**全部通过**
+
+---
+
+## 3. 任务依赖
+
+```
+T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T194 ──> T195 ──> T196
+迁移0033  草稿CRUD  草稿采纳   第一遍改道  第二遍改道  迁移0034   种子提取   3跳扩散   实体映射
+                                                              │
+                                                              └──> T197 ──> T198 ──> T199 ──> T200 ──> T201 ──> T202 ──> T203
+                                                                   接口①     接口②    接口③    API+枚举  草稿面板  波及面板  结清+e2e
+```
+
+**严格串行，无并行分支。** 理由：
+- `impact.py` 是同一个文件逐步长出能力（T194~T196），并行会冲突；
+- `new_drafts.py` 是同一个文件逐步长出能力（T189~T190）；
+- 每个 Task 的验证依赖前一个的产出；
+- 后端全量必须串行跑（`-n auto` 会 Deadlock），并行收益为负。
+
+---
+
+## 4. 红线自检清单
+
+| # | 红线 | 怎么验 |
+|---|---|---|
+| 1 | `second_pass.py::propagate_impacts` 零改动 | `git diff -U0 app/incremental/second_pass.py` 的删除行逐行确认无逻辑重写 |
+| 2 | `apply.py` 零改动（只被调用） | `git diff --stat app/incremental/apply.py` 为空 |
+| 3 | `context.py` 零改动 | `git diff --stat app/incremental/context.py` 为空 |
+| 4 | 既有 18 个增量端点零改动 | `git diff --stat app/incremental/router.py app/incremental/links_router.py` 为空 |
+| 5 | `app/documents/` 零改动 | `git diff --stat app/documents/` 为空 |
+| 6 | `chapter_link.py` / `baseline.py` / `process_baseline.py` 零改动 | `git diff --stat app/models/` 只出现 `baseline_new_drafts.py` 一个新文件 |
+| 7 | `app/baselines/` 零改动（只被调用） | `git diff --stat app/baselines/` 为空 |
+| 8 | `app/process_baselines/` 零改动（只被调用） | `git diff --stat app/process_baselines/` 为空 |
+| 9 | `app/llm/mock.py` 零改动 | `git diff --stat app/llm/mock.py` 为空 |
+| 10 | `web/package.json` 零改动 | `git diff --stat web/package.json` 为空 |
+| 11 | `ChapterLinkDrawer.tsx` / `baselineSourceTrace.ts` 零改动 | `git diff --stat web/src/pages/ChapterLinkDrawer.tsx web/src/pages/baselineSourceTrace.ts` 为空 |
+| 12 | 迁移只动 `baseline_new_drafts`（新建）+ `incremental_conclusions`（改） | `git diff --stat migrations/versions/` 只出现 `0033_*` 与 `0034_*` |
+| 13 | 扩散结果不落库 | `GET /impact` 前后所有表行数不变（测试断言） |
+| 14 | 不物理删除任何标签行 | 结清后 `BaselineLabel` 行数不变，只有 `status` 变 |
+| 15 | 不物理删除任何结论行 | 结清后 `IncrementalConclusion` 行数不变，只有 `status` 变 |
+| 16 | 不物理删除任何草稿行 | 丢弃后 `BaselineNewDraft` 行数不变，只有 `status` 变 |
+| 17 | 「越界丢弃」语义不动 | `git diff -U0 app/incremental/engine.py` 的删除行只涉及 `NEW_DROPPED` 分支 |
+| 18 | 评审回写必须带 `incremental_labels` 映射 | AC-314 断言映射行存在 |
+| 19 | 草稿采纳必须带 `incremental_labels` 映射 | AC-319 断言映射行存在 |
+| 20 | 访客**全部**端点 403 | AC-313 + e2e |
+| 21 | 审计覆盖不缺项 | `SCENARIOS` 含三个新 action，`test_write_action_writes_audit` 全绿 |
+| 22 | 既有测试零改动（除 spec §7.1 的 7 个函数） | `git diff tests/` 只出现 §7.1 列出的文件 + 新建文件 |
+| 23 | 零真实 socket | 本期不调模型；全量 pytest 无网络请求 |
+| 24 | 每个 Task 一个提交 | `git log --oneline` 每个 Task 一条 |
+
+---
+
+## 5. 验证记录
+
+> 做完一个 Task 填一行（命令 + **真实数字**，不带数字的记录等于没跑）。
+
+| Task | 命令 | 结果 | 真实数字 | 备注 |
+|---|---|---|---|---|
+| T188 | `pytest test_new_drafts_migration.py -v` | ✅ | **14 passed** | 表结构 23 列 / 4 CHECK / 4 索引 / 外键 CASCADE / head `0033` |
+| T188 | 5 个迁移测试文件同跑（含 4 处 head 断言） | ✅ | **67 passed** | 干净库 `aitest_copilot_clean` |
+| T188 | `alembic upgrade/downgrade/upgrade`（两库） | ✅ | head `0033 (head)` | `aitest_copilot_v2` + `_clean` 往返干净 |
+| T188 | 后端全量（干净库，串行，deselect `test_config`） | ✅ | **1783 passed / 100 deselected** | 基线 1768 + 本期 14 + 12.11 后续补的 1 条 = 1783 |
+| T189 | `pytest test_new_drafts.py -v` | | | |
+| T190 | `pytest test_new_drafts_adopt.py -v` | | | |
+| T191 | `pytest test_new_draft_capture.py test_discards.py -v` | | | |
+| T192 | `pytest test_new_draft_second_pass.py -v` | | | |
+| T193 | `pytest test_incremental_conclusion_archive.py -v` | | | |
+| T194 | `pytest test_impact_seeds.py -v` | | | |
+| T195 | `pytest test_impact_traverse.py -v` | | | |
+| T196 | `pytest test_impact_entities.py -v` | | | |
+| T197 | `pytest test_impact_api.py -v` | | | |
+| T198 | `pytest test_impact_review.py -v` | | | |
+| T199 | `pytest test_impact_settle.py -v` | | | |
+| T200 | `npm run build && npm run lint` | | | |
+| T201 | `npm run build && npm run lint` | | | |
+| T202 | `npm run build && npm run lint` | | | |
+| T203 | `pytest -m "not e2e"` | | | 基线 1768 |
+| T203 | `scripts/run_e2e.py` | | | 基线 99 |
+| T203 | `npm run build && npm run lint` | | | 基线 36 warnings / 0 errors |
+
+---
+
+## 6. 实施中调整的地方
+
+> 与本计划的偏差，写清原因。**这是收官总结的素材。**
+> 执行时逐条回填。
+
+| # | 计划说 | 实际做成 | 原因 |
+|---|---|---|---|
+| 1 | 4 处 head 断言在 **T193** 一次性从 `"0032"` 改成 `"0034"`（spec §7.1 第 3 条） | **T188 先改成 `"0033"`，T193 再改成 `"0034"`** | 迁移 `0033` 一落地 head 就是 `0033`；若等到 T193 才改，T188 的提交里这 4 个断言必然变红，违反「每个 Task 单独跑绿」。分两步改符合同一纪律，断言强度不变 |
+| 2 | 迁移列注释由迁移脚本承载即可 | 迁移与 ORM **双向对齐同一条注释** | 既有表存在「迁移没写 / ORM 写了」的历史漂移，`alembic check` 本就报一堆既有条目；新表两侧注释一致后，`alembic check` 输出里 `baseline_new_drafts` **零条目**，不给仓库新增漂移 |
