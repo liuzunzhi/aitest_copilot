@@ -1,0 +1,273 @@
+"""new 实体草稿的服务层（13 期 T189）。
+
+草稿是「AI 分析出一个功能 / 功能点 / 流程场景，但基线库里没有」的待办项，
+生命周期 `pending` → `adopted` / `skipped`（见 `app/models/baseline_new_drafts.py`）。
+
+**本模块只做「草稿自身」的读写**：
+
+| 能力 | 函数 | 归属 |
+|---|---|---|
+| 列表（分页、按分析 / 状态筛） | `list_drafts` | T189 |
+| 落库（引擎侧调用） | `create_draft` | T189 |
+| 编辑（改名 / 改描述 / 改归属章节 / 改标签） | `update_draft` | T189 |
+| 丢弃（`status='skipped'`，行不删） | `skip_draft` | T189 |
+| 采纳进基线（建实体 + 写标签） | `adopt_draft` | T190（后续） |
+
+**不在这里做的事**：权限校验（路由层统一）、采纳（T190）、审计留痕
+（本期只登记 `incremental.impact.review` / `incremental.impact.settle` /
+`baseline.new_draft.adopt` 三个新 action，草稿的编辑与丢弃不写审计）。
+"""
+
+from datetime import datetime, timezone
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.baselines.constants import LABEL_TYPES
+from app.baselines.service import _page
+from app.common.errors import InvalidLabelType, NewDraftNotEditable, NewDraftNotFound
+from app.models.baseline_new_drafts import (
+    NEW_DRAFT_ENTITY_TYPES,
+    NEW_DRAFT_LABEL_TYPES,
+    NEW_DRAFT_SOURCES,
+    BaselineNewDraft,
+)
+from app.models.document import DocumentChapter
+from app.models.user import User
+
+# 编辑接口允许改的字段。**只有这四个**——
+# `entity_type` / `source` / `analysis_id` 是「这条草稿是什么」的定义，
+# 改了就不是同一条草稿了；要换类型请丢弃后重新采纳另一条。
+EDITABLE_FIELDS = ("name", "description", "source_chapter_id", "label_type")
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _load_draft(session: Session, *, project_id: int, draft_id: int) -> BaselineNewDraft:
+    """按 (项目, id) 定位草稿；跨项目一律 404（不泄露别的项目有没有这条草稿）。"""
+    draft = session.scalar(
+        select(BaselineNewDraft).where(
+            BaselineNewDraft.id == draft_id,
+            BaselineNewDraft.project_id == project_id,
+        )
+    )
+    if draft is None:
+        raise NewDraftNotFound("草稿不存在")
+    return draft
+
+
+def _ensure_pending(draft: BaselineNewDraft) -> None:
+    """只有 `pending` 可改 / 可丢弃。
+
+    `adopted`（已转正，改了会与基线实体脱节）与
+    `skipped`（用户已明确不要）都不可改——前者是 409，后者在
+    `skip_draft` 里单独处理成幂等空操作。
+    """
+    if draft.status != "pending":
+        raise NewDraftNotEditable("该草稿已采纳或已丢弃，不可再修改")
+
+
+def _chapter_belongs_to_version(
+    session: Session, *, chapter_id: int, document_version_id: int | None
+) -> bool:
+    """章节是否属于草稿的文档版本。
+
+    草稿拿不到版本（`document_version_id IS NULL`）时不设限——
+    没有比对基准，猜一个只会误伤。
+    """
+    if document_version_id is None:
+        return True
+    exists = session.scalar(
+        select(DocumentChapter.id).where(
+            DocumentChapter.id == chapter_id,
+            DocumentChapter.version_id == document_version_id,
+        )
+    )
+    return exists is not None
+
+
+def list_drafts(
+    session: Session,
+    *,
+    project_id: int,
+    analysis_id: int | None = None,
+    status: str | None = None,
+    page: int = 1,
+    page_size: int = 50,
+) -> dict:
+    """草稿列表（分页）。
+
+    **按 `id` 升序**：草稿由第一遍逐章产出，id 顺序就是章节顺序，
+    用户从上往下读正好对应原文顺序；倒序会让「第 5 章的新实体」
+    排到「第 1 章」前面。
+    """
+    query = select(BaselineNewDraft).where(BaselineNewDraft.project_id == project_id)
+    if analysis_id is not None:
+        query = query.where(BaselineNewDraft.analysis_id == analysis_id)
+    if status is not None:
+        query = query.where(BaselineNewDraft.status == status)
+
+    rows = session.scalars(query.order_by(BaselineNewDraft.id)).all()
+    items = [
+        {
+            "id": row.id,
+            "analysis_id": row.analysis_id,
+            "document_id": row.document_id,
+            "document_version_id": row.document_version_id,
+            "source_chapter_id": row.source_chapter_id,
+            "source_chapter_title": row.source_chapter_title,
+            "entity_type": row.entity_type,
+            "name": row.name,
+            "description": row.description,
+            "parent_hint": row.parent_hint,
+            "label_type": row.label_type,
+            "confidence": row.confidence,
+            "rationale": row.rationale,
+            "suspected_target_type": row.suspected_target_type,
+            "suspected_target_id": row.suspected_target_id,
+            "source": row.source,
+            "status": row.status,
+            "adopted_entity_type": row.adopted_entity_type,
+            "adopted_entity_id": row.adopted_entity_id,
+            "created_at": row.created_at,
+        }
+        for row in rows
+    ]
+    return _page(items, page, page_size)
+
+
+def create_draft(
+    session: Session,
+    *,
+    project_id: int,
+    actor: User,
+    payload: dict,
+) -> BaselineNewDraft:
+    """落库一条草稿（引擎侧调用）。
+
+    **只 `add + flush`，不 commit**——它跑在分析自己的事务里，
+    提交边界由调用方掌握（与 `write_audit` 同一约定）。
+
+    `document_id` / `document_version_id` 由调用方从归属分析记录**继承**后传入
+    （spec §3.8.5：草稿必然是某次分析产出的，那次分析必然挂在某个文档版本上）。
+    """
+    entity_type = str(payload["entity_type"])
+    source = str(payload["source"])
+    # 引擎内部调用，取值来自代码而非用户输入 —— 仍然拦一道，
+    # 越界只会是代码 bug，早失败比落一条脏行好查。
+    if entity_type not in NEW_DRAFT_ENTITY_TYPES:
+        raise InvalidLabelType(f"草稿实体类型只能是 {'/'.join(NEW_DRAFT_ENTITY_TYPES)}")
+    if source not in NEW_DRAFT_SOURCES:
+        raise InvalidLabelType(f"草稿来源只能是 {'/'.join(NEW_DRAFT_SOURCES)}")
+
+    label_type = str(payload.get("label_type") or "new")
+    if label_type not in NEW_DRAFT_LABEL_TYPES:
+        raise InvalidLabelType(f"标签类型只能是 {'/'.join(NEW_DRAFT_LABEL_TYPES)}")
+
+    draft = BaselineNewDraft(
+        project_id=project_id,
+        analysis_id=payload.get("analysis_id"),
+        document_id=payload.get("document_id"),
+        document_version_id=payload.get("document_version_id"),
+        source_chapter_id=payload.get("source_chapter_id"),
+        source_chapter_title=payload.get("source_chapter_title"),
+        entity_type=entity_type,
+        name=str(payload["name"]),
+        description=payload.get("description"),
+        parent_hint=payload.get("parent_hint"),
+        label_type=label_type,
+        confidence=payload.get("confidence"),
+        rationale=payload.get("rationale"),
+        suspected_target_type=payload.get("suspected_target_type"),
+        suspected_target_id=payload.get("suspected_target_id"),
+        source=source,
+        status="pending",
+        created_by=actor.id,
+    )
+    session.add(draft)
+    session.flush()
+    return draft
+
+
+def update_draft(
+    session: Session,
+    *,
+    project_id: int,
+    actor: User,
+    draft_id: int,
+    payload: dict,
+) -> BaselineNewDraft:
+    """编辑草稿：改名 / 改描述 / 改归属章节 / 改标签。
+
+    `payload` 里**只处理出现过的键**（路由用 `exclude_unset` 构造），
+    没出现的字段保持原值——否则「只改名字」会把描述清空。
+
+    `source_chapter_id` 会校验版本归属：章节必须属于草稿的
+    `document_version_id`。跨版本的 id **直接忽略**（spec §5.4 允许
+    「忽略或报错」）——章节选择器本来只列该版本的章节，
+    出现跨版本 id 只可能是构造请求，此时改不了比改错好。
+    """
+    draft = _load_draft(session, project_id=project_id, draft_id=draft_id)
+    _ensure_pending(draft)
+
+    if "name" in payload:
+        draft.name = str(payload["name"])
+    if "description" in payload:
+        value = payload["description"]
+        draft.description = None if value is None else str(value)
+    if "label_type" in payload:
+        label_type = str(payload["label_type"])
+        if label_type not in LABEL_TYPES:
+            raise InvalidLabelType(f"标签类型只能是 {'/'.join(LABEL_TYPES)}")
+        draft.label_type = label_type
+    if "source_chapter_id" in payload:
+        chapter_id = payload["source_chapter_id"]
+        if chapter_id is None:
+            draft.source_chapter_id = None
+            draft.source_chapter_title = None
+        elif _chapter_belongs_to_version(
+            session,
+            chapter_id=int(chapter_id),
+            document_version_id=draft.document_version_id,
+        ):
+            chapter = session.get(DocumentChapter, int(chapter_id))
+            draft.source_chapter_id = chapter.id
+            draft.source_chapter_title = chapter.title
+
+    draft.updated_at = _now()
+    session.flush()
+    return draft
+
+
+def skip_draft(
+    session: Session,
+    *,
+    project_id: int,
+    actor: User,
+    draft_id: int,
+) -> BaselineNewDraft:
+    """丢弃草稿：`status='skipped'`，**行不删**（草稿是审计痕迹）。
+
+    幂等：已跳过再跳 → 原样返回（200 空操作）。
+    已采纳的不可丢弃 → 409 `NEW_DRAFT_NOT_EDITABLE`。
+    """
+    draft = _load_draft(session, project_id=project_id, draft_id=draft_id)
+    if draft.status == "skipped":
+        return draft
+    _ensure_pending(draft)
+
+    draft.status = "skipped"
+    draft.updated_at = _now()
+    session.flush()
+    return draft
+
+
+__all__ = [
+    "EDITABLE_FIELDS",
+    "create_draft",
+    "list_drafts",
+    "skip_draft",
+    "update_draft",
+]

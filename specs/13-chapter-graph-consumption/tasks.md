@@ -748,7 +748,8 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | T188 | 5 个迁移测试文件同跑（含 4 处 head 断言） | ✅ | **67 passed** | 干净库 `aitest_copilot_clean` |
 | T188 | `alembic upgrade/downgrade/upgrade`（两库） | ✅ | head `0033 (head)` | `aitest_copilot_v2` + `_clean` 往返干净 |
 | T188 | 后端全量（干净库，串行，deselect `test_config`） | ✅ | **1783 passed / 100 deselected** | 基线 1768 + 本期 14 + 12.11 后续补的 1 条 = 1783 |
-| T189 | `pytest test_new_drafts.py -v` | | | |
+| T189 | `pytest test_new_drafts.py -v` | ✅ | **16 passed** | 四字段持久化 / 只改传了的字段 / 409 / 跨版本章节忽略 / 丢弃不删行 / 幂等 / 分页与筛选 |
+| T189 | `pytest tests/baselines tests/incremental` | ✅ | **568 passed** | 干净库 `aitest_copilot_clean`，零回归 |
 | T190 | `pytest test_new_drafts_adopt.py -v` | | | |
 | T191 | `pytest test_new_draft_capture.py test_discards.py -v` | | | |
 | T192 | `pytest test_new_draft_second_pass.py -v` | | | |
@@ -777,3 +778,5 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 |---|---|---|---|
 | 1 | 4 处 head 断言在 **T193** 一次性从 `"0032"` 改成 `"0034"`（spec §7.1 第 3 条） | **T188 先改成 `"0033"`，T193 再改成 `"0034"`** | 迁移 `0033` 一落地 head 就是 `0033`；若等到 T193 才改，T188 的提交里这 4 个断言必然变红，违反「每个 Task 单独跑绿」。分两步改符合同一纪律，断言强度不变 |
 | 2 | 迁移列注释由迁移脚本承载即可 | 迁移与 ORM **双向对齐同一条注释** | 既有表存在「迁移没写 / ORM 写了」的历史漂移，`alembic check` 本就报一堆既有条目；新表两侧注释一致后，`alembic check` 输出里 `baseline_new_drafts` **零条目**，不给仓库新增漂移 |
+| 3 | T198 一次性新增 5 个错误码（含 `NewDraftNotFound` / `NewDraftNotEditable`） | **T189 先加这两个**，T198 再加剩余 3 个（`GuestNotAllowed` / `InvalidImpactReview` / `NewDraftDuplicate`） | T189 的编辑与丢弃约束立刻要用这两个码；若等 T198 才加，T189 的用例无法断言 404/409。T198 仍然只负责接口层的 3 个，总数不变 |
+| 4 | spec §5.4「skip 流程：… → 审计 → commit」 | **skip 不写审计** | spec §2.1 / §7.2 第 11 条 / T203 三处都只登记**三个**新 action（`incremental.impact.review` / `incremental.impact.settle` / `baseline.new_draft.adopt`），且丢弃与前端「忽略」同性质（§3.4「忽略不落库」）。若要给 skip 单独记审计，需把 action 增到 4 个并同步登记 `SCENARIOS`——**留待用户裁决** |

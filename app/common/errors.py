@@ -1065,6 +1065,23 @@ class ProcessBaselineInReview(AppError):
     code = "PROCESS_BASELINE_IN_REVIEW"
 
 
+# ------------------------------------- new 实体草稿（13 期 AC-318~AC-321）
+
+
+class NewDraftNotFound(AppError):
+    """AC-318：草稿不存在，或不属于该项目。"""
+
+    status_code = 404
+    code = "NEW_DRAFT_NOT_FOUND"
+
+
+class NewDraftNotEditable(AppError):
+    """AC-318：草稿已被采纳 / 已丢弃，不可再编辑或丢弃。"""
+
+    status_code = 409
+    code = "NEW_DRAFT_NOT_EDITABLE"
+
+
 def install_error_handlers(app: FastAPI) -> None:
     """把 AppError 统一渲染成 {"code","message",**extra}。"""
 
@@ -1160,6 +1177,8 @@ __all__ = [
     "MemberNotFound",
     "ModuleNotEmpty",
     "ModuleNotFound",
+    "NewDraftNotEditable",
+    "NewDraftNotFound",
     "NoActiveDocumentVersion",
     "NotApplicationOwner",
     "NotProjectAdmin",
