@@ -363,7 +363,8 @@
 **产出**（2 个文件）：
 - **新建** `app/incremental/impact.py`
   - `ImpactSeed` / `ImpactEdge` / `ImpactPath` / `ImpactEntity` / `ImpactResult` 数据结构
-  - `_seed_chapters(session, *, project_id, analysis_id, manual_chapter_ids, include_history)`
+  - `_seed_chapters(session, *, analysis, manual_chapter_ids=(), include_history=False)`
+    （签名调整见 §6 第 14 条：传 `analysis` 对象而不是 `project_id` + `analysis_id`）
     - 结论通道：`IncrementalConclusion`（`analysis_id` 匹配、`status='active'`、
       `label_type IN ('changed','affected')`）
     - 草稿通道：`BaselineNewDraft`（`analysis_id` 匹配、`status='pending'`、
@@ -385,9 +386,9 @@
 ```
 
 **实跑核对点**：
-- [ ] `unchanged` 章节不在种子集合里
-- [ ] 草稿章节进种子，且 `source='draft'`
-- [ ] 手动传入非法 `chapter_id` 不抛异常
+- [x] `unchanged` 章节不在种子集合里
+- [x] 草稿章节进种子，且 `source='draft'`
+- [x] 手动传入非法 `chapter_id` 不抛异常
 
 ---
 
@@ -825,7 +826,9 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | T193 | `alembic check` | ✅ | 本期两项零漂移 | `status` 列注释 + `uk_iconclusions_unique` 五列均无漂移；剩余条目是既有表的历史漂移（与 T188 同口径） |
 | T193 | `scripts/check_migration.py --column …status --name …unique` | ✅ | exit 0 | 新增的通用结构复核脚本；变异测试（改坏列注释）能准确报 `Detected column comment 'incremental_conclusions.status'` 并 exit 1 |
 | T193 | 后端全量（干净库，串行） | ✅ | **1832 passed / 99 deselected / exit 0** | 基线 1822 + 本期 10 条；**零 deselect**（§3.5 新口径） |
-| T194 | `pytest test_impact_seeds.py -v` | | | |
+| T194 | `pytest test_impact_seeds.py -v` | ✅ | **17 passed** | AC-301 + 草稿 / 手动 / 历史三通道的全部边界（无章节、unchanged、已采纳/丢弃、非法 id、跨版本、失败分析、优先级合并） |
+| T194 | `pytest tests/incremental tests/baselines` | ✅ | **617 passed** | 干净库串行，零回归（T193 的 600 + 本期 17） |
+| T194 | 后端全量 | ✅ | **1849 passed / 99 deselected / exit 0** | 基线 1832 + 本期 17；变异测试：把 `unchanged` 加进 `SEED_LABELS` → `test_ac_301` 立刻变红 |
 | T195 | `pytest test_impact_traverse.py -v` | | | |
 | T196 | `pytest test_impact_entities.py -v` | | | |
 | T197 | `pytest test_impact_api.py -v` | | | |
@@ -860,3 +863,4 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | 11 | T193 迁移只写 `alter_column(nullable=False)` | 两处 `alter_column` **都重复给 `comment`** | 实测踩到：MySQL 的 `MODIFY COLUMN` 会把**未显式指定**的属性全部重置——第 ① 步 `add_column` 设的列注释被这一句清成空串，`alembic check` 随即报 `modify_comment` 漂移。与 T188「迁移与 ORM 注释逐字对齐」同一口径，本期新增项必须零漂移 |
 | 12 | spec §7.1 第 3 条列了「5 处 head 断言」，tasks.md 正文只列了 4 个文件 | **5 处全改**（补上 T188 新建的 `test_new_drafts_migration.py`） | spec §7.1 的表格里本来就写了 5 处（含「新增 `test_new_drafts_migration.py`」），是 tasks.md 的文件清单漏了一处。首次全量回归因此红了 1 条（`test_migration_head_is_0033`），补改后 1832 全绿。**教训**：spec 已声明的清单要**逐条对**，不能凭印象数 |
 | 13 | T193 只要求「跑 alembic 往返」，没有结构复核手段 | **新增通用脚本 `scripts/check_migration.py`** + 验证约定 §3.6「迁移改写铁律」 | T193 实际踩了两个坑：① 渲染 DDL 的探针**误连业务库真执行**，把 `uk_iconclusions_unique` 删了（报 1091）；② `alter_column` 重置了列注释（静默漂移）。两者都不是「跑通迁移」能发现的，必须有**结构层**的复核。脚本按「列 / 索引名 / 新表」三种粒度匹配，只报本次目标的漂移——既有历史漂移（`chapter_title` 等）不误报，也不需要维护基线清单。已做变异测试（改坏注释 → 准确报红 → 恢复后转绿） |
+| 14 | T194 的 `_seed_chapters` 签名是 `(session, *, project_id, analysis_id, manual_chapter_ids, include_history)` | 改为 `(session, *, analysis, manual_chapter_ids=(), include_history=False)` | 种子提取需要 `document_version_id`（校验章节归属、查历史通道）和 `project_id`，两者都在 `analysis` 上。传 id 出去再查一遍不但多一次查询，还多一个「调用方可能传错 project_id」的失败面。T197 接口层本来就会先加载 `analysis`，直接传对象最自然 |
