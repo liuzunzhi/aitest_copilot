@@ -1065,6 +1065,25 @@ class ProcessBaselineInReview(AppError):
     code = "PROCESS_BASELINE_IN_REVIEW"
 
 
+# ------------------------------------- 变更波及分析（13 期 AC-313）
+
+
+class GuestNotAllowed(AppError):
+    """AC-313：访客访问变更波及分析的任一端点。
+
+    **为什么不用 `NOT_PROJECT_MEMBER` 兜底**：访客**是**项目成员
+    （`role='guest'`），`ensure_member` 会放行。用「不是成员」的码兜底
+    文案不准确——它是「角色受限」，不是「不是成员」。
+
+    与 `NotProjectMember` 分开的另一个理由：**不区分会泄露项目是否存在**。
+    非成员访问不存在的项目是 404，访问存在但受限的项目是 403——
+    同一个码会把「项目存在」这件事说出去。
+    """
+
+    status_code = 403
+    code = "GUEST_NOT_ALLOWED"
+
+
 # ------------------------------------- new 实体草稿（13 期 AC-318~AC-321）
 
 
@@ -1150,6 +1169,7 @@ __all__ = [
     "FeaturePointNotFound",
     "Forbidden",
     "FunctionNotFound",
+    "GuestNotAllowed",
     "IncrementalAnalysisNotFound",
     "InvalidApplicationStatus",
     "InvalidChapterLink",

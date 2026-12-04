@@ -838,7 +838,9 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | T196 | `pytest test_impact_entities.py -v` | ✅ | **16 passed** | AC-310~312 + 通道 A 优先 + 跨版本 / 归档 / 手工实体过滤 + `scan_impact` 端到端 |
 | T196 | `pytest tests/incremental tests/baselines` | ✅ | **655 passed** | 干净库串行，零回归（T195 的 639 + 本期 16） |
 | T196 | 后端全量 | ✅ | **1887 passed / 99 deselected / exit 0** | 基线 1871 + 本期 16；变异测试：① 去掉 `source_version_id` 过滤 → 跨版本用例红；② 通道 A 标成 fallback → AC-311 + AC-310 红 |
-| T197 | `pytest test_impact_api.py -v` | | | |
+| T197 | `pytest test_impact_api.py -v` | ✅ | **20 passed** | AC-313（6 个端点全覆盖）+ 扫描契约 + `max_hops` 三档钳制 + `chapter_ids` 非法值忽略 + 不落库 + 清单独立分页 + 草稿 4 端点 CRUD + 权限矩阵 |
+| T197 | `pytest tests/incremental tests/baselines` | ✅ | **675 passed** | 干净库串行，零回归（T196 的 655 + 本期 20） |
+| T197 | 后端全量 | ✅ | **1907 passed / 99 deselected / exit 0** | 基线 1887 + 本期 20；变异测试：① 摘掉访客拦截 → AC-313 + 权限矩阵 2 条红；② 摘掉 `max_hops` 钳制 → 钳制用例红；③ 清单放开 `unchanged` → 过滤用例红 |
 | T198 | `pytest test_impact_review.py -v` | | | |
 | T199 | `pytest test_impact_settle.py -v` | | | |
 | T200 | `npm run build && npm run lint` | | | |
@@ -875,3 +877,5 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | 16 | T196 要求「实现时先查真实数据 `source_version_id` 的 NULL 分布，再定『NULL 时是否不过滤』」（plan 假设 A1） | **实跑三个库核对后，强制 `source_version_id == version_id`** | 核对结果（2026-12-04）：`aitest_copilot_v2` 的 `baseline_functions` 59 行 / `baseline_feature_points` 57 行里，`source_chapter_id IS NOT NULL` 的行**全部**有 `source_version_id`（`ch_and_null_ver = 0`）；`aitest_copilot_e2e` 同样为 0。成因：**手工建的实体（`source_method=NULL`）两个溯源列都是空的，有章节归属的（`baseline_reverse` 文档推导）必然有版本**。所以「NULL 时不过滤」这条备选口径**在本期数据下没有实际差异**——但仍按**强制等于**实现（口径更严，跨版本串味本就该挡住）。已把核对结论写进 `resolve_entities` 的 docstring |
 | 17 | T196 的 `resolve_entities(session, *, project_id, version_id, chapter_ids, path_by_chapter)` | 改为 `(session, *, analysis, paths, seeds, titles=None)` | ① `project_id` / `version_id` 都在 `analysis` 上，传出去再查一遍多一次查询还多一个传错的口子；② `chapter_ids` 不由调用方给——**章节集合 = 种子 ∪ 波及章节**，由函数自己从 `paths` + `seeds` 推出来，给了就有「传漏了导致漏实体」的风险；③ `path_by_chapter`（最佳路径映射）由函数自己从 `paths` 里算（同一章节取最高 `path_confidence` 那条），传进来是重复数据源 |
 | 18 | T196 的通道 B 用 `outerjoin` 一次查功能 + 功能点 | 同上，但**归档功能点的过滤放在 JOIN 条件里** | `outerjoin` 之后 `WHERE` 里的 `status='active'` 管不到由「功能命中」带出来的功能点行（那是 NULL 扩展行）。把 `BaselineFeaturePoint.status == 'active'` 放进 `ON` 条件里，归档功能点根本不会进结果集——放 `WHERE` 会漏 |
+| 19 | T197 产出 4 个文件：新建 `impact_router.py` / 改 `schemas.py` / 改 `main.py` / 新建测试；`GuestNotAllowed` 等 5 个错误码**T198 才加** | 实际 **6 个文件**：额外**改 `app/common/errors.py`（只加 `GuestNotAllowed`）** 与 **改 `app/incremental/service.py`（`_load_analysis` 公开为 `load_analysis` + 新增 `list_changed_entities`）** | ① T197 的路由已经 import `GuestNotAllowed`，按 §6 第 3 条的同一逻辑（「用到就该有」）提前加，**T198 只负责剩余 4 个**（`InvalidImpactReview` / `NewDraftNotFound` / `NewDraftNotEditable` / `NewDraftDuplicate` 里尚未加的）；② 「变更实体清单」端点的数据源是 `incremental_conclusions`，而 `service.py` 里没有对应函数——放在路由里现写 SQL 会让「只读清单」和 `list_conclusions` 的口径（目标名读时联表、分页信封）各写一份、迟早漂移，故下沉到服务层；③ 跨模块调私有 `_load_analysis` 不是好口径，公开化并保留原函数体（既有 8 处调用点同步改名，行为零变化） |
+| 20 | T197 的测试清单写「契约 + 分页 + 权限矩阵 + 访客 403」 | 额外断言「`GET /impact` **不写任何表**」与「`max_hops` 三档钳制（0→1 / 99→3 / 2→2）」 | 前者是 plan §5 红线 16（扩散结果不落库）的接口层证据——引擎层只证明「返回的对象对」，接口层要证明「HTTP 调用前后四张表行数不变」；后者 spec §5.2 明确「钳制在 1~3（超出取边界值，不报错）」，只测一个越界值测不出「两端都钳」 |

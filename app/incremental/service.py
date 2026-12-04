@@ -84,6 +84,11 @@ DEFAULT_GRANULARITY = "chapter"
 # 第二遍模板按名字前缀取：与第一遍同属 task_type='incremental'，不能用 task_type 区分
 SECOND_PASS_TEMPLATE_PREFIX = "增量分析·第二遍"
 
+# 变更实体清单只收**变更类**标签（13 期 T197）。
+# `unchanged` 是「本次没纳入回归范围」的实体，不该出现在待评审清单里；
+# `new` 不落结论表（走草稿通道）。
+_CHANGED_LABEL_TYPES = ("changed", "affected")
+
 logger = logging.getLogger(__name__)
 
 # 清单规模低于这个数就怀疑「候选口径又被收窄了」（12.10 期）。
@@ -589,9 +594,15 @@ def list_analyses(
     return _page(items, page, page_size)
 
 
-def _load_analysis(
+def load_analysis(
     session: Session, *, project_id: int, analysis_id: int
 ) -> IncrementalAnalysis:
+    """按 (项目, id) 定位分析记录；跨项目一律 404。
+
+    **公开**（13 期 T197）：波及分析路由要拿分析对象传给引擎
+    （`impact.scan_impact(analysis=...)`），跨模块调私有的 `_load_analysis`
+    不是好口径。
+    """
     analysis = session.scalar(
         select(IncrementalAnalysis).where(
             IncrementalAnalysis.id == analysis_id,
@@ -640,7 +651,7 @@ def _with_discarded_names(session: Session, item: dict) -> dict:
 
 def get_analysis(session: Session, *, project_id: int, analysis_id: int) -> dict:
     item = _analysis_item(
-        session, _load_analysis(session, project_id=project_id, analysis_id=analysis_id)
+        session, load_analysis(session, project_id=project_id, analysis_id=analysis_id)
     )
     return _with_discarded_names(session, item)
 
@@ -655,7 +666,7 @@ def list_conclusions(
     page: int = 1,
     page_size: int = 50,
 ) -> dict:
-    _load_analysis(session, project_id=project_id, analysis_id=analysis_id)
+    load_analysis(session, project_id=project_id, analysis_id=analysis_id)
 
     query = select(IncrementalConclusion).where(
         IncrementalConclusion.analysis_id == analysis_id
@@ -685,6 +696,64 @@ def list_conclusions(
     result = _page(items, page, page_size)
     # 目标名（12.10 期）：只对**当页** id 查一次联表，前端不再拼裸 `功能 #10096`。
     # 目标已删除时拿不到名字 → None，由前端回退成 `功能 #<id>`。
+    names = _names_for(
+        session,
+        [(item["target_type"], item["target_id"]) for item in result["items"]],
+    )
+    for item in result["items"]:
+        item["target_name"] = names.get((item["target_type"], item["target_id"]))
+    return result
+
+
+# ------------------------------------------------- 变更实体清单（13 期 T197）
+
+
+def list_changed_entities(
+    session: Session,
+    *,
+    project_id: int,
+    analysis_id: int,
+    label_type: str | None = None,
+    page: int = 1,
+    page_size: int = 50,
+) -> dict:
+    """变更实体清单（**通道 A**：有 `target_id`，可评审回写）。
+
+    **只收变更类标签**（`changed` / `affected`）——`unchanged` 是
+    「本次没纳入回归范围」的实体，不该出现在待评审清单里
+    （spec §5.3）。`new` 不落这张表（走草稿通道）。
+
+    **归档结论不收**（`status='active'`）：结清后清单就该空了
+    （spec §3.5「结清后必须同步过滤 `status='archived'`」）。
+
+    **这是独立分页**，不复用抽屉那个硬取 200 条、无分页的数组（F14）。
+    """
+    load_analysis(session, project_id=project_id, analysis_id=analysis_id)
+
+    query = select(IncrementalConclusion).where(
+        IncrementalConclusion.analysis_id == analysis_id,
+        IncrementalConclusion.status == "active",
+        IncrementalConclusion.label_type.in_(_CHANGED_LABEL_TYPES),
+    )
+    if label_type is not None:
+        query = query.where(IncrementalConclusion.label_type == label_type)
+    rows = session.scalars(query.order_by(IncrementalConclusion.id)).all()
+    items = [
+        {
+            "target_type": row.target_type,
+            "target_id": row.target_id,
+            "target_name": None,
+            "label_type": row.label_type,
+            "chapter_id": row.chapter_id,
+            "chapter_title": row.chapter_title,
+            "confidence": float(row.confidence) if row.confidence is not None else None,
+            "rationale": row.rationale,
+        }
+        for row in rows
+    ]
+    result = _page(items, page, page_size)
+    # 目标名读时联表（与 `list_conclusions` 同一口径）：目标已删除时 None，
+    # 前端回退成「功能 #<id>」。
     names = _names_for(
         session,
         [(item["target_type"], item["target_id"]) for item in result["items"]],
@@ -887,7 +956,7 @@ def run_second_pass(
     _ensure_writable_project(session, project_id)
     _ensure_admin(session, project_id=project_id, actor=actor)
 
-    analysis = _load_analysis(session, project_id=project_id, analysis_id=analysis_id)
+    analysis = load_analysis(session, project_id=project_id, analysis_id=analysis_id)
     # `partial`（部分成功，12.10 期 T181.5）**允许**跑第二遍：
     # 已经落库的结论是有效的，失败章节只是没结论，不该把已有成果卡住。
     if analysis.status not in ("succeeded", "partial"):
@@ -1032,7 +1101,7 @@ def list_decisions(
     page_size: int = 50,
 ) -> dict:
     """第二遍裁决列表（分页）。"""
-    _load_analysis(session, project_id=project_id, analysis_id=analysis_id)
+    load_analysis(session, project_id=project_id, analysis_id=analysis_id)
 
     query = select(IncrementalDecision).where(
         IncrementalDecision.analysis_id == analysis_id
@@ -1071,7 +1140,7 @@ def list_conflicts(
     page_size: int = 50,
 ) -> dict:
     """第二遍待人工裁决队列（分页）。"""
-    _load_analysis(session, project_id=project_id, analysis_id=analysis_id)
+    load_analysis(session, project_id=project_id, analysis_id=analysis_id)
 
     query = select(IncrementalConflict).where(
         IncrementalConflict.analysis_id == analysis_id
@@ -1139,7 +1208,7 @@ def resolve_conflict(
     _ensure_writable_project(session, project_id)
     _ensure_admin(session, project_id=project_id, actor=actor)
 
-    analysis = _load_analysis(session, project_id=project_id, analysis_id=analysis_id)
+    analysis = load_analysis(session, project_id=project_id, analysis_id=analysis_id)
     conflict = session.scalar(
         select(IncrementalConflict).where(
             IncrementalConflict.id == conflict_id,
@@ -1266,7 +1335,7 @@ def run_apply(
     _ensure_writable_project(session, project_id)
     _ensure_admin(session, project_id=project_id, actor=actor)
 
-    analysis = _load_analysis(session, project_id=project_id, analysis_id=analysis_id)
+    analysis = load_analysis(session, project_id=project_id, analysis_id=analysis_id)
     if analysis.second_pass_status != "succeeded":
         raise ApplyNotReady("第二遍分析尚未成功，不能应用产出")
     if _pending_conflict_count(session, analysis.id):
@@ -1392,7 +1461,7 @@ def list_applied_labels(
     返回全部映射行（含已清除的历史行）；`revoked` 只在
     「有过产出且全部被清除」时为真，记录本身不动。
     """
-    analysis = _load_analysis(session, project_id=project_id, analysis_id=analysis_id)
+    analysis = load_analysis(session, project_id=project_id, analysis_id=analysis_id)
     rows = session.execute(
         select(IncrementalLabel, BaselineLabel)
         .join(BaselineLabel, BaselineLabel.id == IncrementalLabel.baseline_label_id)

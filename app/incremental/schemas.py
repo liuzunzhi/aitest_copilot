@@ -16,6 +16,8 @@ __all__ = [
     "AnalysisOut",
     "AppliedLabelOut",
     "ApplyResultOut",
+    "ChangedEntityOut",
+    "ChangedEntityPageOut",
     "ChapterLinkAnalyzeOut",
     "ChapterLinkApproveBatchIn",
     "ChapterLinkApproveBatchOut",
@@ -25,6 +27,17 @@ __all__ = [
     "ConflictOut",
     "ConflictResolve",
     "DecisionOut",
+    "ImpactEdgeOut",
+    "ImpactEntityOut",
+    "ImpactPathOut",
+    "ImpactScanOut",
+    "ImpactSeedOut",
+    "ImpactStatsOut",
+    "NewDraftAdoptIn",
+    "NewDraftAdoptOut",
+    "NewDraftOut",
+    "NewDraftPageOut",
+    "NewDraftUpdateIn",
     "Page",
 ]
 
@@ -243,4 +256,181 @@ class ApplyResultOut(BaseModel):
     apply_stats: dict | None = None
     labels: list[AppliedLabelOut]
     revoked: bool = False
+
+
+# ---------------------------------------------------------------- 13 期 变更波及分析
+
+
+class ImpactSeedOut(BaseModel):
+    """一个种子章节。
+
+    `source` 说明它从哪个通道进来：`analysis`（结论）/ `draft`（草稿）/
+    `manual`（手动）/ `history`（历史合并）。同章多通道命中时取优先级最高的。
+    """
+
+    chapter_id: int
+    chapter_title: str
+    source: str
+    labels: list[str] = []
+
+
+class ImpactEdgeOut(BaseModel):
+    """路径上的一条边。`source` 仅供展示（**不参与置信度计算**）。"""
+
+    link_type: str
+    confidence: float
+    rationale: str | None = None
+    source: str = "rule"
+
+
+class ImpactPathOut(BaseModel):
+    """一条从种子出发的扩散路径。
+
+    `strength` 由后端算好（强 / 中 / 弱），前端只渲染 Tag——
+    避免前后端两套阈值漂移。
+    """
+
+    from_chapter_id: int
+    from_chapter_title: str
+    to_chapter_id: int
+    to_chapter_title: str
+    hops: int
+    path_confidence: float
+    strength: str
+    chain: list[ImpactEdgeOut] = []
+
+
+class ImpactEntityOut(BaseModel):
+    """受影响实体清单里的一行。
+
+    `source`：`conclusions`（通道 A，保留原标签）/ `fallback`（通道 B 兜底，
+    标签恒为 `unchanged`）。`via_chapters` 是溯源章节路径（含种子与命中章节）。
+    """
+
+    target_type: str
+    target_id: int
+    target_name: str
+    label_type: str
+    source: str
+    chapter_id: int
+    chapter_title: str
+    hops: int
+    path_confidence: float
+    strength: str
+    via_chapters: list[int] = []
+
+
+class ImpactStatsOut(BaseModel):
+    """扫描统计。"""
+
+    seed_count: int
+    path_count: int
+    entity_count: int
+    max_hops: int
+
+
+class ImpactScanOut(BaseModel):
+    """`GET /impact` 的响应。**只读**，不写任何表。"""
+
+    seeds: list[ImpactSeedOut] = []
+    paths: list[ImpactPathOut] = []
+    entities: list[ImpactEntityOut] = []
+    stats: ImpactStatsOut
+
+
+class ChangedEntityOut(BaseModel):
+    """变更实体清单的一行（**通道 A**：有 `target_id`，可评审回写）。"""
+
+    target_type: str
+    target_id: int
+    target_name: str | None = None
+    label_type: str
+    chapter_id: int
+    chapter_title: str
+    confidence: float | None = None
+    rationale: str | None = None
+
+
+class ChangedEntityPageOut(BaseModel):
+    """变更实体清单的**一组**分页数据。
+
+    **两组独立分页**（F14）：抽屉的结论表硬取 200 条且 `pagination={false}`，
+    变更实体清单必须能独立翻页。
+    """
+
+    items: list[ChangedEntityOut] = []
+    total: int
+    page: int
+    page_size: int
+
+
+class NewDraftOut(BaseModel):
+    """一条草稿（**通道 B**：没有 `target_id`，走「采纳」路径）。"""
+
+    id: int
+    analysis_id: int | None = None
+    document_id: int | None = None
+    document_version_id: int | None = None
+    source_chapter_id: int | None = None
+    source_chapter_title: str | None = None
+    entity_type: str
+    name: str
+    description: str | None = None
+    parent_hint: str | None = None
+    label_type: str
+    confidence: float | None = None
+    rationale: str | None = None
+    suspected_target_type: str | None = None
+    suspected_target_id: int | None = None
+    source: str
+    status: str
+    adopted_entity_type: str | None = None
+    adopted_entity_id: int | None = None
+    created_at: datetime
+
+
+class NewDraftPageOut(BaseModel):
+    """草稿列表的分页信封。"""
+
+    items: list[NewDraftOut] = []
+    total: int
+    page: int
+    page_size: int
+
+
+class NewDraftUpdateIn(BaseModel):
+    """编辑草稿的入参。
+
+    **四个字段全部可选**（`exclude_unset` 语义）：只传要改的，
+    没传的保持原值——只改名字不该把描述清空。
+
+    **刻意不用 `Literal` 校验标签**：非法值要走服务层的 400
+    `INVALID_LABEL_TYPE`，pydantic 校验失败会变成 422。
+    """
+
+    name: str | None = None
+    description: str | None = None
+    source_chapter_id: int | None = None
+    label_type: str | None = None
+
+
+class NewDraftAdoptIn(BaseModel):
+    """采纳草稿的入参。
+
+    `parent_id` 是**父级 id**：功能 → 模块 id，功能点 → 功能 id。
+    流程场景忽略它。缺父级 → 400 `ADOPT_TARGET_INVALID`（服务层校验）。
+    """
+
+    parent_id: int | None = None
+
+
+class NewDraftAdoptOut(BaseModel):
+    """采纳结果：草稿状态 + 新建实体的基本信息。"""
+
+    id: int
+    status: str
+    adopted_entity_type: str
+    adopted_entity_id: int
+    entity_name: str
+    label_type: str
 
