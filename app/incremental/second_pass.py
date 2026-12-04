@@ -121,6 +121,10 @@ class SecondPassResult:
     decisions: list[PendingDecision] = field(default_factory=list)
     conflicts: list[PendingConflict] = field(default_factory=list)
     propagated_count: int = 0
+    # 13 期 T192：第二遍的 `new_points` 同时产草稿（`source='second_pass'`）。
+    # **与 `conflicts` 里的 `new` 冲突并存**——冲突走既有裁决流程，
+    # 草稿走「人工改 / 采纳进基线」流程，两条路互不干扰。
+    new_drafts: list[dict[str, Any]] = field(default_factory=list)
 
 
 # ------------------------------------------------------------ 2b-1 索引
@@ -384,9 +388,19 @@ def _chapter_pairs(
 
 
 def _merge_new_point(
-    conflicts: dict[str, PendingConflict], name: str, rationale: str | None
+    conflicts: dict[str, PendingConflict],
+    drafts: dict[str, dict[str, Any]],
+    name: str,
+    rationale: str | None,
 ) -> None:
-    """同名新增只留一条，理由拼接去重。"""
+    """同名新增只留一条，理由拼接去重。
+
+    13 期 T192：同时产一条草稿（`source='second_pass'`）。
+    **草稿也按名字去重**——同名新增在冲突队列里只有一条，
+    草稿列表里出现两条会让用户以为有两个新实体，采纳时还会撞
+    `NEW_DRAFT_DUPLICATE`。理由保留**第一条**：草稿只有一个理由位，
+    冲突队列那边才是多候选结构。
+    """
     existing = conflicts.get(name)
     candidate = {
         "label_type": "new",
@@ -402,10 +416,28 @@ def _merge_new_point(
             conflict_type="new",
             candidates=[candidate],
         )
-        return
-    rationales = [item["rationale"] for item in existing.candidates]
-    if rationale and rationale not in rationales:
-        existing.candidates.append(candidate)
+    else:
+        rationales = [item["rationale"] for item in existing.candidates]
+        if rationale and rationale not in rationales:
+            existing.candidates.append(candidate)
+
+    if name not in drafts:
+        drafts[name] = {
+            "entity_type": "feature_point",
+            "name": name,
+            "description": None,
+            "label_type": "new",
+            "confidence": None,
+            "rationale": rationale,
+            # 第二遍的 `new_points` **没有章节归属**（F18）：`_parse_payload`
+            # 只返 name + rationale。用户可在草稿上手动指定归属章节。
+            "source_chapter_id": None,
+            "source_chapter_title": None,
+            # ② 型 new 完全没有基线实体可指（与 ① 型的 `suspected_target_*` 不同）
+            "suspected_target_type": None,
+            "suspected_target_id": None,
+            "source": "second_pass",
+        }
 
 
 def run_point_pass(
@@ -425,6 +457,7 @@ def run_point_pass(
     targets = participating_targets(index)
     result = SecondPassResult(point_count=len(targets), prompted_count=0)
     new_points: dict[str, PendingConflict] = {}
+    new_drafts: dict[str, dict[str, Any]] = {}
 
     for target_type, target_id in targets:
         items = scoped_conclusions(index, target_type, target_id)
@@ -489,9 +522,12 @@ def run_point_pass(
             )
         )
         for point in points:
-            _merge_new_point(new_points, point["name"], point["rationale"])
+            _merge_new_point(
+                new_points, new_drafts, point["name"], point["rationale"]
+            )
 
     result.conflicts.extend(new_points.values())
+    result.new_drafts.extend(new_drafts.values())
     return result
 
 

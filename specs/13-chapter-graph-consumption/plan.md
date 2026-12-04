@@ -416,7 +416,7 @@ T188 迁移 0033（建 baseline_new_drafts）
 | `app/baselines/new_drafts.py` | 新建 | ~380 行 | 草稿服务层：列表/编辑/丢弃/采纳（三条路径） |
 | `app/incremental/engine.py` | 改 | +12 行 | `NEW_DROPPED` 分支改道草稿表 |
 | `app/incremental/service.py` | 改 | +20 行 | 承接草稿落库 + `stats` 计数调整 |
-| `app/incremental/second_pass.py` | 改 | +10 行 | `new_points` 同时落草稿表 |
+| `app/incremental/second_pass.py` | 改 | +35 行 | `new_points` 同时落草稿表（同名去重 + 理由取第一条） |
 | `app/incremental/impact.py` | 新建 | ~420 行 | 两阶段扫描引擎 |
 | `app/incremental/impact_router.py` | 新建 | ~210 行 | 8 个端点 + 访客拦截辅助 |
 | `app/incremental/schemas.py` | 改 | +140 行 | 12 个新 schema（不改既有） |
@@ -546,6 +546,9 @@ T188 迁移 0033（建 baseline_new_drafts）
 （`source='first_pass'`、`suspected_target_id` 有值）；
 第二遍返回 `new_points` → 草稿表有一行（`source='second_pass'`），
 且 `incremental_conflicts` 里的 `new` 冲突**仍然存在**。
+第二遍的草稿 `source_chapter_id` 为 NULL，但 `document_id` /
+`document_version_id` 从归属分析记录继承；同名 `new_points` 只产一条草稿，
+重跑不重复建。
 
 **编辑**（AC-318）：改名称 / 描述 / 章节 / 标签 → 四个字段都持久化；
 改已采纳 / 已丢弃的草稿 → 409 `NEW_DRAFT_NOT_EDITABLE`。

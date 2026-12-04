@@ -65,6 +65,7 @@ from app.models.baseline import (
     BaselineLabel,
     BaselineRevision,
 )
+from app.models.baseline_new_drafts import BaselineNewDraft
 from app.models.chapter_link import DocumentChapterLink
 from app.models.document import Document, DocumentVersion
 from app.models.incremental import (
@@ -801,7 +802,11 @@ def _ensure_rule_links(
 
 
 def _persist_second_pass(
-    session: Session, analysis: IncrementalAnalysis, result: second_pass.SecondPassResult
+    session: Session,
+    analysis: IncrementalAnalysis,
+    result: second_pass.SecondPassResult,
+    *,
+    actor: User,
 ) -> None:
     decisions = [
         IncrementalDecision(
@@ -831,6 +836,34 @@ def _persist_second_pass(
         session.add_all(decisions)
     if conflicts:
         session.add_all(conflicts)
+    # 13 期 T192：第二遍的 `new_points` 同时落草稿表。
+    # 文档 / 版本从归属分析记录继承（spec §3.8.5）；章节归属为 NULL（F18）。
+    # **重跑不新建同名草稿**：第二遍重跑会先清掉旧的裁决 / 冲突
+    # （`_clear_second_pass_rows`），但草稿行**不许物理删除**（本期红线），
+    # 所以靠「本分析已有同名 second_pass 草稿」来去重——否则每次重跑
+    # 都会多出一条同名草稿，用户要重复决策，采纳时还会撞同名。
+    existing_draft_names = set(
+        session.scalars(
+            select(BaselineNewDraft.name).where(
+                BaselineNewDraft.analysis_id == analysis.id,
+                BaselineNewDraft.source == "second_pass",
+            )
+        ).all()
+    )
+    for draft in result.new_drafts:
+        if draft["name"] in existing_draft_names:
+            continue
+        drafts_service.create_draft(
+            session,
+            project_id=analysis.project_id,
+            actor=actor,
+            payload={
+                **draft,
+                "analysis_id": analysis.id,
+                "document_id": analysis.document_id,
+                "document_version_id": analysis.document_version_id,
+            },
+        )
     session.flush()
 
 
@@ -889,7 +922,7 @@ def run_second_pass(
             index=index,
         )
         second_pass.propagate_impacts(index, result)
-        _persist_second_pass(session, analysis, result)
+        _persist_second_pass(session, analysis, result, actor=actor)
     except AppError as exc:
         analysis.second_pass_status = "failed"
         analysis.second_pass_error_code = exc.code[:64]

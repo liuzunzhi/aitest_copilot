@@ -231,14 +231,19 @@
 **背景**（spec §3.8.2 / D17 / F18）：第二遍的 `new_points` 也进草稿表。
 但它**没有章节归属**（`_parse_payload` 只返 name + rationale）。
 
-**产出**（3 个文件）：
+**产出**（4 个文件）：
 - **改** `app/incremental/second_pass.py`
+  - `SecondPassResult` 加 `new_drafts: list[dict]` 字段
   - `run_point_pass` 里 `for point in points: _merge_new_point(...)` **同时**产草稿对象
     （`source='second_pass'`、`source_chapter_id=None`）
+    - **草稿按名字去重**：同名新增只产一条草稿（理由保留第一条），
+      否则用户要重复决策、采纳时还会撞 `NEW_DRAFT_DUPLICATE`
   - **`propagate_impacts` 零改动**（既有第二遍传播不动）
   - 既有 `new` 冲突机制**保留**（`incremental_conflicts` 里 `conflict_type='new'` 照旧）
 - **改** `app/incremental/service.py`
-  - 第二遍落库时把草稿一并写入
+  - 第二遍落库时把草稿一并写入（`_persist_second_pass` 增加 `actor` 形参）
+  - **重跑去重**：草稿行**不许物理删除**（本期红线），所以按
+    「本分析已有同名 `second_pass` 草稿」跳过，不重复建
 - **新建** `tests/incremental/test_new_draft_second_pass.py`
   - AC-317：第二遍返回 `new_points` → 草稿表新增一行（`source='second_pass'`）
   - 既有的 `new` 冲突**仍然存在**（`incremental_conflicts` 有 `conflict_type='new'`）
@@ -246,6 +251,7 @@
   - **文档溯源继承**（spec §3.8.5）：该草稿的 `document_id` / `document_version_id`
     **等于**归属分析记录的 `analysis.document_id` / `analysis.document_version_id`
     （不是 NULL）
+  - 同名 `new_points` 只产一条草稿；重跑不重复建草稿
 
 **验证命令**：
 ```powershell
@@ -254,9 +260,9 @@
 ```
 
 **实跑核对点**：
-- [ ] 草稿表新增一行，既有 `new` 冲突仍在
-- [ ] 草稿的 `document_id` / `document_version_id` 从 analysis **继承**（非 NULL，spec §3.8.5）
-- [ ] `git diff -U0 app/incremental/second_pass.py` 的删除行**不涉及** `propagate_impacts`
+- [x] 草稿表新增一行，既有 `new` 冲突仍在
+- [x] 草稿的 `document_id` / `document_version_id` 从 analysis **继承**（非 NULL，spec §3.8.5）
+- [x] `git diff -U0 app/incremental/second_pass.py` 的删除行**不涉及** `propagate_impacts`
 
 ---
 
@@ -776,7 +782,9 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | T190 | `pytest tests/baselines tests/incremental` | ✅ | **581 passed** | 干净库，串行，零回归 |
 | T191 | `pytest test_new_draft_capture.py test_discards.py -v` | ✅ | **5 passed** | AC-316：new 转草稿 / 越界仍丢弃（D19）/ 文档溯源继承 / 功能点类型跟随 |
 | T191 | `pytest tests/incremental tests/baselines` | ✅ | **584 passed** | 干净库，串行，零回归（T190 的 581 + 本期新增 3 条） |
-| T192 | `pytest test_new_draft_second_pass.py -v` | | | |
+| T192 | `pytest test_new_draft_second_pass.py -v` | ✅ | **6 passed** | AC-317：草稿落库 / `new` 冲突并存 / 章节为 NULL / 文档继承 / 同名去重 / 重跑不重复建 |
+| T192 | `pytest tests/incremental tests/baselines` | ✅ | **590 passed** | 干净库，串行，零回归（T191 的 584 + 本期新增 6 条） |
+| T192 | 后端全量（干净库，串行，deselect `test_config::test_reads_from_env_file`） | ✅ | **1821 passed / 1 deselected** | 基线 1768 + 13 期累计 53 条；唯一 deselect 是 12.10 期已登记的环境依赖缺陷 |
 | T193 | `pytest test_incremental_conclusion_archive.py -v` | | | |
 | T194 | `pytest test_impact_seeds.py -v` | | | |
 | T195 | `pytest test_impact_traverse.py -v` | | | |
@@ -808,3 +816,4 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | 6 | spec §5.4 采纳流程「复用 `apply.write_labels` 写 `baseline_labels` + `incremental_labels` 映射」 | **只写 `baseline_labels`**（带 `source_analysis_id`），**不写**映射；快照仍复用 `apply.resolve_revision` | 实现时发现硬冲突：`write_labels` 第 322 行显式拒绝非 changed/affected，`incremental_labels.label_type` 的 CHECK 也只允许这两个值 —— 写 `new` 要么报错、要么要加第三个迁移（超期）。更关键的是**语义**：写了映射，重跑分析的 `clear_previous` 会把人工采纳的标签当成「上轮自动产出」清掉。04 期人工打标本就是「有标签行、无映射行」，本路径与它同构。用户 2026-12-03 拍板「只写 baseline_labels」 |
 | 7 | T191 产出「4 个文件」，只改 `test_discards.py` 一处 `new` 断言（spec §7.1 第 1 条） | **7 个文件**：额外改 `test_match_guard.py` / `test_llm_json_fallback.py` / `test_conclusion_target_name.py` 三处 | 实跑发现 3 个测试函数**隐式依赖**「`new` 进 `discarded`」：`test_new_label_still_wins_over_guards`、`test_ac_120_first_pass_discards_still_work`（已更名 `…judgement_still_works`）、`test_ac_288_discarded_rows_carry_target_name` 的造数。均**先停下报备、经用户同意**后按最小改法同步（意图不变，只改「进草稿」这一事实）。因断言与实现必须同提交才跑绿，本 Task 单提交 7 文件，**超出「单个 Task ≤ 5 文件」**，属同因连带、无法拆分（拆开必有红提交） |
 | 8 | T191 只写「`suspected_target_*` + 章节」 | 草稿**同时**带 `entity_type` / `name` / `description`（取基线索引当前值）、`confidence` / `rationale` | `baseline_new_drafts.name` 是 NOT NULL，`create_draft` 的 payload 必须有名字；模型不返回名字，而 `new` 的 `target_id` 指向**已存在**实体，索引里正好有当前名称与描述——取它比留空更利于人工判断是否采纳 |
+| 9 | T192 只说「同时产草稿对象」，没说去重口径 | 草稿**按名字去重**（同名只一条，理由保留第一条）+ **重跑不重复建** | 两个坑：① 冲突队列里同名新增本来就只留一条，草稿列表里出现两条会让用户以为有两个新实体，采纳第二条还会撞 `NEW_DRAFT_DUPLICATE`；② 草稿行**不许物理删除**（本期红线），而第二遍重跑会清掉旧的裁决 / 冲突（`_clear_second_pass_rows`），若不按名字去重，每次重跑都会多出一条同名草稿要用户重复决策 |

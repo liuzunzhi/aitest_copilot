@@ -320,6 +320,14 @@
 草稿表用 `suspected_target_type` / `suspected_target_id` 两列**只为 ① 服务**
 （保留「它可能对应哪个已有实体」的线索，供人工判断是否真该新建）。
 
+**② 的草稿去重口径**（T192 实现时明确，spec §3.8.2 补充）：
+- **同名只产一条草稿**：冲突队列里同名新增本来就只留一条（`_merge_new_point`），
+  草稿列表里出现两条会让用户以为有两个新实体，采纳第二条还会撞
+  `NEW_DRAFT_DUPLICATE`；
+- **重跑不重复建**：草稿行**不许物理删除**（本期红线），而第二遍重跑会清掉
+  旧的裁决 / 冲突（`_clear_second_pass_rows`）——若不按名字去重，
+  每次重跑都会多出一条同名草稿要用户重复决策。
+
 #### 3.8.3 草稿的六个能力（D15 全部启用）
 
 | 能力 | 实现 | 为什么重要 |
@@ -1315,6 +1323,9 @@ export const NEW_DRAFT_ENTITY_META = {
 > 给定第二遍的模型返回了 `new_points`，
 > 当第二遍跑完时，则 `baseline_new_drafts` 新增一行（`source='second_pass'`），
 > 且既有的 `incremental_conflicts` 里 `conflict_type='new'` 的行**仍然存在**。
+> 该草稿的 `source_chapter_id` 为 **NULL**（F18），但 `document_id` /
+> `document_version_id` **从归属分析记录继承**（§3.8.5）。
+> 同名 `new_points` 只产**一条**草稿；第二遍重跑**不重复建**同名草稿。
 
 **AC-318 草稿可完整手动调整**
 > 给定一条 `status='pending'` 的草稿，
