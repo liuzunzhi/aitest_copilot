@@ -29,6 +29,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.baseline_new_drafts import BaselineNewDraft
+from app.models.chapter_link import DocumentChapterLink
 from app.models.document import DocumentChapter
 from app.models.incremental import IncrementalAnalysis, IncrementalConclusion
 
@@ -36,6 +37,18 @@ from app.models.incremental import IncrementalAnalysis, IncrementalConclusion
 # **不跨模块 import 私有常量**：两处各自声明的代价是「改一处要记得改另一处」，
 # 但比「import 别人的下划线变量」更不容易在重构时静默错位。
 SEED_LABELS = ("changed", "affected")
+
+# 传播型边类型：只这两种能连章节到章节。
+# `mentions_entity` 指向的是**实体**而不是章节（AC-306）。
+# 与 `second_pass._PROPAGATION_LINK_TYPES` 同口径。
+_PROPAGATION_LINK_TYPES = ("references", "depends_on")
+
+# 跳数上限（spec §5.2）：`max_hops` 钳制在 1~3，超出取边界值不报错。
+_MAX_HOPS_LIMIT = 3
+
+# 强度分档阈值（spec §5.5）：强 ≥ 0.80 / 中 0.50~0.80 / 弱 < 0.50。
+_STRENGTH_STRONG = Decimal("0.80")
+_STRENGTH_MEDIUM = Decimal("0.50")
 
 # 草稿种子的标签范围：除 `unchanged` 外的三类都可能成为扩散起点。
 # `new` 是最典型的（本章识别出了基线外的新实体），`changed` / `affected`
@@ -255,13 +268,76 @@ def _seed_chapters(
 def build_adjacency(
     session: Session, *, version_id: int
 ) -> dict[int, list[ImpactEdge]]:
-    """建章节引用邻接表（**T195 实现**）。
+    """建章节引用邻接表。
 
-    过滤口径照抄 `second_pass.py` 的图传播查询：`version_id` +
-    `link_type IN ('references','depends_on')` + `to_chapter_id IS NOT NULL` +
-    `status='approved'`；`confidence` 为 NULL 时存 `Decimal('1.0')`。
+    **过滤口径照抄 `second_pass.py` 的图传播查询**（照抄，不重新发明）：
+
+    - `version_id` 相同；
+    - `link_type IN ('references','depends_on')`——`mentions_entity` 指向的是
+      **实体**而不是章节，不是传播型边（AC-306）；
+    - `to_chapter_id IS NOT NULL`；
+    - `status='approved'`——AI 分析产出的边先落 `status='pending'`（待人工采纳），
+      采纳前不得影响波及分析（AC-305）。
+
+    **不按 `source` 做任何加权、折减、惩罚**（spec §3.12.4）：
+    `rule` / `manual` / `ai` 三种来源只要 `status='approved'` 就**同等参与**连乘。
+    实现上**没有任何 source 分支**——`source` 只作为展示字段带进 `ImpactEdge`。
+
+    **`confidence` 为 NULL 时存 `Decimal('1.0')`**：人工补链不填置信度，
+    视 0 会让整条路径归零（等于「人工边不参与判定」），与「人工边天然已生效」
+    的既有语义冲突（spec §3.12.5）。
     """
-    raise NotImplementedError("T195：章节级 3 跳扩散")
+    rows = session.execute(
+        select(
+            DocumentChapterLink.from_chapter_id,
+            DocumentChapterLink.to_chapter_id,
+            DocumentChapterLink.link_type,
+            DocumentChapterLink.confidence,
+            DocumentChapterLink.rationale,
+            DocumentChapterLink.source,
+        )
+        .where(
+            DocumentChapterLink.version_id == version_id,
+            DocumentChapterLink.link_type.in_(_PROPAGATION_LINK_TYPES),
+            DocumentChapterLink.to_chapter_id.is_not(None),
+            DocumentChapterLink.status == "approved",
+        )
+        .order_by(
+            DocumentChapterLink.from_chapter_id,
+            DocumentChapterLink.to_chapter_id,
+            DocumentChapterLink.id,
+        )
+    ).all()
+
+    adjacency: dict[int, list[ImpactEdge]] = {}
+    for from_id, to_id, link_type, confidence, rationale, source in rows:
+        edge = ImpactEdge(
+            from_chapter_id=int(from_id),
+            to_chapter_id=int(to_id),
+            link_type=str(link_type),
+            confidence=(
+                confidence if confidence is not None else Decimal("1.0")
+            ),
+            rationale=rationale,
+            source=str(source),
+        )
+        adjacency.setdefault(edge.from_chapter_id, []).append(edge)
+    return adjacency
+
+
+def _strength(value: Decimal) -> str:
+    """路径置信度 → 强度分档（spec §5.5）。
+
+    `strong` ≥ 0.80 / `medium` 0.50~0.80 / `weak` < 0.50。
+    **在后端算**，前端只渲染 Tag——避免前后端两套阈值漂移。
+
+    边界：0.80 归 `strong`、0.50 归 `medium`（含端点）。
+    """
+    if value >= _STRENGTH_STRONG:
+        return "strong"
+    if value >= _STRENGTH_MEDIUM:
+        return "medium"
+    return "weak"
 
 
 def traverse(
@@ -269,13 +345,73 @@ def traverse(
     seeds: list[ImpactSeed],
     *,
     max_hops: int = 3,
+    titles: dict[int, str] | None = None,
 ) -> list[ImpactPath]:
-    """从种子出发做 BFS 扩散（**T195 实现**）。
+    """从种子出发做 BFS 扩散。
 
-    全局 visited（按 `chapter_id`）断环；`max_hops` 钳制 1~3；
-    路径置信度沿路连乘；同一章节被多条路径命中时保留置信度最高的那条。
+    **全局 visited**（按 `chapter_id`，spec plan §2.6 方案 A）：
+    首次到达即固定路径，后续不再展开。代价是可能错过一条置信度更高的次优路径——
+    这是「环路必须断开」的必然取舍（BFS 层序保证最先到达的路径跳数最少）。
+
+    `max_hops` **钳制在 1~3**（超出取边界值，不报错）。
+
+    **路径置信度 = 沿路连乘** `Π edge.confidence`（NULL 已在建表时视 1.0）。
+
+    `titles` 是「章节 id → 标题」映射，用于填 `from_chapter_title` /
+    `to_chapter_title`。**由调用方预先查好传入**——`traverse` 是纯函数
+    （不碰 session），标题查询是调用方的责任（T197 接口层查整个版本的章节，
+    一次查完传进来）。不传时标题为空串。
     """
-    raise NotImplementedError("T195：章节级 3 跳扩散")
+    hops_limit = max(1, min(int(max_hops), _MAX_HOPS_LIMIT))
+    known_titles: dict[int, str] = dict(titles or {})
+    for seed in seeds:
+        known_titles.setdefault(seed.chapter_id, seed.chapter_title)
+
+    # visited 从种子起算：种子自己算「已访问」，
+    # 否则 A→B→A 的环会把种子当新节点再展开一层。
+    visited: set[int] = {seed.chapter_id for seed in seeds}
+    # 同一章节被多条路径命中时保留置信度最高的那条（起点 → 终点）。
+    best: dict[tuple[int, int], ImpactPath] = {}
+
+    # 队列元素：(当前章节 id, 跳数, 路径置信度, 边链)
+    frontier: list[tuple[int, int, Decimal, tuple[ImpactEdge, ...]]] = [
+        (seed.chapter_id, 0, Decimal("1.0"), ()) for seed in seeds
+    ]
+
+    while frontier:
+        next_frontier: list[tuple[int, int, Decimal, tuple[ImpactEdge, ...]]] = []
+        for chapter_id, hops, confidence, chain in frontier:
+            if hops >= hops_limit:
+                continue
+            for edge in adjacency.get(chapter_id, ()):
+                target = edge.to_chapter_id
+                if target in visited:
+                    # 已访问 → 断环，不再展开（这是「不无限递归」的关键）。
+                    continue
+                visited.add(target)
+                new_confidence = confidence * edge.confidence
+                new_chain = chain + (edge,)
+                path = ImpactPath(
+                    from_chapter_id=chapter_id,
+                    from_chapter_title=known_titles.get(chapter_id, ""),
+                    to_chapter_id=target,
+                    to_chapter_title=known_titles.get(target, ""),
+                    hops=hops + 1,
+                    path_confidence=new_confidence,
+                    strength=_strength(new_confidence),
+                    chain=new_chain,
+                )
+                key = (chapter_id, target)
+                previous = best.get(key)
+                if previous is None or new_confidence > previous.path_confidence:
+                    best[key] = path
+                next_frontier.append((target, hops + 1, new_confidence, new_chain))
+        frontier = next_frontier
+
+    return sorted(
+        best.values(),
+        key=lambda item: (item.hops, item.to_chapter_id, item.from_chapter_id),
+    )
 
 
 def resolve_entities(

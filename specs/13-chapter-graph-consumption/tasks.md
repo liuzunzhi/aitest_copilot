@@ -408,6 +408,7 @@
     - BFS 层序；**全局 visited**（按 `chapter_id`）；`max_hops` 钳制 1~3
     - `path_confidence = Π edge.confidence`
     - 同一章节被多条路径命中 → 保留置信度最高的那条
+    - **章节标题由调用方通过 `titles=` 传入**（见 §6 第 15 条：`traverse` 保持纯函数）
   - `_strength(value) -> str`（`strong`/`medium`/`weak`）
   - **不按边来源做额外加权/折减**（spec §3.12.4）：`rule` / `manual` / `ai` 三种来源
     只要 `status='approved'` 就**同等参与**连乘
@@ -429,10 +430,10 @@
 ```
 
 **实跑核对点**：
-- [ ] 环路测试**不卡死**（全局 visited 生效）
-- [ ] `Decimal` 精度：断言用 `Decimal` 或 `approx`，不是裸 `== 0.68`
-- [ ] pending 边与 `mentions_entity` 边都产生 0 条路径
-- [ ] `max_hops=5` 被钳制到 3
+- [x] 环路测试**不卡死**（全局 visited 生效）
+- [x] `Decimal` 精度：断言用 `Decimal` 或 `approx`，不是裸 `== 0.68`
+- [x] pending 边与 `mentions_entity` 边都产生 0 条路径
+- [x] `max_hops=5` 被钳制到 3
 
 ---
 
@@ -829,7 +830,9 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | T194 | `pytest test_impact_seeds.py -v` | ✅ | **17 passed** | AC-301 + 草稿 / 手动 / 历史三通道的全部边界（无章节、unchanged、已采纳/丢弃、非法 id、跨版本、失败分析、优先级合并） |
 | T194 | `pytest tests/incremental tests/baselines` | ✅ | **617 passed** | 干净库串行，零回归（T193 的 600 + 本期 17） |
 | T194 | 后端全量 | ✅ | **1849 passed / 99 deselected / exit 0** | 基线 1832 + 本期 17；变异测试：把 `unchanged` 加进 `SEED_LABELS` → `test_ac_301` 立刻变红 |
-| T195 | `pytest test_impact_traverse.py -v` | | | |
+| T195 | `pytest test_impact_traverse.py -v` | ✅ | **22 passed** | AC-302~309 + 来源不加权 + 跨版本边不参与 + 钳制边界 |
+| T195 | `pytest tests/incremental tests/baselines` | ✅ | **639 passed** | 干净库串行，零回归（T194 的 617 + 本期 22） |
+| T195 | 后端全量 | ✅ | **1871 passed / 99 deselected / exit 0** | 基线 1849 + 本期 22；变异测试：① 放开 pending 边 → AC-305 红；② 去掉 visited 断环 → 环路 + 自环 2 条红 |
 | T196 | `pytest test_impact_entities.py -v` | | | |
 | T197 | `pytest test_impact_api.py -v` | | | |
 | T198 | `pytest test_impact_review.py -v` | | | |
@@ -864,3 +867,4 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | 12 | spec §7.1 第 3 条列了「5 处 head 断言」，tasks.md 正文只列了 4 个文件 | **5 处全改**（补上 T188 新建的 `test_new_drafts_migration.py`） | spec §7.1 的表格里本来就写了 5 处（含「新增 `test_new_drafts_migration.py`」），是 tasks.md 的文件清单漏了一处。首次全量回归因此红了 1 条（`test_migration_head_is_0033`），补改后 1832 全绿。**教训**：spec 已声明的清单要**逐条对**，不能凭印象数 |
 | 13 | T193 只要求「跑 alembic 往返」，没有结构复核手段 | **新增通用脚本 `scripts/check_migration.py`** + 验证约定 §3.6「迁移改写铁律」 | T193 实际踩了两个坑：① 渲染 DDL 的探针**误连业务库真执行**，把 `uk_iconclusions_unique` 删了（报 1091）；② `alter_column` 重置了列注释（静默漂移）。两者都不是「跑通迁移」能发现的，必须有**结构层**的复核。脚本按「列 / 索引名 / 新表」三种粒度匹配，只报本次目标的漂移——既有历史漂移（`chapter_title` 等）不误报，也不需要维护基线清单。已做变异测试（改坏注释 → 准确报红 → 恢复后转绿） |
 | 14 | T194 的 `_seed_chapters` 签名是 `(session, *, project_id, analysis_id, manual_chapter_ids, include_history)` | 改为 `(session, *, analysis, manual_chapter_ids=(), include_history=False)` | 种子提取需要 `document_version_id`（校验章节归属、查历史通道）和 `project_id`，两者都在 `analysis` 上。传 id 出去再查一遍不但多一次查询，还多一个「调用方可能传错 project_id」的失败面。T197 接口层本来就会先加载 `analysis`，直接传对象最自然 |
+| 15 | T195 的 `traverse(adjacency, seeds, max_hops)` | 增加可选形参 **`titles: dict[int, str] \| None = None`** | 路径要填 `from_chapter_title` / `to_chapter_title`，而**波及章节的标题**只能查 `document_chapters` 拿。`traverse` 是纯函数（不碰 session），标题查询是调用方的责任——初版实现曾在 `traverse` 里放了个「占位函数」去查库，那是坏设计（纯函数被破坏 + 占位函数迟早忘删）。改成调用方预查整个版本的章节、一次查完传进来：不破坏纯函数，且只有一次查询 |
