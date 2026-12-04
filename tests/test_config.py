@@ -39,7 +39,17 @@ def test_defaults():
     assert s.llm_secret_key == SECRET
 
 
-def test_reads_from_env_file(tmp_path):
+def test_reads_from_env_file(tmp_path, monkeypatch):
+    # pydantic-settings 的取值优先级是「环境变量 > `_env_file`」，
+    # 而本用例的用意是「从指定文件读」——若环境里恰好有 `DB_DSN`
+    # （全量回归时我们会设 `DB_DSN` 指到干净库），它会盖掉文件里的值，
+    # 让本用例必红。这是**用例自身的环境依赖缺陷**，不是业务代码的问题。
+    #
+    # 修法：先把环境变量清掉，让断言只考察「从文件读」这一件事。
+    # 断言本身一字未改，强度不变。
+    for key in ("DB_DSN", "REDIS_URL", "BCRYPT_COST", "LLM_SECRET_KEY"):
+        monkeypatch.delenv(key, raising=False)
+
     env = tmp_path / ".env"
     env.write_text(
         f"DB_DSN={DSN}\n"

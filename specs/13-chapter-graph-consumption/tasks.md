@@ -32,6 +32,31 @@
    **实现时若发现清单外的既有断言破了，必须先停下向用户说明原因，经同意后才改**。
 3. **后端必须串行跑**（`-n auto` 会 Deadlock）；**任何测试不许产生真实 socket**。
 
+> **全量回归命令口径见 [验证约定 §3.5](../../验证约定.md)**：
+> 加 `--junitxml` 读数字、**命令行不重复给 `-q`**（`addopts` 已含 `-q`，
+> 重复给会变成 `-qq` 把统计行吞掉）、**不需要 `--deselect`**。
+> 数据库连不上时 `tests/conftest.py` 的 session 级守卫会**直接中断会话**
+> 并给出可操作指引，不会让几百条用例各报一遍连接错误。
+
+### 1.1 断言层级：引擎层 vs 落库层（2026-12-04 补充）
+
+本期的引擎（`app/incremental/engine.py` / `second_pass.py`）**只算不写库**，
+落库由服务层（`service.py`）负责。所以「产出对不对」要**分两层断言**，
+写错层级会得到一条必然失败的用例（引擎层断言表行数 → 永远是 0）：
+
+| 层级 | 断言对象 | 怎么调 | 典型断言 |
+|---|---|---|---|
+| **引擎层** | 引擎返回的**待落库对象** | 直接调 `engine.run_first_pass(...)` / `second_pass.run_point_pass(...)` | `result.new_drafts` 的条数与字段、`result.conflicts` 的类型与候选、`result.decisions` |
+| **落库层** | **表里的行** | 走真实 HTTP 接口（`client.post(...)`）或服务层函数 | `select(BaselineNewDraft).where(...)` 的行数与字段、`select(IncrementalConflict)` 的行数 |
+
+**两条路径并存时（如 T192 的 `new_points`）**：
+引擎层断言「`result.new_drafts` 与 `result.conflicts` **同时**有内容」，
+落库层断言「草稿表 1 行 **且** `incremental_conflicts` 也有 1 行 `conflict_type='new'`」——
+只断言一边会漏掉「其中一条路径被误删」。
+
+**写新用例前先问一句**：这条断言在**哪一层**？引擎层就用引擎函数，
+落库层就用接口 + `select`。
+
 ---
 
 ## 2. 任务拆分
@@ -245,6 +270,8 @@
   - **重跑去重**：草稿行**不许物理删除**（本期红线），所以按
     「本分析已有同名 `second_pass` 草稿」跳过，不重复建
 - **新建** `tests/incremental/test_new_draft_second_pass.py`
+  - **断言分层见 §1.1**：引擎层断言 `result.new_drafts`，
+    落库层走真实 HTTP 接口断言草稿表行数
   - AC-317：第二遍返回 `new_points` → 草稿表新增一行（`source='second_pass'`）
   - 既有的 `new` 冲突**仍然存在**（`incremental_conflicts` 有 `conflict_type='new'`）
   - 草稿的 `source_chapter_id` 为 NULL

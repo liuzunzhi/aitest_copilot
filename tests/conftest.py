@@ -1,5 +1,6 @@
 """测试公共夹具。"""
 
+import os
 from collections.abc import Iterator
 
 import pytest
@@ -10,6 +11,70 @@ from sqlalchemy.orm import Session
 from app.common.db import get_db, get_engine
 from app.main import app as fastapi_app
 from app.models.llm import LLMProviderConfig
+
+
+def _diagnose_db_unreachable(exc: Exception) -> str:
+    """把连接失败翻译成「下一步该做什么」。
+
+    容器没起、库不存在、密码不对，症状都是「连不上」，但修法完全不同——
+    直接把原始异常抛给使用者，等于让 TA 自己猜。
+
+    **MySQL 的错误码要分清**（这是本函数最容易写错的地方）：
+    - `1044 / 42000` "Access denied for user 'x' to database 'y'" → **库不存在**
+      （或该账号对这个库没有权限）；
+    - `1045 / 28000` "Access denied for user 'x' (using password: YES)" → **密码不对**。
+    两者都是 "Access denied"，靠有没有 `to database` / `using password` 区分。
+    """
+    text = str(exc)
+    if "Unknown database" in text or "to database" in text:
+        return (
+            "MySQL 服务在跑，但**目标库不存在**（或当前账号对该库没有权限）。\n"
+            "  修法：① 确认 DSN 里的库名拼写；"
+            "② 建库后 `alembic upgrade head`。\n"
+            f"  原始错误：{text}"
+        )
+    if "Access denied" in text:
+        return (
+            "MySQL 服务在跑，但**账号或密码不对**。\n"
+            f"  修法：核对 DSN 里的用户名 / 密码（原始错误：{text}）"
+        )
+    return (
+        "**MySQL 连不上**——最常见的原因是 Docker Desktop 没启动、容器没起来。\n"
+        "  修法：① 启动 Docker Desktop；② `docker ps` 确认 aitest-mysql 在跑；\n"
+        "        ③ 起不来就 `docker start aitest-mysql`；\n"
+        "        ④ 仍不通则核对 DB_DSN 里的 host / port / 库名。\n"
+        f"  原始错误：{text}"
+    )
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _require_database() -> None:
+    """session 级守卫：**数据库连不上就立刻中断整个会话**。
+
+    为什么要这个守卫：MySQL 容器没启动时，几百条用例会**各报一遍**
+    `Can't connect to MySQL server on '127.0.0.1'`——看着像几百个代码问题，
+    实际只有一个环境问题。加了这个守卫之后，「环境坏」和「代码坏」
+    在第一秒就分得清清楚楚。
+
+    **用 `pytest.exit` 而不是抛异常**：抛异常会让 pytest 把每条用例都报成
+    setup error（又回到「几百条红」）；`pytest.exit` 直接结束会话，
+    只留一条说明。
+
+    需要在**不连数据库**的环境跑用例时（例如只跑 `tests/test_config.py`），
+    设 `SKIP_DB_PRECHECK=1` 跳过本守卫。
+    """
+    if os.getenv("SKIP_DB_PRECHECK") == "1":
+        return
+    try:
+        connection = get_engine().connect()
+    except Exception as exc:  # noqa: BLE001 - 这里要翻译成可操作的指引
+        pytest.exit(
+            "\n[环境] 数据库不可用，已中断本次测试会话。\n"
+            f"{_diagnose_db_unreachable(exc)}\n",
+            returncode=1,
+        )
+    else:
+        connection.close()
 
 
 @pytest.fixture
