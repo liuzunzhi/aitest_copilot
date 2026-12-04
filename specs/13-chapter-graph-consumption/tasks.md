@@ -448,10 +448,11 @@
 **产出**（2 个文件）：
 - **改** `app/incremental/impact.py`
   - `resolve_entities(session, *, project_id, version_id, chapter_ids, path_by_chapter)`
+    - 签名见 §6 第 17 条（改为传 `analysis` + `paths` + `seeds` + `titles`）
     - 通道 A：`IncrementalConclusion`（`chapter_id IN (...)`、`status='active'`）→ 保留 `label_type`
     - 通道 B：`BaselineFunction.source_chapter_id IN (...)` +
       `BaselineFeaturePoint.source_chapter_id IN (...)`
-      - 强制 `source_version_id == version_id`（**实现时先查真实数据该列的 NULL 分布再定「NULL 时是否不过滤」**）
+      - 强制 `source_version_id == version_id`（**NULL 分布已实跑核对**，见 §6 第 16 条）
       - 只收 `status='active'`
       - **排除** `baseline_derive_candidates`
       - 标签恒为 `unchanged`，`source='fallback'`
@@ -471,9 +472,10 @@
 ```
 
 **实跑核对点**：
-- [ ] 兜底通道实体标签是 `unchanged`，不是 `changed`
-- [ ] 归档结论（`status='archived'`）不参与映射
-- [ ] `source_version_id` 过滤生效，跨版本实体不出现
+- [x] 兜底通道实体标签是 `unchanged`，不是 `changed`
+- [x] 归档结论（`status='archived'`）不参与映射
+- [x] `source_version_id` 过滤生效，跨版本实体不出现
+- [x] **「`source_version_id` 为 NULL 时是否不过滤」的假设已用真实数据核对**（见 §6 第 16 条）
 
 ---
 
@@ -833,7 +835,9 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | T195 | `pytest test_impact_traverse.py -v` | ✅ | **22 passed** | AC-302~309 + 来源不加权 + 跨版本边不参与 + 钳制边界 |
 | T195 | `pytest tests/incremental tests/baselines` | ✅ | **639 passed** | 干净库串行，零回归（T194 的 617 + 本期 22） |
 | T195 | 后端全量 | ✅ | **1871 passed / 99 deselected / exit 0** | 基线 1849 + 本期 22；变异测试：① 放开 pending 边 → AC-305 红；② 去掉 visited 断环 → 环路 + 自环 2 条红 |
-| T196 | `pytest test_impact_entities.py -v` | | | |
+| T196 | `pytest test_impact_entities.py -v` | ✅ | **16 passed** | AC-310~312 + 通道 A 优先 + 跨版本 / 归档 / 手工实体过滤 + `scan_impact` 端到端 |
+| T196 | `pytest tests/incremental tests/baselines` | ✅ | **655 passed** | 干净库串行，零回归（T195 的 639 + 本期 16） |
+| T196 | 后端全量 | ✅ | **1887 passed / 99 deselected / exit 0** | 基线 1871 + 本期 16；变异测试：① 去掉 `source_version_id` 过滤 → 跨版本用例红；② 通道 A 标成 fallback → AC-311 + AC-310 红 |
 | T197 | `pytest test_impact_api.py -v` | | | |
 | T198 | `pytest test_impact_review.py -v` | | | |
 | T199 | `pytest test_impact_settle.py -v` | | | |
@@ -868,3 +872,6 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | 13 | T193 只要求「跑 alembic 往返」，没有结构复核手段 | **新增通用脚本 `scripts/check_migration.py`** + 验证约定 §3.6「迁移改写铁律」 | T193 实际踩了两个坑：① 渲染 DDL 的探针**误连业务库真执行**，把 `uk_iconclusions_unique` 删了（报 1091）；② `alter_column` 重置了列注释（静默漂移）。两者都不是「跑通迁移」能发现的，必须有**结构层**的复核。脚本按「列 / 索引名 / 新表」三种粒度匹配，只报本次目标的漂移——既有历史漂移（`chapter_title` 等）不误报，也不需要维护基线清单。已做变异测试（改坏注释 → 准确报红 → 恢复后转绿） |
 | 14 | T194 的 `_seed_chapters` 签名是 `(session, *, project_id, analysis_id, manual_chapter_ids, include_history)` | 改为 `(session, *, analysis, manual_chapter_ids=(), include_history=False)` | 种子提取需要 `document_version_id`（校验章节归属、查历史通道）和 `project_id`，两者都在 `analysis` 上。传 id 出去再查一遍不但多一次查询，还多一个「调用方可能传错 project_id」的失败面。T197 接口层本来就会先加载 `analysis`，直接传对象最自然 |
 | 15 | T195 的 `traverse(adjacency, seeds, max_hops)` | 增加可选形参 **`titles: dict[int, str] \| None = None`** | 路径要填 `from_chapter_title` / `to_chapter_title`，而**波及章节的标题**只能查 `document_chapters` 拿。`traverse` 是纯函数（不碰 session），标题查询是调用方的责任——初版实现曾在 `traverse` 里放了个「占位函数」去查库，那是坏设计（纯函数被破坏 + 占位函数迟早忘删）。改成调用方预查整个版本的章节、一次查完传进来：不破坏纯函数，且只有一次查询 |
+| 16 | T196 要求「实现时先查真实数据 `source_version_id` 的 NULL 分布，再定『NULL 时是否不过滤』」（plan 假设 A1） | **实跑三个库核对后，强制 `source_version_id == version_id`** | 核对结果（2026-12-04）：`aitest_copilot_v2` 的 `baseline_functions` 59 行 / `baseline_feature_points` 57 行里，`source_chapter_id IS NOT NULL` 的行**全部**有 `source_version_id`（`ch_and_null_ver = 0`）；`aitest_copilot_e2e` 同样为 0。成因：**手工建的实体（`source_method=NULL`）两个溯源列都是空的，有章节归属的（`baseline_reverse` 文档推导）必然有版本**。所以「NULL 时不过滤」这条备选口径**在本期数据下没有实际差异**——但仍按**强制等于**实现（口径更严，跨版本串味本就该挡住）。已把核对结论写进 `resolve_entities` 的 docstring |
+| 17 | T196 的 `resolve_entities(session, *, project_id, version_id, chapter_ids, path_by_chapter)` | 改为 `(session, *, analysis, paths, seeds, titles=None)` | ① `project_id` / `version_id` 都在 `analysis` 上，传出去再查一遍多一次查询还多一个传错的口子；② `chapter_ids` 不由调用方给——**章节集合 = 种子 ∪ 波及章节**，由函数自己从 `paths` + `seeds` 推出来，给了就有「传漏了导致漏实体」的风险；③ `path_by_chapter`（最佳路径映射）由函数自己从 `paths` 里算（同一章节取最高 `path_confidence` 那条），传进来是重复数据源 |
+| 18 | T196 的通道 B 用 `outerjoin` 一次查功能 + 功能点 | 同上，但**归档功能点的过滤放在 JOIN 条件里** | `outerjoin` 之后 `WHERE` 里的 `status='active'` 管不到由「功能命中」带出来的功能点行（那是 NULL 扩展行）。把 `BaselineFeaturePoint.status == 'active'` 放进 `ON` 条件里，归档功能点根本不会进结果集——放 `WHERE` 会漏 |

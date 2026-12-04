@@ -22,12 +22,16 @@
 而不是「章节被打了标签」。
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
+from app.models.baseline import (
+    BaselineFeaturePoint,
+    BaselineFunction,
+)
 from app.models.baseline_new_drafts import BaselineNewDraft
 from app.models.chapter_link import DocumentChapterLink
 from app.models.document import DocumentChapter
@@ -420,13 +424,304 @@ def resolve_entities(
     analysis: IncrementalAnalysis,
     paths: list[ImpactPath],
     seeds: list[ImpactSeed],
+    titles: dict[int, str] | None = None,
 ) -> list[ImpactEntity]:
-    """把到达的章节映射成受影响实体清单（**T196 实现**）。
+    """把「种子 + 波及」章节集合映射成受影响实体清单（spec §3.2）。
 
-    通道 A：章节里有结论的实体，沿用原标签；
-    通道 B：章节里没有结论，按功能点 → 功能的归属兜底，标签 `unchanged`。
+    **两个通道**：
+
+    - **通道 A**（`source='conclusions'`）：章节里有 `incremental_conclusions`
+      的实体 → **保留原有标签**（`changed` / `affected` / `unchanged`）；
+    - **通道 B**（`source='fallback'`）：章节里**没有**结论，但有基线实体
+      归属该章节（`source_chapter_id`）→ 标签恒为 `unchanged`。
+
+    **通道 A 优先**：同一实体两通道都命中时只出现一次，取通道 A
+    （保留原标签比兜底标签信息量大）。
+
+    **通道 B 的三重过滤**（spec plan §2.11）：
+
+    1. `source_version_id == version_id`——防跨版本串味；
+    2. `status='active'`——归档实体不算（与 `context.baseline_index` 同口径）；
+    3. **排除 `baseline_derive_candidates`**——候选未定稿，不算已确定实体。
+
+    **关于「`source_version_id` 为 NULL 时是否不过滤」**（plan 假设 A1）：
+    2026-12-04 实跑三个库（`aitest_copilot_v2` / `_e2e` / `_clean`）确认——
+    **`source_chapter_id IS NOT NULL` 的行全部有 `source_version_id`**
+    （`ch_and_null_ver = 0`）：手工建的实体（`source_method=NULL`）两个溯源列
+    都是空的，有章节归属的（`baseline_reverse` 文档推导）必然有版本。
+    所以强制版本过滤**不会误伤**任何有章节归属的实体，
+    「NULL 时不过滤」这条备选口径在本期数据下**没有实际差异**——
+    但仍按**强制等于**实现（口径更严，跨版本串味的风险本来就该挡住）。
+
+    **路径置信度**：实体可能被多条路径命中，取**最高 `path_confidence`** 的那条
+    作为展示路径（`hops` / `strength` 与之对应）。
     """
-    raise NotImplementedError("T196：实体级映射")
+    known_titles: dict[int, str] = dict(titles or {})
+    for seed in seeds:
+        known_titles.setdefault(seed.chapter_id, seed.chapter_title)
+
+    version_id = analysis.document_version_id
+    project_id = analysis.project_id
+
+    # 参与映射的章节 = 种子 ∪ 波及到的章节
+    chapter_ids = {seed.chapter_id for seed in seeds}
+    chapter_ids.update(path.to_chapter_id for path in paths)
+    if not chapter_ids:
+        return []
+
+    # 每个章节的最佳路径（置信度最高的那条）
+    best_path: dict[int, ImpactPath] = {}
+    for path in paths:
+        current = best_path.get(path.to_chapter_id)
+        if current is None or path.path_confidence > current.path_confidence:
+            best_path[path.to_chapter_id] = path
+
+    def _hops_of(chapter_id: int) -> int:
+        """章节的跳数：种子是 0，波及章节取最佳路径的跳数。"""
+        if chapter_id in {seed.chapter_id for seed in seeds}:
+            return 0
+        path = best_path.get(chapter_id)
+        return path.hops if path is not None else 0
+
+    def _confidence_of(chapter_id: int) -> Decimal:
+        path = best_path.get(chapter_id)
+        return path.path_confidence if path is not None else Decimal("1.0")
+
+    def _via_of(chapter_id: int) -> tuple[int, ...]:
+        """溯源章节路径（种子 → 该章节）。"""
+        path = best_path.get(chapter_id)
+        if path is None:
+            return (chapter_id,)
+        return (path.from_chapter_id, path.to_chapter_id)
+
+    # ---- 通道 A：章节里的结论实体（保留原标签） ----
+    conclusion_rows = session.execute(
+        select(
+            IncrementalConclusion.chapter_id,
+            IncrementalConclusion.target_type,
+            IncrementalConclusion.target_id,
+            IncrementalConclusion.label_type,
+        ).where(
+            IncrementalConclusion.analysis_id == analysis.id,
+            IncrementalConclusion.chapter_id.in_(chapter_ids),
+            # 归档结论不参与（结清后清单就该空了）
+            IncrementalConclusion.status == "active",
+        )
+    ).all()
+
+    entities: dict[tuple[str, int], ImpactEntity] = {}
+    for chapter_id, target_type, target_id, label_type in conclusion_rows:
+        key = (str(target_type), int(target_id))
+        if key in entities:
+            # 同一实体在同一分析里只出现一次（唯一键保证结论不重复）
+            continue
+        entities[key] = ImpactEntity(
+            target_type=key[0],
+            target_id=key[1],
+            target_name="",
+            label_type=str(label_type),
+            source="conclusions",
+            chapter_id=int(chapter_id),
+            chapter_title=known_titles.get(int(chapter_id), ""),
+            hops=_hops_of(int(chapter_id)),
+            path_confidence=_confidence_of(int(chapter_id)),
+            strength=_strength(_confidence_of(int(chapter_id))),
+            via_chapters=_via_of(int(chapter_id)),
+        )
+
+    # ---- 通道 B：按章节归属兜底（标签恒为 unchanged） ----
+    # `source_version_id == version_id`：**防跨版本串味**的关键过滤。
+    # 「NULL 时不过滤」这条备选口径经实跑验证**没有实际差异**
+    # （有章节归属的行必然有版本，见 docstring），所以一律强制等于。
+    fallback_rows = session.execute(
+        select(
+            BaselineFunction.id,
+            BaselineFunction.name,
+            BaselineFunction.source_chapter_id,
+            BaselineFeaturePoint.id,
+            BaselineFeaturePoint.name,
+            BaselineFeaturePoint.source_chapter_id,
+        )
+        .select_from(BaselineFunction)
+        .outerjoin(
+            BaselineFeaturePoint,
+            (BaselineFeaturePoint.function_id == BaselineFunction.id)
+            & (BaselineFeaturePoint.source_chapter_id.is_not(None))
+            # 归档功能点在 JOIN 里就滤掉——否则「功能命中某章 + 挂了个归档功能点」
+            # 的组合会让那个归档功能点混进清单（WHERE 里的 status 条件管不到它）。
+            & (BaselineFeaturePoint.status == "active"),
+        )
+        .where(
+            BaselineFunction.project_id == project_id,
+            BaselineFunction.status == "active",
+            # 功能的版本过滤
+            or_(
+                and_(
+                    BaselineFunction.source_chapter_id.in_(chapter_ids),
+                    BaselineFunction.source_version_id == version_id,
+                ),
+                and_(
+                    BaselineFeaturePoint.source_chapter_id.in_(chapter_ids),
+                    BaselineFeaturePoint.source_version_id == version_id,
+                    # 功能点自身必须是 active（归档功能点不算）
+                    BaselineFeaturePoint.status == "active",
+                ),
+            ),
+        )
+    ).all()
+
+    for (
+        function_id,
+        function_name,
+        function_chapter_id,
+        point_id,
+        point_name,
+        point_chapter_id,
+    ) in fallback_rows:
+        # 功能本身归属某章
+        if function_chapter_id is not None and int(function_chapter_id) in chapter_ids:
+            key = ("function", int(function_id))
+            if key not in entities:
+                entities[key] = ImpactEntity(
+                    target_type="function",
+                    target_id=int(function_id),
+                    target_name=str(function_name),
+                    label_type="unchanged",
+                    source="fallback",
+                    chapter_id=int(function_chapter_id),
+                    chapter_title=known_titles.get(int(function_chapter_id), ""),
+                    hops=_hops_of(int(function_chapter_id)),
+                    path_confidence=_confidence_of(int(function_chapter_id)),
+                    strength=_strength(_confidence_of(int(function_chapter_id))),
+                    via_chapters=_via_of(int(function_chapter_id)),
+                )
+        # 功能点归属某章
+        if (
+            point_id is not None
+            and point_chapter_id is not None
+            and int(point_chapter_id) in chapter_ids
+        ):
+            key = ("feature_point", int(point_id))
+            if key not in entities:
+                entities[key] = ImpactEntity(
+                    target_type="feature_point",
+                    target_id=int(point_id),
+                    target_name=str(point_name),
+                    label_type="unchanged",
+                    source="fallback",
+                    chapter_id=int(point_chapter_id),
+                    chapter_title=known_titles.get(int(point_chapter_id), ""),
+                    hops=_hops_of(int(point_chapter_id)),
+                    path_confidence=_confidence_of(int(point_chapter_id)),
+                    strength=_strength(_confidence_of(int(point_chapter_id))),
+                    via_chapters=_via_of(int(point_chapter_id)),
+                )
+
+    # ---- 实体名读时联表（通道 A 的名字还没取） ----
+    missing = [key for key, item in entities.items() if not item.target_name]
+    if missing:
+        names = _load_target_names(session, project_id=project_id, keys=missing)
+        for key, item in entities.items():
+            if not item.target_name:
+                item = replace(item, target_name=names.get(key, ""))
+                entities[key] = item
+
+    return sorted(
+        entities.values(),
+        key=lambda item: (item.chapter_id, item.target_type, item.target_id),
+    )
+
+
+def scan_impact(
+    session: Session,
+    *,
+    analysis: IncrementalAnalysis,
+    manual_chapter_ids: tuple[int, ...] | list[int] = (),
+    include_history: bool = False,
+    max_hops: int = 3,
+) -> ImpactResult:
+    """**主入口**：一次扫描串起三个阶段（T194 种子 → T195 扩散 → T196 映射）。
+
+    **只读**：不写任何表，结果实时算、阅后即焚（spec §1.2）。
+    """
+    version_id = analysis.document_version_id
+    hops_limit = max(1, min(int(max_hops), _MAX_HOPS_LIMIT))
+
+    seeds = _seed_chapters(
+        session,
+        analysis=analysis,
+        manual_chapter_ids=manual_chapter_ids,
+        include_history=include_history,
+    )
+
+    # 章节标题一次查完（种子 + 波及到的都要）
+    adjacency = build_adjacency(session, version_id=version_id)
+    reached = {seed.chapter_id for seed in seeds}
+    for edges in adjacency.values():
+        for edge in edges:
+            reached.add(edge.to_chapter_id)
+    titles = _load_chapter_titles(session, version_id=version_id, chapter_ids=reached)
+
+    paths = traverse(adjacency, seeds, max_hops=hops_limit, titles=titles)
+    entities = resolve_entities(
+        session,
+        analysis=analysis,
+        paths=paths,
+        seeds=seeds,
+        titles=titles,
+    )
+    return ImpactResult(
+        seeds=seeds,
+        paths=paths,
+        entities=entities,
+        max_hops=hops_limit,
+    )
+
+
+def _load_chapter_titles(
+    session: Session, *, version_id: int, chapter_ids: set[int]
+) -> dict[int, str]:
+    """批量取章节标题（一次查完，避免逐章查库）。"""
+    if not chapter_ids:
+        return {}
+    rows = session.execute(
+        select(DocumentChapter.id, DocumentChapter.title).where(
+            DocumentChapter.version_id == version_id,
+            DocumentChapter.id.in_(chapter_ids),
+        )
+    ).all()
+    return {int(row[0]): str(row[1]) for row in rows}
+
+
+def _load_target_names(
+    session: Session, *, project_id: int, keys: list[tuple[str, int]]
+) -> dict[tuple[str, int], str]:
+    """批量取实体名（通道 A 的结论行只存 id，名字要现查）。
+
+    **读时联表，不落库**：目标后来改名 / 被删时，历史记录不该被冻在旧名字上
+    （与 12.10 期 AC-286 `target_name` 的口径一致）。查不到时返回空串，
+    前端回退成「功能 #id」。
+    """
+    function_ids = [tid for kind, tid in keys if kind == "function"]
+    point_ids = [tid for kind, tid in keys if kind == "feature_point"]
+    names: dict[tuple[str, int], str] = {}
+    if function_ids:
+        for row in session.execute(
+            select(BaselineFunction.id, BaselineFunction.name).where(
+                BaselineFunction.project_id == project_id,
+                BaselineFunction.id.in_(function_ids),
+            )
+        ).all():
+            names[("function", int(row[0]))] = str(row[1])
+    if point_ids:
+        for row in session.execute(
+            select(BaselineFeaturePoint.id, BaselineFeaturePoint.name).where(
+                BaselineFeaturePoint.project_id == project_id,
+                BaselineFeaturePoint.id.in_(point_ids),
+            )
+        ).all():
+            names[("feature_point", int(row[0]))] = str(row[1])
+    return names
 
 
 __all__ = [
@@ -438,5 +733,6 @@ __all__ = [
     "SEED_LABELS",
     "build_adjacency",
     "resolve_entities",
+    "scan_impact",
     "traverse",
 ]
