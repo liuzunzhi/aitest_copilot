@@ -59,6 +59,9 @@ ANALYSIS_STATUSES = ("pending", "running", "succeeded", "failed")
 SPLIT_GRANULARITIES = ("chapter",)
 TARGET_TYPES = ("function", "feature_point")
 CONCLUSION_LABEL_TYPES = ("changed", "affected", "unchanged")
+# 13 期 T193：结论行的归档状态。`archived` = 本轮已结清（**行仍在**，可查）。
+# 唯一键含这一列，归档行与后续重跑产生的新行才能共存（spec §4.2 / F11）。
+CONCLUSION_STATUSES = ("active", "archived")
 SECOND_PASS_STATUSES = ("running", "succeeded", "failed")
 DECISION_TYPES = ("changed", "affected", "unchanged")
 CONFLICT_TYPES = ("conflict", "possible_impact", "new")
@@ -236,13 +239,16 @@ class IncrementalConclusion(Base):
         ForeignKeyConstraint(
             ["chapter_id"], ["document_chapters.id"], name="fk_iconclusions_chapter"
         ),
-        # 同一次分析里，同一章节对同一目标的结论只留一条
+        # 同一次分析里，同一章节对同一目标的结论只留一条。
+        # **含 `status`**（13 期 T193）：结清时结论行**归档而不删除**，
+        # 归档后重跑要能再写一行新的——四列唯一键会让两者撞 1062。
         Index(
             "uk_iconclusions_unique",
             "analysis_id",
             "chapter_id",
             "target_type",
             "target_id",
+            "status",
             unique=True,
         ),
         Index("idx_iconclusions_analysis", "analysis_id"),
@@ -254,6 +260,10 @@ class IncrementalConclusion(Base):
         CheckConstraint(
             "label_type IN ('changed','affected','unchanged')",
             name="ck_iconclusions_label_type",
+        ),
+        CheckConstraint(
+            "status IN ('active','archived')",
+            name="ck_iconclusions_status",
         ),
         _TABLE_OPTS,
     )
@@ -271,6 +281,13 @@ class IncrementalConclusion(Base):
     label_type: Mapped[str] = mapped_column(String(16), nullable=False)
     confidence: Mapped[Decimal | None] = mapped_column(DECIMAL(3, 2), nullable=True)
     rationale: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    # 13 期 T193：`active` 有效 / `archived` 已归档（结清后归档，**行仍在**）。
+    status: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        server_default=text("'active'"),
+        comment="结论状态：active 有效 / archived 已归档（结清后归档，行仍在）",
+    )
     created_at: Mapped[datetime] = mapped_column(
         DATETIME(fsp=3), nullable=False, server_default=text("CURRENT_TIMESTAMP(3)")
     )
@@ -467,6 +484,7 @@ __all__ = [
     "APPLIED_LABEL_TYPES",
     "APPLY_STATUSES",
     "CONCLUSION_LABEL_TYPES",
+    "CONCLUSION_STATUSES",
     "CONFLICT_STATUSES",
     "CONFLICT_TYPES",
     "DECISION_TYPES",

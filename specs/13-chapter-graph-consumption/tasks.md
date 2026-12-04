@@ -300,16 +300,17 @@
 **背景**（spec §4.2 / F11）：唯一键 `uk_iconclusions_unique(analysis_id, chapter_id, target_type, target_id)`
 让「归档而不删除」与「后续重跑产生新行」撞键。
 
-**产出**（3 个文件）：
+**产出**（8 个文件；5 处 head 断言分散在 5 个文件里，**必须与迁移同提交**才跑绿）：
 - **新建** `migrations/versions/0034_incremental_conclusion_archive.py`
   - `revision="0034"` / `down_revision="0033"`
   - upgrade：`add_column(status, server_default='active')` →
-    `drop_constraint(uk_iconclusions_unique)` → `create_unique_constraint(五列)` →
+    `drop_index(uk_iconclusions_unique)` → `create_unique_constraint(五列)` →
     `create_check_constraint(ck_iconclusions_status)` → `alter_column(nullable=False)`
-  - downgrade：`drop_constraint(CHECK)` → `drop_constraint + create_unique_constraint(四列)` →
+  - downgrade：`drop_constraint(CHECK)` → `drop_index + create_unique_constraint(四列)` →
     **`DELETE FROM incremental_conclusions WHERE status='archived'`**（必须先删）→
     `alter_column(nullable=True)` → `drop_column(status)`
   - docstring 写清「为什么改唯一键」与「downgrade 为什么删数据」
+  - **两处 `alter_column` 都要重复给 `comment`**（见下方「实施中调整」第 9 条）
 - **改** `app/models/incremental.py`
   - 加 `CONCLUSION_STATUSES = ("active", "archived")` 常量
   - `ck_iconclusions_status` CHECK
@@ -321,28 +322,32 @@
   - `ck_iconclusions_status` 拒绝非法值（3819）
   - 同键不同 `status` 可共存
   - **归档后重跑不撞键**（对应 plan §8 坑 1）
+  - 同键**同** `status` 仍撞 1062（唯一键没被削弱）
 
-**同时更新既有 head 断言**（spec §7.1 第 3 条，4 个文件）：
+**同时更新既有 head 断言**（spec §7.1 第 3 条，**5 处 / 5 个文件**）：
 - `tests/baselines/test_structured_description.py:86-91`
 - `tests/process_baselines/test_migration.py:212-217`
 - `tests/incremental/test_chapter_link_migration.py:46-51`
 - `tests/incremental/test_chapter_link_review_migration.py:152-157`
+- `tests/baselines/test_new_drafts_migration.py:204-209`（T188 新建的文件，也断言 head）
 
-> 这 4 处**只改 `"0032"` → `"0034"` 一行**，断言强度不变。
+> 这 5 处**只改 `"0033"` → `"0034"` 一行**，断言强度不变。
 
 **验证命令**：
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests\incremental\test_incremental_conclusion_archive.py -v
-.\.venv\Scripts\python.exe -m pytest tests\incremental\test_models.py tests\incremental\test_chapter_link_migration.py tests\incremental\test_chapter_link_review_migration.py tests\baselines\test_structured_description.py tests\process_baselines\test_migration.py -v
+.\.venv\Scripts\python.exe -m pytest tests\incremental\test_models.py tests\incremental\test_chapter_link_migration.py tests\incremental\test_chapter_link_review_migration.py tests\baselines\test_structured_description.py tests\baselines\test_new_drafts_migration.py tests\process_baselines\test_migration.py -v
 .\.venv\Scripts\python.exe -m alembic upgrade head
 .\.venv\Scripts\python.exe -m alembic downgrade -1
 .\.venv\Scripts\python.exe -m alembic upgrade head
 ```
 
 **实跑核对点**：
-- [ ] `status` 列存在且默认 `'active'`
-- [ ] downgrade → upgrade 往返无报错（先删 archived 行生效）
-- [ ] `test_conclusion_unique_per_target`（既有，:184-194）**仍绿**——约束名未变
+- [x] `status` 列存在且默认 `'active'`
+- [x] downgrade → upgrade 往返无报错（先删 archived 行生效）
+- [x] `test_conclusion_unique_per_target`（既有，:184-194）**仍绿**——约束名未变
+- [x] **`alembic check` 对本期两项零漂移**（`status` 列注释 + `uk_iconclusions_unique` 五列）
+- [x] **downgrade 确实删掉 `status='archived'` 的行**（造一条 archived + 一条 active 同四列键，验证只删 archived 那条）
 
 ---
 
@@ -812,7 +817,11 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | T192 | `pytest test_new_draft_second_pass.py -v` | ✅ | **6 passed** | AC-317：草稿落库 / `new` 冲突并存 / 章节为 NULL / 文档继承 / 同名去重 / 重跑不重复建 |
 | T192 | `pytest tests/incremental tests/baselines` | ✅ | **590 passed** | 干净库，串行，零回归（T191 的 584 + 本期新增 6 条） |
 | T192 | 后端全量（干净库，串行，deselect `test_config::test_reads_from_env_file`） | ✅ | **1821 passed / 1 deselected** | 基线 1768 + 13 期累计 53 条；唯一 deselect 是 12.10 期已登记的环境依赖缺陷 |
-| T193 | `pytest test_incremental_conclusion_archive.py -v` | | | |
+| T193 | `pytest test_incremental_conclusion_archive.py -v` | ✅ | **10 passed** | head `0034` / status 列默认 active / CHECK 拒非法值 / 同键异 status 共存 / 同键同 status 仍撞 1062 / 归档后重跑不撞键 |
+| T193 | `pytest test_models.py + 4 个 head 断言文件` | ✅ | **60 passed** | 含 `test_conclusion_unique_per_target`（约束名未变，仍绿） |
+| T193 | `alembic upgrade/downgrade/upgrade`（两库） | ✅ | head `0034` | `aitest_copilot_clean` + `aitest_copilot_v2` 往返干净；downgrade 实测**只删 archived 行、保留 active 行** |
+| T193 | `alembic check` | ✅ | 本期两项零漂移 | `status` 列注释 + `uk_iconclusions_unique` 五列均无漂移；剩余条目是既有表的历史漂移（与 T188 同口径） |
+| T193 | 后端全量（干净库，串行） | ✅ | **1832 passed / 99 deselected / exit 0** | 基线 1822 + 本期 10 条；**零 deselect**（§3.5 新口径） |
 | T194 | `pytest test_impact_seeds.py -v` | | | |
 | T195 | `pytest test_impact_traverse.py -v` | | | |
 | T196 | `pytest test_impact_entities.py -v` | | | |
@@ -844,3 +853,6 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | 7 | T191 产出「4 个文件」，只改 `test_discards.py` 一处 `new` 断言（spec §7.1 第 1 条） | **7 个文件**：额外改 `test_match_guard.py` / `test_llm_json_fallback.py` / `test_conclusion_target_name.py` 三处 | 实跑发现 3 个测试函数**隐式依赖**「`new` 进 `discarded`」：`test_new_label_still_wins_over_guards`、`test_ac_120_first_pass_discards_still_work`（已更名 `…judgement_still_works`）、`test_ac_288_discarded_rows_carry_target_name` 的造数。均**先停下报备、经用户同意**后按最小改法同步（意图不变，只改「进草稿」这一事实）。因断言与实现必须同提交才跑绿，本 Task 单提交 7 文件，**超出「单个 Task ≤ 5 文件」**，属同因连带、无法拆分（拆开必有红提交） |
 | 8 | T191 只写「`suspected_target_*` + 章节」 | 草稿**同时**带 `entity_type` / `name` / `description`（取基线索引当前值）、`confidence` / `rationale` | `baseline_new_drafts.name` 是 NOT NULL，`create_draft` 的 payload 必须有名字；模型不返回名字，而 `new` 的 `target_id` 指向**已存在**实体，索引里正好有当前名称与描述——取它比留空更利于人工判断是否采纳 |
 | 9 | T192 只说「同时产草稿对象」，没说去重口径 | 草稿**按名字去重**（同名只一条，理由保留第一条）+ **重跑不重复建** | 两个坑：① 冲突队列里同名新增本来就只留一条，草稿列表里出现两条会让用户以为有两个新实体，采纳第二条还会撞 `NEW_DRAFT_DUPLICATE`；② 草稿行**不许物理删除**（本期红线），而第二遍重跑会清掉旧的裁决 / 冲突（`_clear_second_pass_rows`），若不按名字去重，每次重跑都会多出一条同名草稿要用户重复决策 |
+| 10 | T193 迁移的 upgrade 用 `op.drop_constraint(uk_iconclusions_unique, type_="unique")`（spec §4.2 伪代码） | 改用 **`op.drop_index`** | 实测：原键是 `0013` 用 `create_index(unique=True)` 建的**唯一索引**（`SHOW CREATE TABLE` 里是 `UNIQUE KEY`），不是 unique constraint。MySQL 8.0.46 上两种都能删（都转译成 `DROP INDEX`），但 `drop_index` 与建它的 `create_index` 是**同源操作**，不依赖「唯一索引能否当 constraint 删」这个方言细节 |
+| 11 | T193 迁移只写 `alter_column(nullable=False)` | 两处 `alter_column` **都重复给 `comment`** | 实测踩到：MySQL 的 `MODIFY COLUMN` 会把**未显式指定**的属性全部重置——第 ① 步 `add_column` 设的列注释被这一句清成空串，`alembic check` 随即报 `modify_comment` 漂移。与 T188「迁移与 ORM 注释逐字对齐」同一口径，本期新增项必须零漂移 |
+| 12 | spec §7.1 第 3 条列了「5 处 head 断言」，tasks.md 正文只列了 4 个文件 | **5 处全改**（补上 T188 新建的 `test_new_drafts_migration.py`） | spec §7.1 的表格里本来就写了 5 处（含「新增 `test_new_drafts_migration.py`」），是 tasks.md 的文件清单漏了一处。首次全量回归因此红了 1 条（`test_migration_head_is_0033`），补改后 1832 全绿。**教训**：spec 已声明的清单要**逐条对**，不能凭印象数 |

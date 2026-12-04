@@ -636,32 +636,45 @@ downgrade 直接 `op.drop_table`（索引随表一起删）。
 op.add_column("incremental_conclusions",
               sa.Column("status", sa.String(16), nullable=True,
                         server_default=sa.text("'active'")))
-op.drop_constraint("uk_iconclusions_unique", "incremental_conclusions",
-                   type_="unique")
+op.drop_index("uk_iconclusions_unique", table_name="incremental_conclusions")
 op.create_unique_constraint("uk_iconclusions_unique", "incremental_conclusions",
                             ["analysis_id", "chapter_id", "target_type",
                              "target_id", "status"])
 op.create_check_constraint("ck_iconclusions_status", "incremental_conclusions",
                            "status IN ('active','archived')")
-op.alter_column("incremental_conclusions", "status", nullable=False,
-                server_default=sa.text("'active'"))
+op.alter_column("incremental_conclusions", "status", existing_type=sa.String(16),
+                nullable=False, server_default=sa.text("'active'"))
 ```
 
 > **为什么先加可空列再收紧**：`server_default` 会把存量行填成 `'active'`，
 > 此时列里已无 NULL，再收紧非空约束是安全的（MySQL 1138 防护）。
 
-**downgrade 严格反序**：
-1. `op.drop_constraint("ck_iconclusions_status", ...)`；
-2. `op.drop_constraint("uk_iconclusions_unique", ...)` +
-   `op.create_unique_constraint(... 4 列原版 ...)`；
-3. `op.alter_column("status", nullable=True)`；
-4. `op.drop_column("status")`。
+> **【T193 实现修正】删唯一键用 `drop_index` 而非 `drop_constraint(type_="unique")`**：
+> 原键是 `0013` 用 `create_index(unique=True)` 建的**唯一索引**
+> （`SHOW CREATE TABLE` 里是 `UNIQUE KEY`），不是 unique constraint。
+> MySQL 8.0.46 上两者都能删（都转译成 `DROP INDEX`），但 `drop_index`
+> 与建它的 `create_index` 是**同源操作**，不依赖方言细节。
+>
+> **【T193 实现修正】两处 `alter_column` 都必须重复给 `comment`**：
+> MySQL 的 `MODIFY COLUMN` 会把**未显式指定**的属性全部重置——
+> `add_column` 设的列注释会被 `alter_column` 清成空串，
+> `alembic check` 随即报 `modify_comment` 漂移（实测踩到）。
+> 与 T188「迁移与 ORM 注释逐字对齐」同一口径：本期新增项必须零漂移。
 
-> ⚠️ **downgrade 的已知冲突**：若库中已有 `status='archived'` 的行，
-> 退回 4 列唯一键会撞键（1062）。
-> **对策**：downgrade 前先 `DELETE FROM incremental_conclusions WHERE status='archived'`
-> ——**这是 downgrade 删数据，必须在迁移文件注释里显式警告**
-> （参照 `0028` downgrade 先删 pending 行的先例）。
+**downgrade 严格反序**：
+1. **`DELETE FROM incremental_conclusions WHERE status='archived'`**
+   （**必须最先做**——退回四列唯一键时，归档行会与它的 `'active'` 同行撞 1062）；
+2. `op.drop_constraint("ck_iconclusions_status", ...)`；
+3. `op.drop_index("uk_iconclusions_unique", ...)` +
+   `op.create_unique_constraint(... 4 列原版 ...)`；
+4. `op.alter_column("status", nullable=True)`；
+5. `op.drop_column("status")`。
+
+> ⚠️ **downgrade 的已知代价**：第 1 步**物理删除归档行**——
+> 归档行是「本轮已结清」的痕迹，降级后结清记录随之丢失。
+> 这是回退到旧版本的固有代价，无法在 schema 层面绕开
+> （除非把归档行挪到别的表，那是另一个设计）。
+> **必须在迁移文件注释里显式警告**（参照 `0028` downgrade 先删 pending 行的先例）。
 
 **ORM 侧同步**（`app/models/incremental.py`）：
 - 加 `CONCLUSION_STATUSES = ("active", "archived")` 常量；
@@ -1210,7 +1223,7 @@ export const NEW_DRAFT_ENTITY_META = {
 | 2 | `tests/incremental/test_models.py::test_conclusion_unique_per_target`（:184-194） | 断言插入重复结论行时撞 `uk_iconclusions_unique`（1062） | 本期**明确要改唯一键**（加 `status` 列），spec §4.2 已声明 | 断言仍然撞 `uk_iconclusions_unique`（**约束名不变**），但需补一行：同一结论用**不同 `status`** 可共存（证明新键含 `status`） |
 | 3 | 迁移 head 断言（5 处：`test_structured_description.py:86-91`、`test_migration.py:212-217`、`test_chapter_link_migration.py:46-51`、`test_chapter_link_review_migration.py:152-157`、新增 `test_new_drafts_migration.py`） | 断言 head == `0032` | 本期加迁移 `0033` + `0034` | 全部断言 head == `0034` |
 
-> **合计**：3 类断言、**10 个测试函数**（唯一键 1 + head 断言分散在 4 个文件 + 新增 1 个迁移测试 + `new` 改道连带 3 个，见下方补充）。
+> **合计**：3 类断言、**10 个测试函数**（唯一键 1 + head 断言分散在 **5 个文件** + `new` 改道连带 4 个，见下方补充）。
 > head 断言的改动内容**只有那一行**（`"0032"` → `"0034"`），断言强度不变。
 
 > **补充（2026-12-03 · T191 实跑发现，已报备并经用户同意）**：
