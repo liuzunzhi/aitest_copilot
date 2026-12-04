@@ -340,6 +340,8 @@
 .\.venv\Scripts\python.exe -m alembic upgrade head
 .\.venv\Scripts\python.exe -m alembic downgrade -1
 .\.venv\Scripts\python.exe -m alembic upgrade head
+# 结构复核（验证约定 §3.6）：只报本次目标的漂移，既有历史漂移不误报
+.\.venv\Scripts\python.exe scripts\check_migration.py --column incremental_conclusions.status --name uk_iconclusions_unique
 ```
 
 **实跑核对点**：
@@ -821,6 +823,7 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | T193 | `pytest test_models.py + 4 个 head 断言文件` | ✅ | **60 passed** | 含 `test_conclusion_unique_per_target`（约束名未变，仍绿） |
 | T193 | `alembic upgrade/downgrade/upgrade`（两库） | ✅ | head `0034` | `aitest_copilot_clean` + `aitest_copilot_v2` 往返干净；downgrade 实测**只删 archived 行、保留 active 行** |
 | T193 | `alembic check` | ✅ | 本期两项零漂移 | `status` 列注释 + `uk_iconclusions_unique` 五列均无漂移；剩余条目是既有表的历史漂移（与 T188 同口径） |
+| T193 | `scripts/check_migration.py --column …status --name …unique` | ✅ | exit 0 | 新增的通用结构复核脚本；变异测试（改坏列注释）能准确报 `Detected column comment 'incremental_conclusions.status'` 并 exit 1 |
 | T193 | 后端全量（干净库，串行） | ✅ | **1832 passed / 99 deselected / exit 0** | 基线 1822 + 本期 10 条；**零 deselect**（§3.5 新口径） |
 | T194 | `pytest test_impact_seeds.py -v` | | | |
 | T195 | `pytest test_impact_traverse.py -v` | | | |
@@ -856,3 +859,4 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | 10 | T193 迁移的 upgrade 用 `op.drop_constraint(uk_iconclusions_unique, type_="unique")`（spec §4.2 伪代码） | 改用 **`op.drop_index`** | 实测：原键是 `0013` 用 `create_index(unique=True)` 建的**唯一索引**（`SHOW CREATE TABLE` 里是 `UNIQUE KEY`），不是 unique constraint。MySQL 8.0.46 上两种都能删（都转译成 `DROP INDEX`），但 `drop_index` 与建它的 `create_index` 是**同源操作**，不依赖「唯一索引能否当 constraint 删」这个方言细节 |
 | 11 | T193 迁移只写 `alter_column(nullable=False)` | 两处 `alter_column` **都重复给 `comment`** | 实测踩到：MySQL 的 `MODIFY COLUMN` 会把**未显式指定**的属性全部重置——第 ① 步 `add_column` 设的列注释被这一句清成空串，`alembic check` 随即报 `modify_comment` 漂移。与 T188「迁移与 ORM 注释逐字对齐」同一口径，本期新增项必须零漂移 |
 | 12 | spec §7.1 第 3 条列了「5 处 head 断言」，tasks.md 正文只列了 4 个文件 | **5 处全改**（补上 T188 新建的 `test_new_drafts_migration.py`） | spec §7.1 的表格里本来就写了 5 处（含「新增 `test_new_drafts_migration.py`」），是 tasks.md 的文件清单漏了一处。首次全量回归因此红了 1 条（`test_migration_head_is_0033`），补改后 1832 全绿。**教训**：spec 已声明的清单要**逐条对**，不能凭印象数 |
+| 13 | T193 只要求「跑 alembic 往返」，没有结构复核手段 | **新增通用脚本 `scripts/check_migration.py`** + 验证约定 §3.6「迁移改写铁律」 | T193 实际踩了两个坑：① 渲染 DDL 的探针**误连业务库真执行**，把 `uk_iconclusions_unique` 删了（报 1091）；② `alter_column` 重置了列注释（静默漂移）。两者都不是「跑通迁移」能发现的，必须有**结构层**的复核。脚本按「列 / 索引名 / 新表」三种粒度匹配，只报本次目标的漂移——既有历史漂移（`chapter_title` 等）不误报，也不需要维护基线清单。已做变异测试（改坏注释 → 准确报红 → 恢复后转绿） |
