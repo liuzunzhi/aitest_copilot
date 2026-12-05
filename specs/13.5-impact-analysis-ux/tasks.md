@@ -1,0 +1,488 @@
+# 13.5 期 · 变更波及分析的 UI 与体验优化 · 任务拆分
+
+> 配套规格：`spec.md`（AC-324 ~ AC-337）/ `plan.md`（技术方案 / 红线 / 验证命令）。
+> 整体方案与拍板记录：`.trae/documents/13.5-impact-analysis-ux.md`。
+
+---
+
+## 0. 前置条件与基线
+
+| 项 | 值 |
+|---|---|
+| 当前分支 | `main` |
+| 当前迁移 head | **`0034`**（本期零迁移，head 不变） |
+| 上一期最大 AC 号 | AC-323 → 本期从 **AC-324** 起 |
+| 上一期最大任务号 | T203 → 本期从 **T204** 起 |
+| 后端基线用例数 | 13 期收官：**1939 passed** / 105 deselected / exit 0（干净库，串行） |
+| e2e 基线 | 13 期收官：**105 passed** / exit 0 |
+| 前端 lint 基线 | **36 warnings / 0 errors**（整期零新增） |
+| 工作区状态 | 收官时干净（`git status` 无未提交改动） |
+
+**基线命令**（沿用 `specs/验证约定.md` §3.5 固化口径）：
+
+```powershell
+$env:DB_DSN="mysql+pymysql://aitest:aitestpass123@127.0.0.1:3306/aitest_copilot_clean?charset=utf8mb4"
+.\.venv\Scripts\python.exe -m pytest --junitxml=var/pytest-full.xml
+```
+
+> **不要在命令行重复给 `-q`**（`addopts` 已含 `-q`，重复会变 `-qq` 吞掉统计行）。
+
+---
+
+## 1. 执行约定
+
+**全部引用 `specs/验证约定.md`，不在本文复制。** 必读的三条：
+
+1. **§3.5**：全量回归的唯一标准命令（`--junitxml` 读数字、不重复 `-q`、不需要 `--deselect`）；
+2. **§3.6**：迁移改写铁律（本期零迁移，但若发现 head 不对先查这里）；
+3. **§3.7**：解析型校验脚本铁律（`scripts/check_frontend_contract.py` 解析出 0 条 = 失败，交付前必须做变异测试）。
+
+**交付节奏（项目红线）**：
+
+- **一个 Task 一个提交**，提交信息带任务号（如 `feat(incremental): T204 波及实体补判定理由字段`）；
+- **单 Task 改动文件数 ≤ 5**；
+- **纯后端 / 纯前端 / 表结构严禁混在同一 Task**；
+- **每个 Task 完成后停下汇报**，等用户确认再进下一个；
+- **不许一次性把所有 Task 做完**。
+
+---
+
+## 2. 任务拆分
+
+### T204 · 后端：波及实体补 `rationale` + `baseline_content`（只读联表）
+
+**前置**：无（可与 T205 并行）。
+
+**AC**：AC-331（后端侧）。
+
+**背景**（spec §3.5 / F5 / F8 / F9）：`ImpactEntityOut` 只有「是什么」（标签 / 置信度 / 跳数），没有「为什么」。本期补两个**只读**字段，**零迁移、零写库、零新增端点**。
+
+**产出**（**4 个文件**）：
+
+- **改** `app/incremental/schemas.py`
+  - 新增 `BaselineContentOut`：`description` / `ui_elements` / `constraints` / `expected_results`，**四个字段全部可空**；
+  - `ImpactEntityOut` 加 `rationale: str | None = None` + `baseline_content: BaselineContentOut | None = None`；
+  - **不含章节正文**（D1 拍板）。
+- **改** `app/incremental/impact.py`
+  - `ImpactEntity` dataclass 加 `rationale: str | None = None` + `baseline_content: dict | None = None`（**不用 `field(default_factory=dict)`**：dataclass / schema / TS 三处统一 `None` 表示「查不到」，评审 P1-5）；
+  - `resolve_entities` 的**通道 A 查询**多取 `IncrementalConclusion.rationale` 与 `.confidence` 两列；
+  - 通道 B 的 `rationale` **在引擎侧生成**：`图谱扩散：由上一跳章节「{from_title}」经 {hops} 跳扩散至本章，路径置信度 {conf}`（**中性表述，不得出现「种子「X」」**——`_via_of` 只返回 `(from, to)` 两段，2~3 跳时「X」是中间章节；见 spec §3.5 / 评审 P0-3）；
+  - 新增 `_load_baseline_details(session, *, project_id, keys)`：**批量**查（按 `target_type` 分组，两次 `IN` 查询），**一次取回 name + 四段内容**，返回 `dict[tuple[str, int], dict]`；**禁止 N+1**；
+  - **取代** `resolve_entities` 末尾的「只补缺失名称」分支：`_load_baseline_details` 要覆盖**全部实体 key**（`baseline_content` **每一行**都要，不能只查缺名的那批）；名称仅在 `target_name` 为空时回填，`baseline_content` 每行都赋值（查不到为 `None`）；
+  - **保留** `_load_target_names` 原函数不动——`review_entities`（写路径）仍用它，这样 `review_entities` 无 hunk（红线 6/13）；
+  - **不动** `service.py` 的 `_names_for`（结论详情的另一套取数，改了只会扩大影响面）。
+- **改** `app/incremental/impact_router.py`
+  - `scan_impact` 的 `ImpactEntityOut(...)` 映射多带 2 个字段。
+- **新建** `tests/incremental/test_impact_reason.py`
+  - AC-331 后端侧断言。
+
+**验证命令**：
+
+```powershell
+$env:DB_DSN="mysql+pymysql://aitest:aitestpass123@127.0.0.1:3306/aitest_copilot_clean?charset=utf8mb4"
+.\.venv\Scripts\python.exe -m pytest tests\incremental\test_impact_reason.py tests\incremental\test_impact_api.py tests\incremental\test_impact_entities.py -v
+```
+
+**实跑核对点**：
+
+- [x] 通道 A 的 `rationale` 等于 `incremental_conclusions.rationale` 原文；
+- [x] **通道 A 的实体也带上了 `baseline_content`**（不能只给「缺名称」的那批；`_load_baseline_details` 覆盖全部实体 key）；
+- [x] 通道 B 的 `rationale` 是结构化生成句，含**上一跳章节标题 / 跳数 / 置信度**三项，且**不出现「种子」二字**（评审 P0-3）；
+- [x] **章节标题含特殊字符时，兜底 `rationale` 渲染正常，不出现格式错乱**（引号 / 反斜杠 / 换行 / emoji 等；标题里的 `"` 不得把句子截断或错位）；
+- [x] `baseline_content` 四段正确；基线实体该字段为空时是 `None`（不是空串、不是 `{}`）；
+- [x] 目标查不到时 `baseline_content` 是 `None`；
+- [x] **批量查不 N+1**：断言 SQL 查询次数**不随实体数线性增长**；
+- [x] `git diff -U0 app/incremental/impact.py` 的删除行只涉及 `ImpactEntity` 字段声明与 `resolve_entities` 的读出部分；`traverse` / `build_adjacency` / `_seed_chapters` **无 hunk**；**`review_entities` 无 hunk**（`_load_target_names` 保留给它用）；
+- [x] `git diff --stat migrations/ app/models/` 为空；`python -m alembic heads` 仍是 `0034 (head)`；
+- [x] **变异测试**：把兜底 rationale 里的跳数写死 → 用例必须报红（防「恒为真的假用例」）。
+
+---
+
+### T205 · 前端：章节聚合索引纯函数模块
+
+**前置**：无（可与 T204 并行）。
+
+**AC**：AC-328 / AC-330 的**数据基础**（本章是纯函数，不直接对应可见行为）。
+
+**背景**（plan §2.2）：① 的树、② 的路径列、③ 的溯源标题**三处**都要用同一份「章节 → 聚合信息」。放组件里会重复三份，且组件文件会破 400 行阈值（`specs/验证约定.md` §4.3）。
+
+**产出**（**1 个文件**）：
+
+- **新建** `web/src/pages/impactChapterIndex.ts`
+  - `export interface ChapterAggregate`：`chapterId` / `title` / `labels` / `seedSource` / `hops` / `strength` / `chain`；
+  - `export function buildChapterIndex(data: IncrementalImpactResult | null): Map<number, ChapterAggregate>`；
+  - `export function buildTitleMap(data): Map<number, string>`：章节 id → 标题（`paths` + `seeds` 两处来源合并）；
+  - `export function traceChain(chapterId, paths, seedIds, maxHops): number[] | null`：**传导链回溯**，深度上限**由 `maxHops + 1` 推导**（`maxHops` 取 `data.stats.max_hops`），**禁止硬编码 4**（spec §3.8 / AC-336）；
+  - 回溯断链时返回 `null`，调用方降级（**不抛异常**）。
+  - **纯函数**：不碰 antd、不碰 DOM、不发请求。
+  - **入参防御**：三个函数都要能吃 `null` / `undefined` / 空数组——`data?.paths ?? []` 这类兜底**在函数内部做**，不要求调用方先判空（评审意见 P2-3）。
+
+**验证命令**：
+
+```powershell
+cd web; npm run build; npm run lint
+```
+
+**实跑核对点**：
+
+- [ ] `buildChapterIndex` 对 `null` 输入返回空 Map（不抛异常）；
+- [ ] **`buildChapterIndex` 对 `paths` / `seeds` / `entities` 为 `undefined` 或空数组时，同样稳定返回空 Map，不抛异常**（评审意见 P2-3）；
+- [ ] `buildTitleMap` 对 `null` / 空数组输入返回空 Map，不抛异常；
+- [ ] 种子章节的 `hops = 0`、`seedSource` 非空；
+- [ ] 非种子、未被扩散到的章节**不出现在索引里**（或出现但 `hops = null`）——两种都可以，但**必须一致且有测试锁定**；
+- [ ] `traceChain` 对 3 跳路径返回**完整 4 段**链（`max_hops=3` 时即 `max_hops + 1`）；
+- [ ] `traceChain` 断链时返回 `null`；
+- [ ] `traceChain` 对环不死循环（深度上限生效）；
+- [ ] `npm run lint` 的 warnings 数**不超过基线 36**；
+- [ ] **变异测试**：把深度上限从 `maxHops + 1` 改成 `maxHops` → 3 跳链的断言必须报红（证明上限确实由 `max_hops` 推导，不是写死 4）；
+- [ ] **变异测试**：把 `data?.paths ?? []` 的兜底去掉 → 空数组输入的断言必须报红（证明防御不是恒为真的假用例）。
+
+---
+
+### T206 · 前端：带标签的章节树组件
+
+**前置**：T205 跑绿（依赖聚合索引）。
+
+**AC**：AC-324 / AC-325 / AC-335。
+
+**背景**（spec §2.1 ① / §3.1 / F2 / F15）：现状章节树只有「勾选」一种交互、节点零标签。13.5 期节点要展示三组信息。
+
+**产出**（**1 个文件**）：
+
+- **新建** `web/src/pages/ImpactChapterTree.tsx`
+  - **不复用** `ChapterPicker.tsx`（plan §2.9：它的职责是「勾选章节当种子」，塞进新需求会变成万能组件）；
+  - 受控 props：`selectedKeys` / `expandedKeys` / `onSelect` / `checkable` / `aggregateMap` / `activeLabels`（筛选）；
+  - 节点渲染：`[标题] [实体标签组] [波及徽标] [种子来源角标]`；
+  - **实体标签组**：该章节的 `changed` / `affected` / `unchanged`（复用 `labelTag()`）；
+  - **波及徽标**：`种子` / `第 N 跳` + 强度（复用 `strengthTag()`）；
+  - **种子来源角标**（AC-325）：`manual` → 紫色 + 「手动补充」；`analysis` → 默认色 + 「AI 识别」；`draft` → 「草稿」；`history` → 「历史」。**人工干预与自动结果必须视觉可区分**；
+  - **AC-335**：组件内（或面板侧）明确标注「章节上的标签是派生展示，不能直接修改；要改标签请到基线管理给功能/功能点打标，或在下方实体表勾选后点【评审通过】」；
+  - **testid**：根容器挂 `impact-chapter-tree`（**既有 e2e 依赖，不可删**）；节点挂 `impact-chapter-tree-node-{chapter_id}`；标签挂 `impact-chapter-tree-tag-{chapter_id}-{label}`；徽标挂 `impact-chapter-tree-badge-{chapter_id}`；来源角标挂 `impact-chapter-tree-seed-badge-{chapter_id}`；
+  - 筛选后为空：显示 Empty「没有符合筛选条件的章节」，**不清空成空白**。
+
+**验证命令**：
+
+```powershell
+cd web; npm run build; npm run lint
+```
+
+**实跑核对点**：
+
+- [ ] `grep 'impact-chapter-tree' web/src/pages/ImpactChapterTree.tsx` 命中（testid 保留）；
+- [ ] 「手动补充」与「AI 识别」两个角标的**颜色不同**且文案不同（AC-325）；
+- [ ] 标签徽标有 `aria-label` 说明「这是派生展示」（spec §8 无障碍）；
+- [ ] `npm run lint` warnings 不超 36；
+- [ ] 筛选到空时显示 Empty 文案，不是空白。
+
+---
+
+### T207 · 前端：标签墙升级为可点选筛选 + 树/表双向联动
+
+**前置**：T205 + T206 跑绿。
+
+**AC**：AC-326 / AC-327 / **AC-337**（409 冲突提示 tooltip 的落点在实体表侧）。
+
+**背景**（spec §2.1 ① / F1 / F3）：标签墙与章节树脱节。
+
+**产出**（**2 个文件**）：
+
+- **改** `web/src/pages/IncrementalImpactPanel.tsx`
+  - 标签墙（`impact-seed-list`）升级为**可点选**（`Tag` 的 `checked` + `onClick`，不新增 import）；
+  - **两种筛选**（plan §2.5）：实体标签（变更 / 受影响 / 未变更）→ 树 + 实体表；种子来源（手动 / AI / 草稿 / 历史）→ 树；**多选、AND 关系**；
+  - 筛选状态存 `useState`，**不进 URL、不进后端**；
+  - 树节点点击 → `onSelect` → 通知实体表聚焦该章节；
+  - 树接 `aggregateMap`（来自 T205 的索引）渲染标签与徽标。
+- **改** `web/src/pages/ImpactEntityTable.tsx`
+  - 新增可选 props：`focusChapterId` / `onRowFocus`；
+  - 行点击 → `onRowFocus(row)` → 面板侧通知树高亮；
+  - `focusChapterId` 变化时定位到对应行（`block: 'nearest'`，**实施时必须实测是否滚整页**，见 plan §7 风险表）；
+  - **【评审通过(N)】按钮加 tooltip**（AC-337 / spec §3.2.1）：文案**逐字锁定**为
+    > 「提示：同一实体同一基线版本不可重复打相同类型标签；若已在基线管理手工打标，再次评审回写将返回 409 冲突。」
+
+    挂在**按钮**上（不是每行），触发方式用 antd `Tooltip` 包裹（`mouseEnter` 触发即可，**不要求点击**）。
+
+**验证命令**：
+
+```powershell
+cd web; npm run build; npm run lint
+```
+
+**实跑核对点**：
+
+- [ ] 点标签墙「变更」→ 树只剩含变更实体的章节 + 实体表只剩变更实体；
+- [ ] 再点一次 → 筛选取消，列表恢复；
+- [ ] 点树节点 → 实体表对应行高亮；
+- [ ] 点实体行 → 树对应节点高亮且父级展开；
+- [ ] **两套勾选语义分离**：行高亮（看详情）与复选框（评审回写）互不影响；
+- [ ] **【评审通过(N)】按钮的 tooltip 文案逐字为**「提示：同一实体同一基线版本不可重复打相同类型标签；若已在基线管理手工打标，再次评审回写将返回 409 冲突。」（AC-337）；提示挂在**按钮**上、不是每行；
+- [ ] `grep 'impact-seed-list' web/src/pages/IncrementalImpactPanel.tsx` 命中（testid 保留）；
+- [ ] `git diff` 里**没有**删除 `data-testid="impact-` 的行；
+- [ ] **实测**：点树节点后**左侧树没有被滚出视口**（12.8 期 T162.5 同坑）；若被滚走，改成「高亮 + 顶部提示条」不滚动，并登记到 §6。
+
+---
+
+### T208 · 前端：链路区改紧凑表格 + 实体表加「传导路径」列 + 双向高亮
+
+**前置**：T205 跑绿。
+
+**AC**：AC-328 / AC-329 / **AC-336**（回溯断链的降级形态）。
+
+**背景**（spec §2.1 ② / F3 / F5 / D3）：链路区与实体表断开；链路明细改 Popover。
+
+**产出**（**2 个文件**）：
+
+- **改** `web/src/pages/IncrementalImpactPanel.tsx`
+  - 链路区从 `Collapse` 改为**默认展开的紧凑表格**：列 = 起点章节 / 终点章节 / 跳数 / 强度 / 置信度；
+  - **逐跳明细放 Popover**（D3 拍板）：触发按钮挂 `impact-path-detail-{from}-{to}`，Popover 内容 = 边类型 / 置信度 / 理由（理由为空显示「无」，与 12.5 期口径一致）；
+  - **容器 testid 保留 `impact-paths-collapse`**（D3 硬约束，plan §2.3）；
+  - 行点击 → 通知实体表高亮经由该路径的实体。
+- **改** `web/src/pages/ImpactEntityTable.tsx`
+  - 新增「传导路径」列：文字链 `2.1 概述 → 2.2 支付流程`（标题来自 T205 的 `buildTitleMap`；链来自 `traceChain`）；
+  - **断链降级（AC-336）**：`traceChain` 返回 `null` 时显示 `via_chapters` 的**原始两段章节 id**，tooltip 的 `title` 属性保留裸 ID 供排障；**两种形态必须可区分**（回溯成功是可读标题链，断链是纯 id 形态）；
+  - 新增「传导来源」信息供「判定理由」Popover 第三段复用。
+
+**验证命令**：
+
+```powershell
+cd web; npm run build; npm run lint
+```
+
+**实跑核对点**：
+
+- [ ] `grep 'impact-paths-collapse' web/src/pages/IncrementalImpactPanel.tsx` 命中；
+- [ ] 链路表**默认展开**（不需要点任何按钮就能看到「第 1 跳」）；
+- [ ] 点 Popover 触发 → 明细里可见「引用」与「0.85」（**这正是 13 期 e2e 断言的两处文案**）；
+- [ ] 「传导路径」列显示**章节名**而不是 ID；
+- [ ] **回溯成功与断链两种形态可区分**（AC-336）：成功是可读标题链，断链是 `via_chapters` 的两段 id 且 `title` 属性里有裸 id；
+- [ ] 点链路行 → 实体表对应行高亮；点实体行 → 链路表对应行高亮；
+- [ ] `npm run lint` warnings 不超 36。
+
+---
+
+### T209 · 前端：实体表加「判定理由」列 + 溯源路径可读化
+
+**前置**：T204 跑绿（后端字段就位）+ T205 跑绿（标题索引）。
+
+**AC**：AC-330 / AC-331。
+
+> **AC-337 的 tooltip 归 T207 实现与核对**（评审 P1-3）：T209 只依赖 T204/T205，可能**早于 T207 执行**，此时 tooltip 尚不存在，本 Task 不重复声明、不设核对点。
+
+**背景**（spec §2.1 ③ ④ / F4 / F5）：溯源只给裸 ID；缺判定依据。
+
+**产出**（**2 个文件**）：
+
+- **改** `web/src/api/index.ts`
+  - `ImpactEntity` 加 `rationale: string | null` + `baseline_content: BaselineContent | null`；
+  - 新增 `export interface BaselineContent`（四段可空）。
+- **改** `web/src/pages/ImpactEntityTable.tsx`
+  - 「溯源章节路径」列：tooltip 与内容改为**可读章节名链**；**查不到才降级** `章节 #id`，裸 ID 保留在 `title` 属性（12.10 期口径：裸 ID 不作主文案但排障可拿）；
+  - 新增「判定理由」列：触发按钮挂 `impact-entity-reason-{type}-{id}`，Popover **三段**：
+    1. **判定依据**：`rationale`（通道 B 是后端生成的结构化句）；
+    2. **基线原有内容**：`baseline_content` 四段（空段**不显示**；`baseline_content` 为 `null` 时整段不显示）；
+    3. **传导来源**：章节路径 + 跳数 + 强度；
+  - 列宽固定 + 省略号（模型 rationale 可能上千字）；Popover 内限高滚动。
+
+**验证命令**：
+
+```powershell
+cd web; npm run build; npm run lint
+```
+
+**实跑核对点**：
+
+- [ ] 溯源路径显示**章节名**（如 `2.1 概述 → 2.2 支付流程`），**不是** `#123→#456`；
+- [ ] 章节标题查不到时降级为 `章节 #id`，且 `title` 属性里有裸 ID；
+- [ ] 「判定理由」Popover 三段齐全；
+- [ ] `baseline_content` 为 `null` 时**不显示**空的「基线原有内容」段；
+- [ ] Popover 内容**不撑爆表格**（长文本有省略号 + 限高）；
+- [ ] `grep 'impact-entity-row-' web/src/pages/ImpactEntityTable.tsx` 命中（既有 testid 保留）。
+
+---
+
+### T210 · 前端：新增实体认知消除 + 章节树「派生展示」提示
+
+**前置**：T204 跑绿（`rationale` 字段）、T206 跑绿（树组件）。
+
+**AC**：AC-332 / AC-334 / AC-335。
+
+**背景**（spec §2.1 ⑤ / F6 / F10）：用户分不清「新增实体去哪了」。
+
+**产出**（**2 个文件**）：
+
+- **改** `web/src/pages/ImpactEntityTable.tsx`
+  - 实体表**顶部说明条**：`本表只含基线内实体（变更 / 受影响 / 未变更）。基线外新实体在【结论总览 · 新增草稿】面板，需人工采纳后才进入基线。`
+  - **可点的草稿计数条**：挂 `impact-draft-count`，文案 `本次识别出 N 个基线外新实体 → 去处理`，点击 → 通知父级切到结论总览的草稿面板；
+  - **空态文案区分两种情形**：草稿数 0 → 「本次未识别出变更实体，也未识别出基线外新实体」；草稿数 > 0 → 「基线外新实体见新增草稿面板」。
+- **改** `web/src/pages/IncrementalImpactPanel.tsx`
+  - **拉取草稿计数**：复用**既有** `GET /new-drafts?status=pending` 的 `total`（**零新增端点**，AC-334）；
+  - 把计数传给实体表；把「去处理」的跳转请求**上抛**给抽屉。
+
+**验证命令**：
+
+```powershell
+cd web; npm run build; npm run lint
+```
+
+**实跑核对点**：
+
+- [ ] 实体表顶部有说明条，文案提到「基线外新实体在【结论总览 · 新增草稿】」；
+- [ ] 草稿计数条显示**真实数量**（不是写死）；
+- [ ] 草稿数 0 与 > 0 时**空态文案不同**；
+- [ ] `git diff` 里**没有**新增 `client.get` 到任何**新路径**（草稿计数复用既有端点）；
+- [ ] `scripts/check_frontend_contract.py` 的 `EXPECTED_ENDPOINTS` **仍是 8**。
+
+---
+
+### T211 · 前端：Tab 顺序 / 序号徽标 / 引导条 / 产出二次确认 + 全量回归 + 收官
+
+**前置**：T204 ~ T210 全部跑绿。
+
+**AC**：AC-333。
+
+**背景**（spec §2.1 ⑥ / §3.4 / F7 / F16）：两个 Tab 同时输出，用户不知道先看哪个。
+
+**产出**（**5 个文件**）：
+
+- **改** `web/src/pages/ProjectIncrementalDrawer.tsx`
+  - `Tabs` 从 `defaultActiveKey` 改**受控** `activeKey` + `onChange`（草稿面板的「去处理」需要程序化切 Tab）；
+  - **初始值恒为 `'overview'`（默认落点不变，spec §3.7 / 评审 P0-1）**：只调 Tab 的**物理顺序**，不换落点。访客本来只有 `overview`；非访客也必须是 `'overview'`，否则 5 个既有 e2e 文件盯着 `incremental-conclusion-table` 的判据会全部失效；
+  - Tab **物理顺序**调换为【变更波及分析】在前、【结论总览】在后，标签加序号徽标：`① 变更波及分析` / `② 结论总览与产出`；
+  - 【结论总览】Tab 顶部加引导条（挂 `impact-overview-guide`），携带**真实数字**：波及实体数（面板上报的 `entity_count`）、待处理草稿数、待处理冲突数；
+  - 引导条文案要区分**「AI 自动产出」与「需要你点按钮触发」**（spec §3.4.1）。
+- **改** `web/src/pages/IncrementalImpactPanel.tsx`
+  - 扫描成功后把 `data.stats` **上报**给抽屉（`onStatsChange`），供引导条用（plan §2.7 决策 A：不做第二次扫描）。**这是唯一经抽屉中转的数字**。
+- **改** `web/src/pages/IncrementalSecondPass.tsx`
+  - 「待裁决冲突数」**不混入跨 Tab 的 `impactStats`**（评审 P1-4）：`IncrementalSecondPass` 与引导条**同在结论总览 Tab**，经 `onPendingCountChange` 把内部已有的 `pendingCount` 交出，引导条以**独立 props（`pendingConflictCount`）** 接收；`ProjectIncrementalDrawer` 只是二者共同的渲染父级。
+- **改** `web/src/pages/IncrementalApply.tsx`
+  - 「应用产出」点击时弹**二次确认**（`Modal.confirm`），文案用 plan §2.8 的**最终版本**（**不依赖「是否评审过」这个不可获知的事实**）：
+    > 「直接产出将只应用第二遍的裁决结果（**不包含图谱扩散出的受影响实体**）。若你已在【变更波及分析】确认过波及范围，可先执行评审回写。确定继续？」
+  - 挂 `impact-apply-confirm`。
+- **改** `scripts/check_frontend_contract.py`
+  - `PAIRS` 里 `("ImpactEntityOut", "ImpactEntity", ...)` 的约定字段名单加 `rationale` / `baseline_content`；
+  - `EXPECTED_PAIRS`（12）与 `EXPECTED_ENDPOINTS`（8）**都不动**。
+
+**验证命令**：
+
+```powershell
+# 契约脚本
+.\.venv\Scripts\python.exe scripts\check_frontend_contract.py
+
+# 前端构建与 lint
+cd web; npm run build; npm run lint
+
+# e2e（本期相关 + 13 期既有）
+.\.venv\Scripts\python.exe -m pytest tests\e2e\test_incremental_impact_ui.py -v
+
+# 后端全量回归（唯一标准命令）
+$env:DB_DSN="mysql+pymysql://aitest:aitestpass123@127.0.0.1:3306/aitest_copilot_clean?charset=utf8mb4"
+.\.venv\Scripts\python.exe -m pytest --junitxml=var/pytest-full.xml
+$x = [xml](Get-Content var\pytest-full.xml -Raw)
+"tests=" + $x.testsuites.testsuite.tests + " failures=" + $x.testsuites.testsuite.failures + " errors=" + $x.testsuites.testsuite.errors
+
+# 迁移 head
+.\.venv\Scripts\python.exe -m alembic heads
+```
+
+**实跑核对点**：
+
+- [ ] **默认停在「结论总览」Tab**（默认落点不变，spec §3.7 / AC-333）；访客同样停在结论总览；
+- [ ] **Tab 物理顺序**是【变更波及分析】在前、【结论总览】在后，两个标签带序号徽标；
+- [ ] 引导条在**结论总览 Tab 顶部**（不是抽屉全局横幅，D2 拍板）；
+- [ ] 引导条的数字是**真实值**（实体数 / 草稿数 / 冲突数）；**冲突数由同 Tab 的 `IncrementalSecondPass` 经独立 props 传入，不混入跨 Tab 的 `impactStats`**（评审 P1-4）；
+- [ ] 引导条文案区分「自动产出」与「需点按钮触发」；
+- [ ] 点【应用产出】弹二次确认，文案含「不包含图谱扩散出的受影响实体」；
+- [ ] `scripts/check_frontend_contract.py` 通过；
+- [ ] e2e 全绿；
+- [ ] **5 个既有 e2e 文件盯 `incremental-conclusion-table` 的判据零改动**（`test_incremental_impact_ui.py` / `test_incremental_second_pass_ui.py` / `test_incremental_apply_ui.py` / `test_incremental_ui.py` / `test_incremental_match_fix_ui.py`）：`git diff` 里这些判据行**没有删除**（这是 §3.7 裁决 A「默认落点不变」的直接验证）；
+- [ ] **人工跑一遍 e2e 页面**（评审意见 P1-4，**不能只靠 pytest 自动化**）：Popover / Tooltip 都属于**悬浮元素**，容易出现「浮层未挂载 / 定位漂移 / 遮挡目标 / 首次 hover 不触发」等只在真实浏览器里才暴露的问题。至少人工核对这 5 处：
+  1. 链路表的「详情」Popover —— 点开后逐跳明细是否完整可见、是否被视口边缘截断；
+  2. 实体表的「判定理由」Popover —— 三段是否齐全、长文本是否撑爆；
+  3. 【评审通过(N)】的 Tooltip —— 409 警示文案是否完整显示、是否遮挡按钮；
+  4. 标签墙的可点选标签 —— 点击后筛选生效、再次点击可取消；
+  5. 树/表双向联动 —— 点树节点后**左侧树没有被滚出视口**（12.8 期 T162.5 同坑）；
+- [ ] 后端全量 **exit 0**，用例数 ≥ 1939；
+- [ ] `npm run lint` warnings ≤ 36；
+- [ ] `python -m alembic heads` 仍是 `0034 (head)`；
+- [ ] **变异测试**：把引导条数字写死 → e2e 必须报红。
+
+---
+
+## 3. 任务依赖
+
+```
+T204（后端补字段）─────┬──→ T209（判定理由列 + 溯源可读化）
+                       └──→ T210（新增实体认知消除）
+
+T205（章节索引纯函数）─┬──→ T206（带标签章节树）──→ T207（标签墙筛选 + 双向联动）
+                       ├──→ T208（链路表格 + 传导路径列）
+                       └──→ T209
+
+T207 ──→ T211（Tab 顺序 / 引导条 / 二次确认 + 全量回归 + 收官）
+T208 ──→ T211
+T209 ──→ T211
+T210 ──→ T211
+```
+
+**可并行**：`T204` / `T205` 可同时开工（互不依赖）。
+
+**必须串行**：`T211` 是收口 Task，依赖全部前序。
+
+---
+
+## 4. 红线自检清单
+
+| # | 红线 | 怎么验 |
+|---|---|---|
+| 1 | 表结构零变更 | `git diff --stat migrations/ app/models/` 为空 |
+| 2 | 迁移 head 保持 `0034` | `.\.venv\Scripts\python.exe -m alembic heads` 输出 `0034 (head)` |
+| 3 | 既有 18 个增量端点零改动 | `git diff -U0 app/incremental/router.py app/incremental/links_router.py` 的**删除行**逐行确认为空 |
+| 4 | `impact_router.py` 只新增不改 | `git diff -U0 app/incremental/impact_router.py` 的删除行为空 |
+| 5 | `apply.py` / `second_pass.py` / `engine.py` / `context.py` 零改动 | `git diff --stat` 这四个文件为空（`second_pass.py` 在 T211 **只改前端同名文件**，后端零改动） |
+| 6 | 扫描引擎逻辑零改动 | `git diff -U0 app/incremental/impact.py` 的删除行只涉及 `ImpactEntity` 字段声明与 `resolve_entities` 的读出；`traverse` / `build_adjacency` / `_seed_chapters` 无 hunk |
+| 7 | `baseline_content` 不含章节正文 | 响应体里搜不到章节正文片段；`grep content app/incremental/schemas.py` 只命中 `baseline_content` 自身 |
+| 8 | 零新增端点 | `python scripts/check_frontend_contract.py` 的 `EXPECTED_ENDPOINTS` 仍是 8 且通过 |
+| 9 | 零新增前端依赖 | `git diff web/package.json` 为空 |
+| 10 | 既有 testid 一个都没删 | `git diff` 里**没有**删除 `data-testid="impact-` 的行 |
+| 11 | `impact-paths-collapse` testid 保留 | `grep 'impact-paths-collapse' web/src/pages/IncrementalImpactPanel.tsx` 命中 |
+| 12 | `via_chapters` 语义不变 | `tests/incremental/test_impact_entities.py` **零改动**且全绿 |
+| 13 | 写端点零改动 | `review` / `adopt` / `skip` / `settle` 四个端点实现零改动 |
+| 14 | 访客拦截不变 | `tests/incremental/test_impact_api.py` 权限矩阵用例零改动且全绿 |
+| 15 | 既有 e2e 只改交互步骤、不改断言语义 | `git diff tests/e2e/` 的删除行逐行确认：只删 Collapse 展开点击、加 Popover 点击，**断言文本一字不改** |
+| 16 | 前端契约脚本同步 | `python scripts/check_frontend_contract.py` 通过且 `PAIRS` 含新字段 |
+| 17 | 不物理删除任何行 | 本期无写路径改动，行数不变天然成立 |
+| 18 | 单 Task 文件数 ≤ 5 | `git show --stat <commit>` 每个 commit ≤ 5 文件 |
+| 19 | 单一提交对应单一 Task | `git log --oneline` 每个 commit 带任务号 |
+| 20 | 前端 lint 零新增警告 | `npm run lint` warnings ≤ 36 |
+
+---
+
+## 5. 验证记录
+
+| Task | 命令 | 实跑结果 | 日期 |
+|---|---|---|---|
+| T204 | `pytest tests\incremental\test_impact_reason.py ...` | **13 passed**（新增）/ `test_impact_api.py` + `test_impact_entities.py` **36 passed** / `tests\incremental` **全量 505 passed**；变异测试（跳数写死 → 2 跳用例转红）已做 | 2026-12-05 |
+| T205 | `npm run build && npm run lint` | 待填 | |
+| T206 | `npm run build && npm run lint` | 待填 | |
+| T207 | `npm run build && npm run lint` | 待填 | |
+| T208 | `npm run build && npm run lint` | 待填 | |
+| T209 | `npm run build && npm run lint` | 待填 | |
+| T210 | `npm run build && npm run lint` | 待填 | |
+| T211 | 全量 pytest + e2e + build + lint + alembic heads | 待填 | |
+
+---
+
+## 6. 实施中调整的地方
+
+> 与 spec / plan 的偏差，写清原因。这是收官总结的素材。
+
+> **⚠️ 收官总结必须记录本表的前两条偏差**（评审意见 P3-2）：第 1 条（二次确认文案）与第 2 条（引导条不展示「已评审回写数」）都是**机制层面的口径修正**——
+> 它们源于「**已评审**这个事实在本期没有后端载体」这一硬约束，不是随手改文案。
+> 收官总结的「关键设计决策」章节要写清这一点，否则后续维护者会误以为
+> 「当年为什么不做已评审计数 / 为什么不按条件弹窗」是漏做。
+
+| # | 偏差 | 原因 | 登记日期 |
+|---|---|---|---|
+| 1 | 二次确认的**最终文案**与 spec §3.4.2 初始版本不同 | spec 初版文案「本次尚未在【变更波及分析】中确认任何受影响实体」**需要知道「是否评审过」**，而该事实**没有载体**（评审回写只写标签，不写「这批被确认过」的记录；同一目标二次评审会 409）。改用 plan §2.8 的版本：不依赖该事实，文案恒成立。**AC-333 同步调整** | 2026-12-05 |
+| 2 | 引导条不展示「已评审回写数」 | 同上：「已评审」没有载体。要展示必须新增载体 → 属方案 B 范围（本期不做） | 2026-12-05 |
+| 3 | T204 通道 A 查询**只多取了 `rationale`**，没有取 `.confidence` | 语义上 `confidence` 在实体行里的展示值是**路径置信度**（`path_confidence`，来自 `paths`），通道 A 的结论置信度没有消费点；取回来会变成死字段。**不影响 AC-331**（判定依据 = 模型原文） | 2026-12-05 |
+| 4 | T204 新增了 `_safe_title` 归一化（折叠换行 / 制表符） | tasks 只写了「特殊字符不错乱」的核对点，实现方式由本 Task 自定：折叠空白比「不做处理」更稳，且不动标题原文（只影响说明句拼接） | 2026-12-05 |
