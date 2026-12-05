@@ -150,6 +150,11 @@ class ImpactEntity:
 
     `source` 是 `conclusions`（通道 A：命中章节里有该实体的结论）或
     `fallback`（通道 B：章节里没有结论，按归属兜底）。
+
+    `rationale` / `baseline_content` 是 13.5 期 T204 新增的**只读展示字段**：
+    前者是判定依据（通道 A 模型原文 / 通道 B 引擎生成），后者是基线原有内容四段。
+    **两者都用 `None` 表示「查不到 / 全空」**，不用 `{}`——dataclass、Pydantic、
+    TS 三处口径统一（评审 P1-5）。
     """
 
     target_type: str
@@ -163,6 +168,8 @@ class ImpactEntity:
     path_confidence: Decimal
     strength: str
     via_chapters: tuple[int, ...] = ()
+    rationale: str | None = None
+    baseline_content: dict | None = None
 
 
 @dataclass
@@ -526,6 +533,38 @@ def resolve_entities(
             return (chapter_id,)
         return (path.from_chapter_id, path.to_chapter_id)
 
+    def _fallback_rationale(chapter_id: int) -> str:
+        """通道 B 的判定依据（引擎生成的说明句）。
+
+        **必须是中性表述、不得出现「种子「X」」**（评审 P0-3）：`_via_of` 只返回
+        `(from, to)` 两段，2~3 跳时 `from` 是**中间章节**而不是种子——把中间章节
+        说成「种子」是错的。所以按跳数分两种说法：
+
+        - `hops == 0`：该章节本身就是种子章节 → 说「归属种子章节」；
+        - `hops >= 1`：说「由上一跳章节 X 经 N 跳扩散至本章」。
+
+        标题经 `_safe_title` 归一化（折叠换行 / 制表符），避免破坏单行文案。
+        """
+        hops = _hops_of(chapter_id)
+        confidence = _confidence_of(chapter_id)
+        own_title = _safe_title(known_titles.get(chapter_id, ""))
+        if hops == 0:
+            return (
+                f"归属章节「{own_title}」是本次变更的种子章节，"
+                "该实体本身无直接变更结论，仍纳入连带回归范围"
+            )
+        path = best_path.get(chapter_id)
+        from_title = ""
+        if path is not None:
+            from_title = _safe_title(
+                path.from_chapter_title
+                or known_titles.get(path.from_chapter_id, "")
+            )
+        return (
+            f"图谱扩散：由上一跳章节「{from_title}」经 {hops} 跳扩散至本章，"
+            f"路径置信度 {confidence:.2f}"
+        )
+
     # ---- 通道 A：章节里的结论实体（保留原标签） ----
     conclusion_rows = session.execute(
         select(
@@ -533,6 +572,7 @@ def resolve_entities(
             IncrementalConclusion.target_type,
             IncrementalConclusion.target_id,
             IncrementalConclusion.label_type,
+            IncrementalConclusion.rationale,
         ).where(
             IncrementalConclusion.analysis_id == analysis.id,
             IncrementalConclusion.chapter_id.in_(chapter_ids),
@@ -542,7 +582,7 @@ def resolve_entities(
     ).all()
 
     entities: dict[tuple[str, int], ImpactEntity] = {}
-    for chapter_id, target_type, target_id, label_type in conclusion_rows:
+    for chapter_id, target_type, target_id, label_type, rationale in conclusion_rows:
         key = (str(target_type), int(target_id))
         if key in entities:
             # 同一实体在同一分析里只出现一次（唯一键保证结论不重复）
@@ -559,6 +599,8 @@ def resolve_entities(
             path_confidence=_confidence_of(int(chapter_id)),
             strength=_strength(_confidence_of(int(chapter_id))),
             via_chapters=_via_of(int(chapter_id)),
+            # 通道 A 的判定依据 = 模型原文（没给就是 None，前端显示「—」）
+            rationale=rationale,
         )
 
     # ---- 通道 B：按章节归属兜底（标签恒为 unchanged） ----
@@ -626,6 +668,7 @@ def resolve_entities(
                     path_confidence=_confidence_of(int(function_chapter_id)),
                     strength=_strength(_confidence_of(int(function_chapter_id))),
                     via_chapters=_via_of(int(function_chapter_id)),
+                    rationale=_fallback_rationale(int(function_chapter_id)),
                 )
         # 功能点归属某章
         if (
@@ -647,16 +690,20 @@ def resolve_entities(
                     path_confidence=_confidence_of(int(point_chapter_id)),
                     strength=_strength(_confidence_of(int(point_chapter_id))),
                     via_chapters=_via_of(int(point_chapter_id)),
+                    rationale=_fallback_rationale(int(point_chapter_id)),
                 )
 
-    # ---- 实体名读时联表（通道 A 的名字还没取） ----
-    missing = [key for key, item in entities.items() if not item.target_name]
-    if missing:
-        names = _load_target_names(session, project_id=project_id, keys=missing)
-        for key, item in entities.items():
-            if not item.target_name:
-                item = replace(item, target_name=names.get(key, ""))
-                entities[key] = item
+    # ---- 实体名 + 基线原有内容读时联表（覆盖**全部**实体，不只缺名的那批） ----
+    # `_load_baseline_details` **一次取回** name + 四段内容（按类型分组两次 IN），
+    # 所以 `baseline_content` 每一行都有值（查不到为 None），不是只给「缺名称」那批。
+    details = _load_baseline_details(
+        session, project_id=project_id, keys=list(entities)
+    )
+    for key, item in entities.items():
+        detail = details.get(key)
+        name = item.target_name or (detail["name"] if detail is not None else "")
+        content = detail["baseline_content"] if detail is not None else None
+        entities[key] = replace(item, target_name=name, baseline_content=content)
 
     return sorted(
         entities.values(),
@@ -723,6 +770,105 @@ def _load_chapter_titles(
         )
     ).all()
     return {int(row[0]): str(row[1]) for row in rows}
+
+
+def _safe_title(title: str | None) -> str:
+    """把章节标题归一化成**单行文本**再拼进说明句（13.5 期 T204）。
+
+    章节标题来自文档解析，可能含换行 / 制表符 / 连续空白——直接拼进
+    `图谱扩散：由上一跳章节「X」…` 会把句子撑成多行、或让日志与前端
+    展示错位。这里统一把**任意空白序列折叠成一个空格**并去掉首尾空白。
+
+    标题里的引号 / 反斜杠等**不做转义**：文案用的是直角引号「」，
+    不参与 Python 字符串解析，原样保留即可（评审 P1-3）。
+    """
+    if not title:
+        return ""
+    return " ".join(str(title).split())
+
+
+def _baseline_content_of(
+    description: str | None,
+    ui_elements: str | None,
+    constraints: str | None,
+    expected_results: str | None,
+) -> dict | None:
+    """四段内容 → `baseline_content` 字典；**四段全空返回 `None`**。
+
+    返回 `None` 而不是 `{}`：前端据此判断「整段不显示」，
+    空字典会让前端渲染出一个空区块（评审 P1-5）。
+    """
+    if all(
+        value is None
+        for value in (description, ui_elements, constraints, expected_results)
+    ):
+        return None
+    return {
+        "description": description,
+        "ui_elements": ui_elements,
+        "constraints": constraints,
+        "expected_results": expected_results,
+    }
+
+
+def _load_baseline_details(
+    session: Session, *, project_id: int, keys: list[tuple[str, int]]
+) -> dict[tuple[str, int], dict]:
+    """批量取「实体名 + 基线原有内容四段」（13.5 期 T204）。
+
+    **一次取回、两条 SQL**（按 `target_type` 分组，各一次 `IN`），**禁止 N+1**：
+    实体清单可能有几十行，逐行查会让 `GET /impact` 明显变慢。
+
+    返回 `dict[(target_type, target_id)] -> {"name": str, "baseline_content": dict | None}`。
+    **查不到的目标不出现在结果里**（调用方按「缺失」处理：名字回退成空串、
+    内容为 `None`），不抛异常——目标可能已被删除。
+
+    **读时联表、不落库**：与 `_load_target_names` 同一口径，目标改名 / 被删时
+    历史记录不该被冻在旧值上。
+    """
+    function_ids = [tid for kind, tid in keys if kind == "function"]
+    point_ids = [tid for kind, tid in keys if kind == "feature_point"]
+    details: dict[tuple[str, int], dict] = {}
+
+    if function_ids:
+        for row in session.execute(
+            select(
+                BaselineFunction.id,
+                BaselineFunction.name,
+                BaselineFunction.description,
+                BaselineFunction.ui_elements,
+                BaselineFunction.constraints,
+                BaselineFunction.expected_results,
+            ).where(
+                BaselineFunction.project_id == project_id,
+                BaselineFunction.id.in_(function_ids),
+            )
+        ).all():
+            details[("function", int(row[0]))] = {
+                "name": str(row[1]),
+                "baseline_content": _baseline_content_of(row[2], row[3], row[4], row[5]),
+            }
+
+    if point_ids:
+        for row in session.execute(
+            select(
+                BaselineFeaturePoint.id,
+                BaselineFeaturePoint.name,
+                BaselineFeaturePoint.description,
+                BaselineFeaturePoint.ui_elements,
+                BaselineFeaturePoint.constraints,
+                BaselineFeaturePoint.expected_results,
+            ).where(
+                BaselineFeaturePoint.project_id == project_id,
+                BaselineFeaturePoint.id.in_(point_ids),
+            )
+        ).all():
+            details[("feature_point", int(row[0]))] = {
+                "name": str(row[1]),
+                "baseline_content": _baseline_content_of(row[2], row[3], row[4], row[5]),
+            }
+
+    return details
 
 
 def _load_target_names(

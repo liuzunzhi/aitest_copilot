@@ -216,6 +216,9 @@ def test_impact_entities_contract_and_via_chapters(client: TestClient, db: Sessi
         "path_confidence",
         "strength",
         "via_chapters",
+        # 13.5 期 T204：只读的判定理由 + 基线原有内容
+        "rationale",
+        "baseline_content",
     }
     assert item["target_type"] == "function"
     assert item["target_id"] == function.id

@@ -46,6 +46,7 @@ from app.common.errors import GuestNotAllowed
 from app.incremental import impact as impact_engine
 from app.incremental import service
 from app.incremental.schemas import (
+    BaselineContentOut,
     ChangedEntityOut,
     ChangedEntityPageOut,
     ImpactEdgeOut,
@@ -181,6 +182,12 @@ def scan_impact(
                 path_confidence=float(item.path_confidence),
                 strength=item.strength,
                 via_chapters=list(item.via_chapters),
+                rationale=item.rationale,
+                baseline_content=(
+                    BaselineContentOut(**item.baseline_content)
+                    if item.baseline_content is not None
+                    else None
+                ),
             )
             for item in result.entities
         ],

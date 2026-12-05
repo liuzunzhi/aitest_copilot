@@ -16,6 +16,7 @@ __all__ = [
     "AnalysisOut",
     "AppliedLabelOut",
     "ApplyResultOut",
+    "BaselineContentOut",
     "ChangedEntityOut",
     "ChangedEntityPageOut",
     "ChapterLinkAnalyzeOut",
@@ -304,11 +305,29 @@ class ImpactPathOut(BaseModel):
     chain: list[ImpactEdgeOut] = []
 
 
+class BaselineContentOut(BaseModel):
+    """基线实体**原有内容**的四段（13.5 期 T204）。
+
+    **只读联表**、不落库、**不含章节正文**（D1 拍板）。四段全空 / 目标查不到时
+    外层 `baseline_content` 直接给 `None`，不返回一个四段全空的对象。
+    """
+
+    description: str | None = None
+    ui_elements: str | None = None
+    constraints: str | None = None
+    expected_results: str | None = None
+
+
 class ImpactEntityOut(BaseModel):
     """受影响实体清单里的一行。
 
     `source`：`conclusions`（通道 A，保留原标签）/ `fallback`（通道 B 兜底，
     标签恒为 `unchanged`）。`via_chapters` 是溯源章节路径（含种子与命中章节）。
+
+    13.5 期 T204 新增两个**只读**字段（零迁移）：
+
+    - `rationale`：判定依据。通道 A 是模型原文；通道 B 是引擎生成的扩散说明；
+    - `baseline_content`：基线实体原有内容四段；查不到 / 全空时为 `None`。
     """
 
     target_type: str
@@ -322,6 +341,8 @@ class ImpactEntityOut(BaseModel):
     path_confidence: float
     strength: str
     via_chapters: list[int] = []
+    rationale: str | None = None
+    baseline_content: BaselineContentOut | None = None
 
 
 class ImpactStatsOut(BaseModel):
