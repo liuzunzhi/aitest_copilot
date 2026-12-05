@@ -11,10 +11,12 @@ import { useLocation, useParams } from 'react-router-dom'
 
 import {
   addMember,
+  approveApplication,
   fetchOverview,
   fetchTodos,
   listMembers,
   listProjectApplications,
+  rejectApplication,
   removeMember,
   updateMemberRole,
 } from '../api'
@@ -143,6 +145,33 @@ export default function ProjectDetailPage() {
     }
   }
 
+  async function handleApproveApplication(application: Application, role: string) {
+    try {
+      await approveApplication(projectId, application.id, role)
+      message.success('申请已通过')
+      await reloadApplications()
+      await reloadMembers()
+      await reloadOverview()
+      return true
+    } catch (error) {
+      message.error(errorMessage(error))
+      return false
+    }
+  }
+
+  async function handleRejectApplication(application: Application, reason: string) {
+    try {
+      await rejectApplication(projectId, application.id, reason)
+      message.success('申请已驳回')
+      await reloadApplications()
+      await reloadOverview()
+      return true
+    } catch (error) {
+      message.error(errorMessage(error))
+      return false
+    }
+  }
+
   return (
     <div>
       <Typography.Title level={4} style={{ marginTop: 0 }}>
@@ -237,6 +266,8 @@ export default function ProjectDetailPage() {
                 onSubmitAddMember={submitAddMember}
                 onChangeRole={changeRole}
                 onRemoveMember={handleRemove}
+                onApproveApplication={handleApproveApplication}
+                onRejectApplication={handleRejectApplication}
               />
             ),
           },

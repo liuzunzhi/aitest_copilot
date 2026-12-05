@@ -2,6 +2,7 @@ import { useState } from 'react'
 import {
   Button,
   Form,
+  Input,
   InputNumber,
   Modal,
   Popconfirm,
@@ -20,6 +21,13 @@ const PROJECT_ROLE_LABELS: Record<string, string> = {
   member: '成员',
   guest: '访客',
 }
+
+/**
+ * 审批通过时可授予的角色白名单——必须与后端
+ * `app/projects/apply_service.py` 的 `GRANTABLE_ROLES` 逐字一致，
+ * 否则前端能选、后端报 INVALID_ROLE_ASSIGNMENT。
+ */
+const GRANTABLE_ROLES = ['project_admin', 'member', 'guest'] as const
 
 const APPLICATION_STATUS_LABELS: Record<string, string> = {
   pending: '待审批',
@@ -46,6 +54,10 @@ interface Props {
   onSubmitAddMember: (userId: number, role: string) => Promise<boolean>
   onChangeRole: (member: Member, role: string) => Promise<void>
   onRemoveMember: (member: Member) => Promise<void>
+  /** 审批通过申请：role 为授予的角色（后端 approve 必填）。返回 false 表示失败，弹窗保持打开。 */
+  onApproveApplication: (application: Application, role: string) => Promise<boolean>
+  /** 驳回申请：reason 为驳回理由（后端 reject 必填）。返回 false 表示失败，弹窗保持打开。 */
+  onRejectApplication: (application: Application, reason: string) => Promise<boolean>
 }
 
 /**
@@ -78,9 +90,17 @@ export default function ProjectMembersTab({
   onSubmitAddMember,
   onChangeRole,
   onRemoveMember,
+  onApproveApplication,
+  onRejectApplication,
 }: Props) {
   const [adding, setAdding] = useState(false)
   const [form] = Form.useForm<{ user_id: number; role: string }>()
+  // 审批弹窗状态：正在审批 / 正在驳回的申请 + 驳回理由草稿
+  const [approving, setApproving] = useState<Application | null>(null)
+  const [approveRole, setApproveRole] = useState<string>('member')
+  const [rejecting, setRejecting] = useState<Application | null>(null)
+  const [rejectReason, setRejectReason] = useState('')
+  const [rejectError, setRejectError] = useState('')
 
   const memberColumns: ColumnsType<Member> = [
     { title: '用户名', dataIndex: 'username' },
@@ -156,6 +176,53 @@ export default function ProjectMembersTab({
         </Tag>
       ),
     },
+    // 审批写操作仅项目管理员可用（后端 approve / reject 要求 project_admin）
+    ...(canManage
+      ? [
+          {
+            title: '操作',
+            key: 'actions',
+            width: 160,
+            render: (_: unknown, application: Application) =>
+              application.status === 'pending' ? (
+                <Space>
+                  <Button
+                    size="small"
+                    type="primary"
+                    data-testid="application-approve"
+                    onClick={() => {
+                      // 默认按申请的期望角色预选，管理员可在弹窗里改
+                      setApproveRole(
+                        (GRANTABLE_ROLES as readonly string[]).includes(
+                          application.desired_role,
+                        )
+                          ? application.desired_role
+                          : 'member',
+                      )
+                      setApproving(application)
+                    }}
+                  >
+                    通过
+                  </Button>
+                  <Button
+                    size="small"
+                    danger
+                    data-testid="application-reject"
+                    onClick={() => {
+                      setRejectReason('')
+                      setRejectError('')
+                      setRejecting(application)
+                    }}
+                  >
+                    驳回
+                  </Button>
+                </Space>
+              ) : (
+                '—'
+              ),
+          },
+        ]
+      : []),
   ]
 
   async function submitAddMember() {
@@ -165,6 +232,29 @@ export default function ProjectMembersTab({
     if (!ok) return
     setAdding(false)
     form.resetFields()
+  }
+
+  async function submitApprove() {
+    if (!approving) return
+    const ok = await onApproveApplication(approving, approveRole)
+    // 失败时弹窗保持打开（用户能直接改角色重试）——与 onSubmitAddMember 一致
+    if (!ok) return
+    setApproving(null)
+  }
+
+  async function submitReject() {
+    if (!rejecting) return
+    // 后端 reject 的 reason 必填——前端先拦一道，避免提交空理由
+    const reason = rejectReason.trim()
+    if (!reason) {
+      setRejectError('请填写驳回理由')
+      return
+    }
+    const ok = await onRejectApplication(rejecting, reason)
+    if (!ok) return
+    setRejecting(null)
+    setRejectReason('')
+    setRejectError('')
   }
 
   return (
@@ -237,6 +327,80 @@ export default function ProjectMembersTab({
                 value,
                 label,
               }))}
+            />
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      {/* 审批通过：需要确认授予的角色（后端 approve 的 role 必填且有白名单） */}
+      <Modal
+        open={approving !== null}
+        title="通过加入申请"
+        okText="确认通过"
+        cancelText="取消"
+        okButtonProps={{ 'data-testid': 'application-approve-ok' }}
+        onCancel={() => setApproving(null)}
+        onOk={submitApprove}
+        destroyOnHidden
+      >
+        <Form layout="vertical" requiredMark={false}>
+          <Form.Item label="申请人">
+            {approving?.applicant?.username ?? '—'}
+          </Form.Item>
+          <Form.Item label="申请理由">
+            {approving?.reason || '—'}
+          </Form.Item>
+          <Form.Item label="期望角色">
+            {approving ? (PROJECT_ROLE_LABELS[approving.desired_role] ?? approving.desired_role) : '—'}
+          </Form.Item>
+          <Form.Item label="授予角色" required>
+            <Select
+              value={approveRole}
+              onChange={setApproveRole}
+              data-testid="application-approve-role"
+              options={GRANTABLE_ROLES.map((value) => ({
+                value,
+                label: PROJECT_ROLE_LABELS[value],
+              }))}
+            />
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      {/* 驳回：后端 reject 的 reason 必填 */}
+      <Modal
+        open={rejecting !== null}
+        title="驳回加入申请"
+        okText="确认驳回"
+        cancelText="取消"
+        okButtonProps={{ 'data-testid': 'application-reject-ok' }}
+        onCancel={() => {
+          setRejecting(null)
+          setRejectReason('')
+          setRejectError('')
+        }}
+        onOk={submitReject}
+        destroyOnHidden
+      >
+        <Form layout="vertical" requiredMark={false}>
+          <Form.Item label="申请人">
+            {rejecting?.applicant?.username ?? '—'}
+          </Form.Item>
+          <Form.Item
+            label="驳回理由"
+            required
+            validateStatus={rejectError ? 'error' : undefined}
+            help={rejectError || undefined}
+          >
+            <Input.TextArea
+              rows={3}
+              value={rejectReason}
+              data-testid="application-reject-reason"
+              placeholder="请填写驳回理由"
+              onChange={(event) => {
+                setRejectReason(event.target.value)
+                if (rejectError) setRejectError('')
+              }}
             />
           </Form.Item>
         </Form>
