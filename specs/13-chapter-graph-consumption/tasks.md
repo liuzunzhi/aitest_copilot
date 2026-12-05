@@ -849,7 +849,8 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | T199 | 后端全量 | ✅ | **1936 passed / 99 deselected / exit 0** | 基线 1924 + 本期 12；变异测试：① 去掉 `analysis_id` 过滤 → 「只清本轮」用例红（**首轮未被抓住，补强用例后抓住，见 §6 第 24 条**）；② 物理删除结论行 → 「行数不变」用例红；③ `clear_reason` 改成 `misjudged` → 清除原因断言红 |
 | T200 | `npm run build && npm run lint` | ✅ | **build 通过；lint 36 warnings / 0 errors** | 8 个 API 函数 + 12 个类型 + 6 个枚举映射 + 4 个渲染函数 + 5 个错误码文案；**warnings 数与基线一致**（未增加） |
 | T200 | `python scripts/check_frontend_contract.py` | ✅ | **12 组字段 + 8 个路径全一致 / exit 0** | 新增核对脚本：前后端字段名与端点路径机器比对；变异测试（前端多字段 / 路径写错）均准确报红 |
-| T201 | `npm run build && npm run lint` | | | |
+| T201 | `npm run build && npm run lint` | ✅ | **build 通过；lint 36 warnings / 0 errors** | 新建 `ChapterPicker.tsx` + `NewDraftPanel.tsx`；warnings 与基线一致（首版多出 2 条 `react(set-state-in-effect)`，已改掉，见 §6 第 29 条） |
+| T201 | 编译变异测试（未引用文件是否被 `tsc` 检查） | ✅ | **`error TS2339: Property 'not_exist_field' does not exist on type 'Chapter'`** | 两个组件此刻还没被任何页面引用，存在「`tsc` 跳过未引用文件」的风险；故意写错一个字段名确认能报红，恢复后转绿 |
 | T202 | `npm run build && npm run lint` | | | |
 | T203 | `pytest -m "not e2e"` | | | 基线 1768 |
 | T203 | `scripts/run_e2e.py` | | | 基线 99 |
@@ -892,3 +893,6 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | 26 | T199 的「结清限管理员」写「后端 `ensure_admin` 鉴权」 | 用 `permissions.ensure_writable_project` + `permissions.ensure_admin` **两个** | 只调 `ensure_admin` 的话，**归档项目**会返回 403 `NOT_PROJECT_ADMIN` 而不是 409 `PROJECT_ARCHIVED`——与全项目「先判归档再判角色」的固定顺序不一致。`app/baselines/service.py:clear_label` 内部也是这两个都调（`:1384-1385`），照抄它的顺序 |
 | 27 | T200 产出 3 个文件 | 实际 **4 个文件**（新增 `scripts/check_frontend_contract.py`） | 前端类型是**手写**的、后端 schema 是 Pydantic 定义的——两边各写一份，字段名对不上要等运行时才发现（前端拿到 `undefined`）。TypeScript 编译**查不出**这个（类型是本地声明的）。加一个机器比对脚本，把「后端 schema 字段集 ↔ 前端 TS 接口字段集」与「前端调用的路径 ↔ 后端实际注册的端点」两件事变成**可复现的检查**。与 T193 的 `scripts/check_migration.py` 同一思路：结构层的漂移要在结构层查 |
 | 28 | T200 的路径常量写「`IMPACT` / `NEW_DRAFTS`（参照 `INCREMENTAL` 在 :1203 的写法）」 | 额外加了 `NEW_DRAFTS` 常量，且 `IMPACT` / `NEW_DRAFTS` **复用** `INCREMENTAL` | 前缀 `/projects/{id}/incremental` 在 `INCREMENTAL` 里已经定义过；再写一遍就是**第二份**前缀常量，改一处漏一处。后端那侧也是同一个 `router = APIRouter(prefix="/api/projects/{project_id}/incremental")`——前后端各自只留**一个**前缀出处 |
+| 29 | T201 未提加载态的写法 | `loading` 初值设 `true`，effect 内**只在 `await` 之后** `setState` | 首版在 effect 开头同步 `setLoading(true)` / `setError(null)`，立刻新增 2 条 `react(set-state-in-effect)` warning（基线 36 → 38）。任务要求「warnings 不增加」，故改成：初值即 `true`（挂载后必然要拉一次），effect 体只发起异步请求，所有 `setState` 都在 `await` 之后。**后人把初值改回 `false` 会立刻把 warning 带回来** |
+| 30 | T201 核对点写「空态文案与 spec **§7.4** 逐字一致」 | 按 **§6.4** 的文案实现：「本次分析未识别出新增基线实体。」 | §7.4 是**波及分析面板**的三条空态（无变更种子 / 无基线资产 / 扫描无波及结果，T202 才用）；草稿面板的空态在 §6.4 明确写着「本次分析未识别出新增基线实体。」。tasks 这里引错了章节号，实现按**语义正确**的那条走 |
+| 31 | T201 只要求「批量采纳 / 批量丢弃」 | 批量采纳**要求所选草稿同类型**（混合类型提示分批），且逐条调 `adopt` 接口 | 后端没有批量采纳端点（`adopt` 一次一条）；不同类型要选不同父级（功能→模块 / 功能点→功能），一个弹窗只能放一个父级选择器。混着提交必然一半失败，不如在入口就拦住并说明。逐条调时**一条失败不影响其余**，最后汇总「成功 N 条 / 失败 M 条」 |
