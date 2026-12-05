@@ -844,7 +844,9 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | T198 | `pytest test_impact_review.py -v` | ✅ | **17 passed** | AC-314（标签 + **映射行**）+ AC-323（间接溯源 + 零迁移）+ 非法标签 400 + 归档跳过 + 重复 409 + 不创建实体 + 审计 + 权限 |
 | T198 | `pytest tests/incremental tests/baselines` | ✅ | **692 passed** | 干净库串行，零回归（T197 的 675 + 本期 17） |
 | T198 | 后端全量 | ✅ | **1924 passed / 99 deselected / exit 0** | 基线 1907 + 本期 17；变异测试：① 绕过 `write_labels` 自建标签（游离标签）→ 7 条红；② 吞掉 `skipped_missing` → 2 条红；③ 放开标签校验 → 2 条红（产出段抛 `ValueError` 而非 400） |
-| T199 | `pytest test_impact_settle.py -v` | | | |
+| T199 | `pytest test_impact_settle.py -v` | ✅ | **12 passed** | AC-315（结论 `archived` + 标签 `cleared`，**行数都不变**）+ 人工标签不受影响 + 草稿不受影响 + 只清本轮 + 审计 + 幂等 + 权限矩阵 + 结清后清单/种子为空 |
+| T199 | `pytest tests/incremental tests/baselines` | ✅ | **704 passed** | 干净库串行，零回归（T198 的 692 + 本期 12） |
+| T199 | 后端全量 | ✅ | **1936 passed / 99 deselected / exit 0** | 基线 1924 + 本期 12；变异测试：① 去掉 `analysis_id` 过滤 → 「只清本轮」用例红（**首轮未被抓住，补强用例后抓住，见 §6 第 24 条**）；② 物理删除结论行 → 「行数不变」用例红；③ `clear_reason` 改成 `misjudged` → 清除原因断言红 |
 | T200 | `npm run build && npm run lint` | | | |
 | T201 | `npm run build && npm run lint` | | | |
 | T202 | `npm run build && npm run lint` | | | |
@@ -884,3 +886,6 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | 21 | T198 的 `errors.py` 要加 5 个错误码（`GuestNotAllowed` / `InvalidImpactReview` / `NewDraftNotFound` / `NewDraftNotEditable` / `NewDraftDuplicate`） | 实际只加 **1 个**（`InvalidImpactReview`） | 另 4 个在 T189 / T197 已经加好了（§6 第 3、19 条已登记提前加的理由）。T198 的「5 个」是**按 tasks 原始清单写的**，与实际状态脱节——照单全收会变成「重复定义同名类」 |
 | 22 | T198 的 `review_entities` 签名是 `(session, *, project_id, analysis, actor, items)` | 同上，但**目标名服务端现查**（不采信前端传的 `target_name`） | `apply.LabelableTarget.target_name` 只用于两处：`DuplicateLabel` 的错误文案（「「<名字>」在同一快照下已有同类型生效标签」）与排查。让前端传什么就显示什么，等于让请求体决定服务端文案——**服务端现查一次更稳**（多一次联表查询，换掉一个不可信输入源） |
 | 23 | T198 的测试清单写 6 项 | 实际 **9 项**（17 条用例） | 额外补了：① 「评审回写**不创建实体**」——spec §3.11 反复强调「两条路径不得混用」，不测就可能混进去（误建实体 → 基线被灌入重复实体）；② 「功能 active 但**所属模块已归档**」也要跳过——`_valid_target_ids` 的口径比「功能自己归档」更严，只测前者测不出；③ 「AC-323 的**零迁移**面」——断言 `baseline_labels` 表**没有** `source_document_id` 列，防止将来有人「顺手加一列」把间接溯源变成两份数据源 |
+| 24 | T199 的测试清单写「只清有 `incremental_labels` 映射的标签」 | 拆成**三条**独立断言（人工标签 / 别的分析的标签 / 别的分析的结论） | **首轮变异测试暴露了盲区**：把 `IncrementalLabel.analysis_id = analysis.id` 这个过滤去掉后，用例**全绿**——因为「人工标签」本来就没有映射行，JOIN 本身就排除了它，测不出「过滤缺失」。真正的风险是**别的分析回写的标签**（它有映射行，只是 `analysis_id` 不同）会被误清。已补 `test_settle_only_affects_own_analysis`（让另一个分析也评审回写一条，再断言它的标签仍 `active`），补强后变异立刻转红。**教训**：「有映射」与「是本轮的映射」是两个条件，只测前者测不出后者 |
+| 25 | T199 产出 3 个文件 | 实际 **4 个文件**（多改 `app/incremental/schemas.py`） | `ImpactSettleOut`（`analysis_id` / `settled_at` / 两个计数）是结清端点的响应体，属于既有 schema 文件的**新增**，按本期「不改既有 schema、只补新的」口径加在同一处。**零既有 schema 改动** |
+| 26 | T199 的「结清限管理员」写「后端 `ensure_admin` 鉴权」 | 用 `permissions.ensure_writable_project` + `permissions.ensure_admin` **两个** | 只调 `ensure_admin` 的话，**归档项目**会返回 403 `NOT_PROJECT_ADMIN` 而不是 409 `PROJECT_ARCHIVED`——与全项目「先判归档再判角色」的固定顺序不一致。`app/baselines/service.py:clear_label` 内部也是这两个都调（`:1384-1385`），照抄它的顺序 |

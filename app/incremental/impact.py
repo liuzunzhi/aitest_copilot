@@ -24,22 +24,29 @@
 """
 
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
 from decimal import Decimal
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
+from app.baselines import service as baseline_service
 from app.common.audit import write_audit
 from app.common.errors import InvalidImpactReview
 from app.incremental import apply as apply_module
 from app.models.baseline import (
     BaselineFeaturePoint,
     BaselineFunction,
+    BaselineLabel,
 )
 from app.models.baseline_new_drafts import BaselineNewDraft
 from app.models.chapter_link import DocumentChapterLink
 from app.models.document import DocumentChapter
-from app.models.incremental import IncrementalAnalysis, IncrementalConclusion
+from app.models.incremental import (
+    IncrementalAnalysis,
+    IncrementalConclusion,
+    IncrementalLabel,
+)
 from app.models.user import User
 
 # 种子标签：与 `second_pass._STRONG_LABELS` 同口径（changed / affected）。
@@ -70,6 +77,11 @@ _DRAFT_SEED_LABELS = ("new", "changed", "affected")
 # 同一个枚举、两种报错方式，刻意不共用常量。
 _REVIEW_LABEL_TYPES = ("changed", "affected")
 
+# 结清时的清除原因（spec §3.5）。既有六类里 `requirement_done`（需求完成）
+# 正是「本轮迭代结束」；`misjudged` 是产出段重跑专用，
+# `baseline_adjusted` 语义是「基线被调整了」——结清是「这轮需求做完了」。
+SETTLE_CLEAR_REASON = "requirement_done"
+
 # 四通道的优先级：数字越小越优先。
 # 同一章节被多个通道命中时，`source` 保留优先级最高的那个（spec §3.3
 # 「手动种子与自动种子同章时以 manual 优先展示」）。
@@ -77,6 +89,15 @@ _SOURCE_PRIORITY = {"manual": 0, "draft": 1, "analysis": 2, "history": 3}
 
 # 历史通道只并入「跑出过结果」的分析（与 spec §3.7 一致）。
 _HISTORY_STATUSES = ("succeeded", "partial")
+
+
+def _now() -> datetime:
+    """当前 UTC 时间（**去掉 tzinfo**）。
+
+    与 `app/incremental/service.py` / `app/baselines/service.py` 同一口径：
+    库里的 `DATETIME` 列是 naive 的，带时区会写错。
+    """
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 @dataclass(frozen=True)
@@ -837,7 +858,102 @@ def review_entities(
     return result.label_count, len(result.skipped_missing)
 
 
+# ---------------------------------------------------------------- T199 结清
+
+
+def settle_round(
+    session: Session,
+    *,
+    project_id: int,
+    analysis: IncrementalAnalysis,
+    actor: User,
+) -> tuple[int, int]:
+    """【结清本轮变更】：归档本轮结论 + 逻辑清除本轮回写的标签（AC-315）。
+
+    **两件事，行都不删**（spec §3.5）：
+
+    1. 本轮 `incremental_conclusions` 的 `status` → `'archived'`；
+    2. 本轮**经 `incremental_labels` 映射**回写的 `baseline_labels`
+       → 走既有 `baseline_service.clear_label(clear_reason='requirement_done')`，
+       只置 `cleared`。
+
+    **只清有映射的标签**：人工 / 审核来源的标签**不动**——用户明确
+    「不会删除已经评审回写的历史沉淀标签」。
+
+    **为什么复用 `clear_label`**：它自带 `baseline.label.clear` 审计、
+    依赖测试点的「需复审」标记、以及六类清除原因校验。自己写一遍
+    只会漏掉其中几项。
+
+    **不动草稿**：草稿是「待人工决定的新实体」，与「本轮差异标记」是两回事。
+    草稿由用户单独采纳或丢弃（spec §5.6）。
+
+    **幂等**：结清两次 → 第二次 `(0, 0)`，**返回 200 不报错**。
+    归档行已被 `status='archived'` 标记，清除过的标签已是 `cleared`，
+    两条查询都查不到 active 的了。
+
+    返回 `(archived_conclusions, cleared_labels)`。
+    """
+    # ① 归档本轮结论（只改 status，不 DELETE）
+    active_rows = session.scalars(
+        select(IncrementalConclusion.id).where(
+            IncrementalConclusion.analysis_id == analysis.id,
+            IncrementalConclusion.status == "active",
+        )
+    ).all()
+    for row_id in active_rows:
+        row = session.get(IncrementalConclusion, row_id)
+        if row is not None:
+            row.status = "archived"
+    session.flush()
+    archived_count = len(active_rows)
+
+    # ② 逻辑清除本轮回写的标签（只清有 incremental_labels 映射的）
+    label_ids = session.scalars(
+        select(BaselineLabel.id)
+        .join(
+            IncrementalLabel,
+            IncrementalLabel.baseline_label_id == BaselineLabel.id,
+        )
+        .where(
+            IncrementalLabel.analysis_id == analysis.id,
+            BaselineLabel.status == "active",
+        )
+        .order_by(BaselineLabel.id)
+    ).all()
+
+    cleared_count = 0
+    for label_id in label_ids:
+        baseline_service.clear_label(
+            session,
+            project_id=project_id,
+            label_id=label_id,
+            actor=actor,
+            clear_reason=SETTLE_CLEAR_REASON,
+            clear_note=None,
+        )
+        cleared_count += 1
+
+    write_audit(
+        session,
+        "incremental.impact.settle",
+        actor_id=actor.id,
+        actor_role=actor.global_role,
+        project_id=project_id,
+        target_type="incremental_analysis",
+        target_id=analysis.id,
+        after_data={
+            "analysis_id": analysis.id,
+            "settled_at": _now().isoformat(),
+            "archived_conclusions": archived_count,
+            "cleared_labels": cleared_count,
+        },
+    )
+    session.commit()
+    return archived_count, cleared_count
+
+
 __all__ = [
+    "SETTLE_CLEAR_REASON",
     "ImpactEdge",
     "ImpactEntity",
     "ImpactPath",
@@ -848,5 +964,6 @@ __all__ = [
     "resolve_entities",
     "review_entities",
     "scan_impact",
+    "settle_round",
     "traverse",
 ]

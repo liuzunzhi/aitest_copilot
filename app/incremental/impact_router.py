@@ -9,6 +9,7 @@
 - `PATCH /new-drafts/{draft_id}`                    编辑草稿
 - `POST /new-drafts/{draft_id}/adopt`               采纳草稿进基线
 - `POST /new-drafts/{draft_id}/skip`                丢弃草稿
+- `POST /analyses/{analysis_id}/settle`             结清本轮变更（**限管理员**）
 
 **既有端点零改动**：本文件是**独立路由文件**，`app/incremental/router.py`
 的 10 个端点与 `links_router.py` 的 8 个端点一个字节都没动
@@ -19,7 +20,7 @@
 | 角色 | 行为 |
 |---|---|
 | 项目管理员 | 全部可用 |
-| 普通成员 | 全部可用（用户明确「普通项目成员可…勾选评审实体」） |
+| 普通成员 | 全部可用**（结清除外）**（用户明确「普通项目成员可…勾选评审实体」） |
 | **访客（Guest）** | **403 `GUEST_NOT_ALLOWED`**（新增码） |
 | 非成员 | 403 `NOT_PROJECT_MEMBER`（既有码） |
 
@@ -27,12 +28,18 @@
 `ensure_member` 会放行。用 `NOT_PROJECT_MEMBER` 兜底文案不准确——
 它是「角色受限」，不是「不是成员」。所以每个端点都走同一个
 `_reject_guest` 辅助函数，**不重复写一遍遍**。
+
+**结清端点例外**：它走 `ensure_admin`（不是访客拦截）——
+访客与普通成员一样得到 **403 `NOT_PROJECT_ADMIN`**（spec §3.6 备注）。
 """
+
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.baselines import new_drafts as drafts_service
+from app.common import permissions
 from app.common.db import get_db
 from app.common.deps import current_user
 from app.common.errors import GuestNotAllowed
@@ -48,6 +55,7 @@ from app.incremental.schemas import (
     ImpactReviewOut,
     ImpactScanOut,
     ImpactSeedOut,
+    ImpactSettleOut,
     ImpactStatsOut,
     NewDraftAdoptIn,
     NewDraftAdoptOut,
@@ -65,11 +73,14 @@ _PAGE_SIZE_MAX = 200
 
 
 def _reject_guest(session: Session, *, project_id: int, actor: User) -> None:
-    """访客拦截（8 个端点共用）。
+    """访客拦截（除结清外的每个端点共用）。
 
     **在 `ensure_member` 之后调用**：先判「是不是成员」（非成员 →
     `NOT_PROJECT_MEMBER`），再判「是不是访客」（访客 → `GUEST_NOT_ALLOWED`）。
     顺序反了会让非成员访客收到 `GUEST_NOT_ALLOWED`，泄露「这项目有访客角色」。
+
+    **结清端点不走这里**：结清走 `ensure_admin`，访客与普通成员一样
+    得到 `NOT_PROJECT_ADMIN`（spec §3.6 备注）。
     """
     if actor.global_role == "system_admin":
         return
@@ -179,6 +190,45 @@ def scan_impact(
             entity_count=len(result.entities),
             max_hops=result.max_hops,
         ),
+    )
+
+
+@router.post("/analyses/{analysis_id}/settle", response_model=ImpactSettleOut)
+def settle_incremental_round(
+    project_id: int,
+    analysis_id: int,
+    session: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> ImpactSettleOut:
+    """【结清本轮变更】：归档本轮结论 + 逻辑清除本轮回写的标签。
+
+    **结清限管理员**（spec §3.6）：非管理员 → 403 `NOT_PROJECT_ADMIN`；
+    项目已归档 → 409 `PROJECT_ARCHIVED`。
+
+    **幂等**：结清两次 → 第二次返回 `0 / 0`，**200 不报错**。
+
+    **不动草稿**：草稿由用户单独采纳或丢弃。
+    """
+    # 顺序与既有写接口一致：项目 404 → 归档 409 → 角色 403
+    permissions.ensure_writable_project(session, project_id, action="结清本轮变更")
+    permissions.ensure_admin(
+        session, project_id=project_id, actor=user, action="结清本轮变更"
+    )
+    analysis = service.load_analysis(
+        session, project_id=project_id, analysis_id=analysis_id
+    )
+
+    archived_conclusions, cleared_labels = impact_engine.settle_round(
+        session,
+        project_id=project_id,
+        analysis=analysis,
+        actor=user,
+    )
+    return ImpactSettleOut(
+        analysis_id=analysis.id,
+        settled_at=datetime.now(timezone.utc),
+        archived_conclusions=archived_conclusions,
+        cleared_labels=cleared_labels,
     )
 
 

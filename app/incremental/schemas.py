@@ -35,6 +35,7 @@ __all__ = [
     "ImpactReviewOut",
     "ImpactScanOut",
     "ImpactSeedOut",
+    "ImpactSettleOut",
     "ImpactStatsOut",
     "NewDraftAdoptIn",
     "NewDraftAdoptOut",
@@ -471,4 +472,20 @@ class ImpactReviewOut(BaseModel):
 
     reviewed_count: int
     skipped_missing: int
+
+
+class ImpactSettleOut(BaseModel):
+    """【结清本轮变更】的结果。
+
+    `archived_conclusions` = 本轮被归档的结论行数；
+    `cleared_labels` = 被逻辑清除的标签行数。
+
+    **两个数字都是「本次实际动了多少」**，不是「累计多少」——
+    幂等结清第二次时它们都是 0。
+    """
+
+    analysis_id: int
+    settled_at: datetime
+    archived_conclusions: int
+    cleared_labels: int
 
