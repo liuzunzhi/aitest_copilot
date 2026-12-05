@@ -6,6 +6,50 @@
 - 前端：React 18 + TypeScript + Vite + Ant Design 6
 - 大模型：统一 Provider 抽象（OpenAI 兼容协议）+ Mock 实现，测试零真实网络
 - 研发方法：Spec Coding（`specs/` 下 spec / plan / tasks 三件套 + 可执行验收标准）
+- 当前进度：**13 期已收官**（后端 1939 条 + e2e 105 条，迁移 head `0034`）
+
+---
+
+## 0. 核心能力速览
+
+| 能力 | 落地期 | 一句话 | 关键入口 |
+|---|---|---|---|
+| 文档 → 功能基线 | 04 | 从需求文档推导「模块 / 功能 / 功能点」三级基线，带标签、快照与审核 | `app/baselines/derive.py` |
+| 增量影响分析 | 05 | 逐章分析文档变更，产出 `new / changed / affected / unchanged` 结论 | `app/incremental/engine.py`、`second_pass.py` |
+| 章节引用图 | 12 / 12.5 | 章节间的 `references / depends_on` 边，AI 分析 + 人工评审闭环 | `app/incremental/links.py`、`link_analyze.py` |
+| **变更波及分析** | **13** | 基于章节关联图谱的**多跳扩散（最多 3 跳）**，实时算出受影响的基线实体清单，支持**评审回写** | `app/incremental/impact.py`、`impact_router.py` |
+| **新实体草稿池** | **13** | AI 发现「基线里还不存在」的功能时不再丢弃，落成可编辑草稿，人工**采纳**进基线 | `app/models/baseline_new_drafts.py`、`app/baselines/new_drafts.py` |
+| **迭代结清** | **13** | 一键**归档本轮结论 + 逻辑清除本轮标签**，为下一迭代留出干净底座 | `POST .../incremental/analyses/{id}/settle` |
+| **大模型高可用基建** | **12.11** | 支持**关闭思维链**（按模型族动态分派参数）与 `max_tokens` 输出上界 | `app/llm/openai_compat.py`、`app/llm_admin/provider_service.py` |
+| 测试点 / 测试用例 | 07 / 08 | 由基线与测试点派生测试点与用例，支持评审、待复核指纹、Excel 导出 | `app/test_points/`、`app/test_cases/` |
+| 自动化执行 | 09 | 扫描测试资产入库，pytest 执行器编排与报告追溯 | `app/automation/` |
+| 流程基线 | 10 | 场景 CRUD、步骤覆盖、关联功能基线、反推与审核快照 | `app/process_baselines/` |
+
+### 13 期「变更波及分析」是怎么算的
+
+```
+① 种子提取（四通道，同章节只留最高优先级）
+   manual > draft > analysis > history
+   └─ 种子 = 「章节内含有带 changed / affected 标签的实体」的章节
+      （标签属于基线实体，章节本身没有标签）
+
+② 章节级扩散（最多 3 跳，全局 visited 断环）
+   只认 status='approved' 的 references / depends_on 边
+   路径置信度沿路连乘 Π edge.confidence，NULL 视为 1.0
+
+③ 实体级映射（双通道）
+   通道 A（结论）：incremental_conclusions → 保留实体原有标签
+   通道 B（归属兜底）：baseline_*.source_chapter_id → 标签恒为 unchanged
+   同一实体两通道都命中时只留通道 A
+
+④ 三个写操作（扫描全程只读、阅后即焚）
+   评审回写 → 复用产出段写标签 + 映射（不产生游离标签）
+   草稿采纳 → 建实体 + 写标签，source_method='incremental_new'（不写映射）
+   结　　清 → 结论 status='archived' + 本轮标签 clear_reason='requirement_done'
+```
+
+> **扫描结果不落库**：扩散实体实时算、阅后即焚；全期只有评审回写、草稿采纳、结清三处写操作。
+> **不物理删行**：结清只归档结论、只逻辑清除「有映射且属于本轮」的标签，人工与审核写入的标签一概不动。
 
 ---
 
@@ -14,20 +58,22 @@
 ```
 aitest_copilot/
 ├── app/                          # 后端应用
-│   ├── main.py                   # 应用入口 + 全部路由注册
+│   ├── main.py                   # 应用入口 + 全部路由注册（含 13 期 impact_router）
 │   ├── common/                   # 通用基建
 │   │   ├── config.py             # 配置（.env / 环境变量，必填项缺失即启动失败）
-│   │   ├── db.py                 # SQLAlchemy 引擎与会话
+│   │   ├── db.py                 # SQLAlchemy 引擎与会话（连接即强制 UTC）
 │   │   ├── deps.py               # 鉴权依赖 current_user（令牌 → 未吊销 → 未过期 → active）
 │   │   ├── permissions.py        # 项目级权限判定（成员 / 管理员 / 可读）
-│   │   ├── errors.py             # 全局错误码与异常处理
+│   │   ├── errors.py             # 全局错误码与异常处理（含 13 期 GUEST_NOT_ALLOWED 等）
 │   │   ├── audit.py              # 审计写入
 │   │   ├── security.py           # 密码哈希、令牌
 │   │   ├── settings.py           # 系统配置（落库）
+│   │   ├── progress.py           # 12.9 期：长耗时任务进度（进程内存快照，无新表）
 │   │   ├── clock.py / captcha.py / scoped_repo.py
 │   ├── models/                   # ORM 模型（新增模型必须在此 import）
 │   │   ├── user.py / token.py / project.py / application.py / system.py
 │   │   ├── document.py / baseline.py / baseline_derive.py / baseline_review.py
+│   │   ├── baseline_new_drafts.py   # 13 期：基线外新实体草稿表
 │   │   ├── chapter_link.py / incremental.py / llm.py
 │   │   ├── test_point.py / test_case.py / automation.py / process_baseline.py
 │   ├── auth/                     # 01 登录、注册、改密、令牌
@@ -37,15 +83,19 @@ aitest_copilot/
 │   ├── admin/                    # 02 全局申请审批
 │   ├── documents/                # 03 文档上传与解析（docx / pdf）、章节、版本
 │   ├── baselines/                # 04 功能基线：模块/功能/功能点、标签、快照、审核、反推
+│   │   └── new_drafts.py         # 13 期：草稿 CRUD / 编辑 / 丢弃 / 采纳进基线
 │   ├── incremental/              # 05 增量分析：三阶段分析、二遍裁决、冲突、标签应用
 │   │   ├── context.py / context2b.py / engine.py / second_pass.py
-│   │   ├── links.py / links_router.py / apply.py
+│   │   ├── links.py / links_router.py / link_analyze.py / apply.py
+│   │   ├── impact.py             # 13 期：种子四通道 + 3 跳扩散 + 实体映射 + 回写 + 结清
+│   │   ├── impact_router.py      # 13 期：波及 / 草稿 / 结清共 8 个端点（独立路由文件）
 │   ├── llm/                      # 06 大模型底座：Provider、Mock、JSON 容错、加密、留痕
+│   │   └── openai_compat.py      # 12.11 期：关闭思维链（按模型族分派）+ max_tokens
 │   ├── llm_admin/                # 06 大模型配置与提示词模板管理（系统设置页）
 │   ├── test_points/              # 07 测试点分析
 │   ├── test_cases/               # 08 测试用例分析（含 Excel 导出）
 │   ├── automation/               # 09 自动化执行：扫描、入库、执行器、报告
-│   └── process_baselines/        # 10 流程基线（在建：数据层 + 场景 CRUD 已落地）
+│   └── process_baselines/        # 10 流程基线（场景 CRUD、步骤覆盖、关联、反推）
 │
 ├── web/                          # 前端
 │   └── src/
@@ -54,28 +104,32 @@ aitest_copilot/
 │       ├── auth/                 # AuthProvider / RequireAuth
 │       ├── layout/AppLayout.tsx  # 侧边栏 + 顶栏 + 角色标签
 │       └── pages/                # 页面与 Tab 组件
-│           ├── ProjectDetailPage.tsx        # 项目详情：10 个顶层 Tab 的宿主
+│           ├── ProjectDetailPage.tsx        # 项目详情：8 个顶层 Tab 的宿主
 │           ├── ProjectDocumentsTab.tsx / ProjectBaselinesTab.tsx / ProjectBaselineTree.tsx
 │           ├── ProjectIncrementalTab.tsx / ProjectTestPointsTab.tsx / ProjectTestCasesTab.tsx
 │           ├── ProjectAutomationTab.tsx / ProjectTodoCard.tsx
-│           └── settings/         # LlmProviderPanel / PromptTemplatePanel
+│           ├── IncrementalImpactPanel.tsx   # 13 期：变更波及分析面板
+│           ├── ImpactEntityTable.tsx        # 13 期：受影响实体表
+│           ├── NewDraftPanel.tsx            # 13 期：新实体草稿面板
+│           ├── ChapterPicker.tsx            # 13 期：章节树选择器（单选 / 多选）
+│           └── settings/         # LlmProviderPanel（含思维链开关）/ PromptTemplatePanel
 │
-├── migrations/                   # Alembic 迁移（当前 head = 0030）
+├── migrations/                   # Alembic 迁移（当前 head = 0034）
 │   ├── env.py
-│   └── versions/0001_baseline.py … 0030_derive_structured_template.py
+│   └── versions/0001_baseline.py … 0034_incremental_conclusion_archive.py
 │
 ├── tests/                        # 后端测试 + Playwright 前台 e2e
 ├── specs/                        # 各期 spec / plan / tasks（与代码同库提交）
-├── scripts/                      # dev_check.py / run_e2e.py / check_migration_roundtrip.py
+├── scripts/                      # dev_check.py / run_e2e.py / check_migration.py / check_frontend_contract.py …
 ├── pyproject.toml / alembic.ini
 └── PROGRESS.md                   # 开发进展看板（每次开工前必读）
 ```
 
 ---
 
-## 2. 核心模块指南（01 ~ 10 期）
+## 2. 核心模块指南（01 ~ 13 期）
 
-> 快速定位：后端 Router（前缀）→ 核心 Service → 前端 Tab 入口。
+> 快速定位：后端 Router（前缀）→ 核心 Service / 引擎 → 前端 Tab 入口。
 
 | 期 | 模块 | 后端 Router | 核心 Service / 引擎 | 前端入口 |
 |---|---|---|---|---|
@@ -83,53 +137,84 @@ aitest_copilot/
 | 02 | **Projects** 项目与申请 | `app/projects/router.py`（`/api/projects`）<br>`app/applications/router.py`（`/api/applications`）<br>`app/admin/applications_router.py`（`/api/admin`）<br>`app/users/router.py`（`/api/admin/users`） | `app/projects/service.py`、`query_service.py`、`apply_service.py` | `pages/ProjectListPage.tsx`<br>`AvailableProjectsPage.tsx`、`MyApplicationsPage.tsx`、`AdminApplicationsPage.tsx`、`AdminUsersPage.tsx` |
 | 03 | **Documents** 文档解析 | `app/documents/router.py`（`/api/projects/{id}/documents`） | `app/documents/service.py`、`parser.py`、`pdf.py` | 项目详情 **「文档」Tab**<br>`ProjectDocumentsTab.tsx` |
 | 04 | **Baseline** 功能基线 | `app/baselines/router.py`（`/api/projects/{id}/baselines/...`） | `app/baselines/service.py`（模块/功能/功能点、标签、快照、审核）、`derive.py`（反推引擎）、`approval.py`、`references.py`、`constants.py` | 项目详情 **「基线管理」Tab**<br>`ProjectBaselineTree.tsx`、`ProjectBaselineSnapshots.tsx`、`BaselineDeriveDrawer.tsx`、`BaselineReviewDrawer.tsx` |
-| 05 | **Incremental** 增量分析 | `app/incremental/router.py`（`/api/projects/{id}/incremental`）<br>`app/incremental/links_router.py`（`.../documents/{id}/versions/{vid}/links`） | `app/incremental/service.py`、`engine.py`（章节循环）、`context.py` / `context2b.py`（上下文与 Prompt）、`second_pass.py`（二遍裁决）、`apply.py`（标签落库）、`links.py` | 项目详情 **「增量分析」Tab**<br>`ProjectIncrementalTab.tsx`、`IncrementalSecondPass.tsx`、`IncrementalApply.tsx`、`ChapterLinkDrawer.tsx` |
-| 06 | **LLM** 大模型与模板 | `app/llm_admin/router.py`<br>`admin_router`（`/api/admin/llm-providers`、`/api/admin/prompt-templates`）<br>`templates_router`（`/api/prompt-templates`） | `app/llm_admin/provider_service.py`、`template_service.py`；底座 `app/llm/provider.py`、`mock.py`、`json_utils.py`、`crypto.py`、`run_log.py` | **「系统设置」页**<br>`pages/settings/LlmProviderPanel.tsx`、`PromptTemplatePanel.tsx` |
+| 05 | **Incremental** 增量分析 | `app/incremental/router.py`（`/api/projects/{id}/incremental`）<br>`app/incremental/links_router.py`（`.../documents/{id}/versions/{vid}/links`） | `app/incremental/service.py`、`engine.py`（章节循环）、`context.py` / `context2b.py`（上下文与 Prompt）、`second_pass.py`（二遍裁决）、`apply.py`（标签落库）、`links.py` | 项目详情 **「增量分析」Tab**<br>`ProjectIncrementalTab.tsx`、`ProjectIncrementalDrawer.tsx`、`IncrementalSecondPass.tsx`、`IncrementalApply.tsx`、`ChapterLinkDrawer.tsx` |
+| 06 | **LLM** 大模型与模板 | `app/llm_admin/router.py`<br>`admin_router`（`/api/admin/llm-providers`、`/api/admin/prompt-templates`）<br>`templates_router`（`/api/prompt-templates`） | `app/llm_admin/provider_service.py`、`template_service.py`；底座 `app/llm/provider.py`、`openai_compat.py`、`mock.py`、`json_utils.py`、`crypto.py`、`run_log.py` | **「系统设置」页**<br>`pages/settings/LlmProviderPanel.tsx`、`PromptTemplatePanel.tsx` |
 | 07 | **TestPoints** 测试点 | `app/test_points/router.py`（`/api/projects/{id}/test-points`） | `app/test_points/service.py`、`engine.py`（纯函数）、`context.py` | 项目详情 **「测试点」Tab**<br>`ProjectTestPointsTab.tsx`、`TestPointDrawer.tsx` |
 | 08 | **TestCases** 测试用例 | `app/test_cases/router.py`（`/api/projects/{id}/test-cases`） | `app/test_cases/service.py`、`engine.py`、`context.py`、`fingerprint.py`（SHA-256 待复核判定）、`labels.py`、`exporter.py`（Excel 导出） | 项目详情 **「测试用例」Tab**<br>`ProjectTestCasesTab.tsx`、`TestCaseDrawer.tsx`、`TestCaseStepsEditor.tsx` |
 | 09 | **Automation** 自动化执行 | `app/automation/router.py`（`/api/projects/{id}/automation`） | `app/automation/service.py`（扫描入库、执行编排、报告）、`scanner.py`（纯函数扫描）、`runner.py`（pytest 执行器） | 项目详情 **「自动化执行」Tab**<br>`ProjectAutomationTab.tsx`、`AutomationScanModal.tsx`、`AutomationReportDrawer.tsx` |
-| 10 | **ProcessBaseline** 流程基线 | `app/process_baselines/router.py`（`/api/projects/{id}/process-baselines`） | `app/process_baselines/service.py`（场景 CRUD、步骤覆盖、关联）、`derive.py`（反推，待落地）、`schemas.py` | 计划挂在 **「基线管理」Tab** 内二级子菜单<br>（`ProjectBaselineManagementTab.tsx`，待落地） |
+| 10 | **ProcessBaseline** 流程基线 | `app/process_baselines/router.py`（`/api/projects/{id}/process-baselines`） | `app/process_baselines/service.py`（场景 CRUD、步骤覆盖、关联）、`derive.py`（反推）、`schemas.py` | **「基线管理」Tab → 二级子菜单「流程基线」**<br>`ProjectProcessBaselineTab.tsx` |
+| 11 | **NavTabs** 导航收敛 | —（纯前端） | — | `ProjectDetailPage.tsx`（顶层 10 → 8 个 Tab）、`ProjectMembersTab.tsx` |
+| 12 / 12.5 | **ChapterLink** 章节引用图 | `app/incremental/links_router.py`（7 个端点：列表 / 新建 / 抽取引用 / AI 分析 / 单条与批量采纳 / 删除） | `app/incremental/links.py`、`link_analyze.py`（AI 分析 + 优雅降级）、`app/models/chapter_link.py` | `ChapterLinkDrawer.tsx`、`ChapterLinkTable.tsx`、`ChapterLinkDetailModal.tsx` |
+| 12.6 ~ 12.9 | **Baseline UX** 基线体验 | `app/baselines/router.py`（推导进度接口等） | `app/common/progress.py`（进度快照） | `ProjectBaselineTree.tsx`、`BaselineDetailPanel.tsx`、`AiProgressLog.tsx` |
+| 12.10 | **MatchFix** 增量「瞎认亲戚」修复 | —（既有端点内改） | `app/incremental/engine.py`（防呆三条）、`context.py`（Prompt 硬约束）、`service.py`（`target_name` 读时注入） | `incrementalMeta.tsx`、`ProjectIncrementalDrawer.tsx` |
+| 12.11 | **Thinking** 关闭思维链 | `app/llm_admin/router.py`（配置项透传） | `app/llm/openai_compat.py`（按模型族分派 `thinking` / `enable_thinking` / `reasoning_effort`）、`app/llm/provider.py`（唯一工厂入口） | `pages/settings/LlmProviderPanel.tsx`（思维链开关 + max_tokens） |
+| **13** | **Impact** 变更波及分析 | `app/incremental/impact_router.py`（8 个端点，见下表） | `app/incremental/impact.py`（种子四通道 → 3 跳 BFS → 实体映射 → 评审回写 → 结清） | `ProjectIncrementalDrawer.tsx`（抽屉改双 Tab）、`IncrementalImpactPanel.tsx`、`ImpactEntityTable.tsx`、`NewDraftPanel.tsx`、`ChapterPicker.tsx` |
+| **13** | **NewDraft** 新实体草稿池 | 同上（草稿 4 端点） | `app/baselines/new_drafts.py`（列表 / 落库 / 编辑 / 丢弃 / 采纳）、`app/models/baseline_new_drafts.py` | `NewDraftPanel.tsx` |
+| **13** | **Settle** 迭代结清 | `POST .../incremental/analyses/{id}/settle`（**限管理员**） | `impact.py::settle_round`（归档结论 + 清本轮标签 + 审计 + 幂等） | `ProjectBaselineManagementTab.tsx`（`incremental-settle-section`） |
+
+### 13 期新增端点一览（前缀 `/api/projects/{project_id}/incremental`）
+
+| 方法 | 路径 | 作用 | 权限 |
+|---|---|---|---|
+| GET | `/analyses/{analysis_id}/impact` | 实时扫描（**只读**，不落库） | 成员（非访客） |
+| POST | `/analyses/{analysis_id}/impact/review` | 评审回写：勾选实体写成基线标签 | 成员（非访客） |
+| GET | `/analyses/{analysis_id}/changed-entities` | 变更实体清单（只读，独立分页） | 成员（非访客） |
+| GET | `/analyses/{analysis_id}/new-drafts` | 草稿列表（只读） | 成员（非访客） |
+| PATCH | `/new-drafts/{draft_id}` | 编辑草稿（名称 / 描述 / 归属章节 / 标签） | 成员（非访客） |
+| POST | `/new-drafts/{draft_id}/adopt` | 采纳草稿进基线（`source_method='incremental_new'`） | 成员（非访客） |
+| POST | `/new-drafts/{draft_id}/skip` | 丢弃草稿（**行不删**，只改状态） | 成员（非访客） |
+| POST | `/analyses/{analysis_id}/settle` | **结清本轮变更**：归档结论 + 清本轮标签 | **仅管理员**（`NOT_PROJECT_ADMIN`） |
+
+> **访客拦截**：访客（`role='guest'`）在这 8 个端点上一律 **403 `GUEST_NOT_ALLOWED`**（13 期新增错误码）。
+> 拦截顺序是「**先判项目成员、再判访客**」——顺序反了会让非成员收到「你是访客」，泄露项目存在访客角色。
+> 结清端点走 `ensure_admin`，访客与普通成员一样得到 403 `NOT_PROJECT_ADMIN`。
 
 ### 通用约定
 
 - **权限判定顺序统一为**：`项目 404 → 归档 409 → 角色 403 → 业务校验 400`（见 `app/common/permissions.py`）。
 - **路由统一前缀**：`/api/projects/{project_id}/...`；系统级为 `/api/admin/...`。
 - **引擎层是纯函数**：签名里没有 `session`，不写库，便于不起 HTTP、不起数据库地逐条断言（`app/*/engine.py`、`app/automation/scanner.py`）。
-- **错误码统一**：`app/common/errors.py` 集中定义，前端在 `web/src/api/client.ts` 里配中文文案。
-- **前端 Tab 宿主**：项目详情页 `web/src/pages/ProjectDetailPage.tsx`（顶层 8 个 Tab：概览 / 文档 / 基线管理 / 增量分析 / 测试点 / 测试用例 / 自动化执行 / 成员——「成员」内含二级子菜单「成员列表」/「加入申请」；「版本快照」并入「文档」Tab 内的卡片）。
+- **错误码统一**：`app/common/errors.py` 集中定义（当前 **150 个错误码**），前端在 `web/src/api/client.ts` 里配中文文案。
+- **前端 Tab 宿主**：项目详情页 `web/src/pages/ProjectDetailPage.tsx`（顶层 8 个 Tab：概览 / 文档 / 基线管理 / 增量分析 / 测试点 / 测试用例 / 自动化执行 / 成员——「基线管理」内含二级子菜单「功能基线」/「流程基线」；「成员」内含二级子菜单「成员列表」/「加入申请」；「版本快照」并入「文档」Tab 内的卡片）。
+- **一个 Provider 入口**：`app/` 下只有 `app/llm/provider.py:92`（工厂）与 `app/llm_admin/provider_service.py:423`（连通性测试）两处构造 `OpenAICompatProvider`，**任何引擎不得自建 provider**（`tests/llm/test_provider_single_entry.py` 源码扫描防呆）。
 
 ---
 
 ## 3. 测试体系
 
-### 目录分布（`tests/`，共 1699 条：后端 1616 + e2e 83）
+### 目录分布（`tests/`，共 2044 条：后端 1939 + e2e 105）
 
 | 目录 | 条数 | 覆盖 |
 |---|---|---|
-| `tests/llm/` | 178 | Provider 工厂、OpenAI 兼容、JSON 容错（thinking / code fence）、密钥加解密、模板与运行留痕 |
+| `tests/incremental/` | 492 | 一遍/二遍/产出段、冲突裁决、章节链接、标签应用、权限、状态机、基线描述进 prompt（12.6）、三结构化字段进 prompt（12.7）、**变更波及全链路（种子 / 扩散 / 映射 / 回写 / 结清，13 期）** |
+| `tests/llm/` | 228 | Provider 工厂、OpenAI 兼容、JSON 容错（thinking / code fence）、密钥加解密、模板与运行留痕、**关闭思维链与 max_tokens（12.11）** |
+| `tests/baselines/` | 212 | 模块/功能/功能点 CRUD、标签、快照、审核、反推、保留策略、三结构化字段读写与推导（12.7）、**草稿 CRUD / 采纳 / 迁移（13 期）** |
+| `tests/process_baselines/` | 176 | 流程基线数据层与迁移、场景 CRUD、步骤覆盖、关联功能基线、反推、审核快照 |
 | `tests/projects/` | 160 | 项目 CRUD、成员与角色、项目隔离、申请与审批、概览、待办计数 |
-| `tests/incremental/` | 302 | 一遍/二遍/产出段、冲突裁决、章节链接、标签应用、权限、状态机、基线描述进 prompt（12.6）、三结构化字段进 prompt（12.7） |
 | `tests/automation/` | 141 | 扫描路径安全、入库、资产 CRUD、执行器超时与死锁防护、报告追溯 |
 | `tests/test_cases/` | 141 | 用例生成引擎、步骤覆盖、评审、待复核指纹、Excel 导出、权限 |
-| `tests/baselines/` | 132 | 模块/功能/功能点 CRUD、标签、快照、审核、反推、保留策略、三结构化字段读写与推导（12.7） |
 | `tests/test_points/` | 101 | 测试点生成引擎、评审、待复核、留痕、权限 |
-| `tests/process_baselines/` | 176 | 流程基线数据层与迁移、场景 CRUD、步骤覆盖、关联功能基线、反推、审核快照 |
-| `tests/common/` | 93 | 审计覆盖、权限、安全、配置、验证码 |
+| `tests/common/` | 96 | 审计覆盖、权限、安全、配置、验证码 |
 | `tests/documents/` | 77 | 上传、解析、章节、版本激活/作废、下载、概览计数 |
 | `tests/auth/` | 58 | 注册、登录、登出、令牌、改密、密码重置、守卫 |
 | `tests/users/` | 33 | 用户管理、角色 |
 | `tests/integration/` | 3 | 审计链路贯通 |
 | `tests/test_config.py` / `test_db.py` / `test_models.py` | 21 | 配置、连接、模型基线 |
-| `tests/e2e/` | **83** | Playwright 前台用例（真实浏览器，独立执行） |
+| `tests/e2e/` | **105** | Playwright 前台用例（真实浏览器，独立执行） |
 
 ### 规模与执行方式
 
-- **当前规模：后端 1616 条（`pytest` 全量）+ e2e 83 条 = 1699 条**，覆盖 01 ~ 12.7 期全部模块。
+- **当前规模：后端 1939 条（`pytest` 全量）+ e2e 105 条 = 2044 条**，覆盖 01 ~ 13 期全部模块。
 - 后端与 e2e **分开跑**：平台 `addopts` 含 `-m 'not e2e'`，全量 pytest 默认自动排除 e2e。
 
 ```powershell
 # 后端全量（串行，禁止用 -n auto）
-.\.venv\Scripts\python.exe -m pytest
+$env:DB_DSN="mysql+pymysql://aitest:aitestpass123@127.0.0.1:3306/aitest_copilot_clean?charset=utf8mb4"
+.\.venv\Scripts\python.exe -m pytest --junitxml=var/pytest-full.xml
+
+# 读统计数字（不要靠肉眼找统计行）
+$x = [xml](Get-Content var\pytest-full.xml -Raw)
+"tests=" + $x.testsuites.testsuite.tests + " failures=" + $x.testsuites.testsuite.failures
 
 # e2e 全量（自动起 8001/5174，指向 e2e 库）
 .\.venv\Scripts\python.exe scripts\run_e2e.py
@@ -139,12 +224,48 @@ aitest_copilot/
 .\.venv\Scripts\python.exe scripts\dev_check.py --expect-db e2e
 ```
 
+- **必须串行**：`pytest -n auto` 会让多 worker 压同一个 MySQL 库，实测出现 `(1213) Deadlock` / `(1305) SAVEPOINT does not exist`（与业务代码无关）。
+- **不要在命令行重复加 `-q`**：`pyproject.toml` 的 `addopts` 已含 `-q`，重复加会变成 `-qq`，**pytest 的统计行会被整个吞掉**。
 - 命名约定：后端 `test_ac_<AC号>_<场景>`，e2e `test_ac_<AC号>_<场景>_ui`，与 `specs/` 的验收标准一一对应。
 - **零真实 socket**：所有 LLM 相关测试一律走 `httpx.MockTransport` 或 Mock Provider。
+
+### 防雷机制（新增，交付前必跑）
+
+| 脚本 | 防的是什么 | 怎么用 |
+|---|---|---|
+| `scripts/check_migration.py` | **迁移探针误连业务库真执行 DDL**（13 期 T193 真踩过：一次探针把唯一索引真删了，后续正式迁移直接报 1091） | `.\.venv\Scripts\python.exe scripts\check_migration.py --column incremental_conclusions.status`（也支持 `--name` / `--table`；**只读复核**，按列/索引/表三种粒度精确匹配，避免既有历史漂移误报） |
+| `scripts/check_frontend_contract.py` | **前后端字段漂移**（前端 TS 类型是手写的，与后端 Pydantic 各写一份，字段名对不上要等运行时才发现） | `.\.venv\Scripts\python.exe scripts\check_frontend_contract.py`（机器比对「后端 schema 字段集 ↔ 前端 TS 接口」+「前端调用路径 ↔ 后端实际注册端点」） |
+| `scripts/check_migration_roundtrip.py` | 迁移**往返**不干净（降级后枚举/结构漂移） | `.\.venv\Scripts\python.exe scripts\check_migration_roundtrip.py` |
+| `scripts/dev_check.py` | 「看起来全通、数据却写错库」（端口被旧后端占住） | `.\.venv\Scripts\python.exe scripts\dev_check.py --expect-db e2e` |
+
+> **解析型校验脚本铁律**（`specs/验证约定.md` §3.7）：解析出 **0 条 = 失败**，不是通过；
+> 脚本必须自带**期望数量断言**；交付前必须做**变异测试**（改坏 → 报红 → 恢复 → 转绿）。
 
 ---
 
 ## 4. 快速启动
+
+### 4.0 ⚠️ 保命提示（先看这里）
+
+1. **跑后端全量前必须先起 Docker**（MySQL + Redis）。
+   容器没起时，pytest 会在会话级守卫处**直接中止**（不是几百条用例各报一遍连不上库）：
+   ```powershell
+   docker ps                       # 确认 aitest-mysql / aitest-redis 在跑
+   docker start aitest-mysql       # 没跑就起
+   docker start aitest-redis
+   ```
+   连不上库时先看 `scripts/dev_check.py` 的输出：容器没起 → 起容器；库不存在 → 建库 + `alembic upgrade head`；密码不对 → 核对 DSN。
+
+2. **跑真实大模型前，记得在「系统设置」里按需开启【关闭思维链】**。
+   推理模型（MiniMax-M3、DeepSeek-R1 / Reasoner、Qwen3）的 `<think>` 思维链会烧光整个超时预算：
+   3885 字符的 prompt 跑满 **60 秒 504**，输出 27359 字符里 99% 是思维链，JSON 答案一个字都没写出来。
+   开启【关闭思维链】后：**60 秒超时 → 6 秒成功**，提升约 9 倍。
+   - 位置：**「系统设置」→ 大模型配置 → 表单里的「思维链 (Thinking)」开关**（**正向语义**：打开 = 开启思维链（较慢），关闭 = 关闭思维链（极速））。
+   - 该开关**全局自动生效**——需求推导 / 增量分析 / 测试点分析 / 用例生成 / 章节引用图分析全部复用同一个 `get_provider()` 工厂。
+   - **参数按模型族动态分派**：`minimax` → `thinking`；`qwen3` / `deepseek-r1` / `deepseek-reasoner` → `enable_thinking`；`gpt-oss` → `reasoning_effort`；**都不匹配则不注入任何参数**（避免跨模型参数不兼容直接报 400）。
+   - 同一处还能配 `max_tokens` 输出上界（**三态**：不传 = 不限制、传数字 = 设上界、传 `null` = 清空上界）。
+
+3. **别用 `-n auto` 跑全量**（会 Deadlock），**别在命令行重复加 `-q`**（会吞掉统计行）。见 §3。
 
 ### 4.1 后端
 
@@ -158,6 +279,12 @@ Copy-Item .env.example .env
 
 # 启动（开发模式）
 uvicorn app.main:app --reload --port 8000
+```
+
+一键启动（后端 8000 + 前端 5173，自动开浏览器）：
+
+```powershell
+.\start_dev.bat
 ```
 
 健康检查：
@@ -186,7 +313,7 @@ npm run lint
 
 ### 4.3 数据库迁移（Alembic）
 
-DSN 从 `.env` 读取（`alembic.ini` 里不写连接串）。当前 head = **0030**。
+DSN 从 `.env` 读取（`alembic.ini` 里不写连接串）。当前 head = **0034**。
 
 ```powershell
 # 应用到最新
@@ -201,17 +328,25 @@ alembic downgrade -1
 alembic downgrade 0024
 ```
 
-迁移往返检查（两库都跑，验证 downgrade 干净）：
+迁移往返与结构复核（改过迁移后必跑，见 §3 防雷机制）：
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\check_migration_roundtrip.py
+.\.venv\Scripts\python.exe scripts\check_migration.py --column incremental_conclusions.status
 ```
+
+> **迁移改写铁律**（`specs/验证约定.md` §3.6）：
+> ① `alter_column` 必须重复指定 `existing_type` / `server_default` / `comment`（MySQL `MODIFY COLUMN` 是全量替换语义，会把列注释清成空串）；
+> ② 删唯一键前先 `SHOW CREATE TABLE` 确认它是怎么建的；
+> ③ **探针禁止连业务库**，必须 `as_sql=True`；
+> ④ `downgrade` 删数据必须在文件头警告并实测。
 
 ### 4.4 环境要求
 
 - Python 3.11+、Node.js 20+
-- MySQL 8.0（开发库 `aitest_copilot_v2` / e2e 库 `aitest_copilot_e2e`）
+- MySQL 8.0（开发库 `aitest_copilot_v2` / e2e 库 `aitest_copilot_e2e` / 干净库 `aitest_copilot_clean`）
 - Redis 7
+- Docker Desktop（MySQL / Redis 容器）
 
 ---
 
@@ -221,5 +356,7 @@ alembic downgrade 0024
 - **规格先行**：任何新能力先在 `specs/<期号>-<名字>/` 落 spec / plan / tasks，再写代码。
 - **一任务一提交**：提交信息写清「做了什么 / 为什么」；相关改动按逻辑范围拆多个提交。
 - **红线不可越**：跨期改动只允许极窄例外（如 `app/llm/mock.py` 新增 Mock 前缀分支），需在 `specs/` 中显式声明。
-- **`specs/` 随代码提交**；`doc/` 与 `.trae/` **不入版本控制**。
+- **细颗粒度交付**：单个任务改动文件数 ≤ 5；纯后端接口 / 纯前端组件 / 表结构**严禁混在同一个 Task**。
+- **`specs/` 随代码提交**；`doc/`、`.trae/`、`账号.md`、`var/` **不入版本控制**。
+- **验收必须留证**：断言写完要做**变异测试**（改坏 → 必须报红），否则容易写出恒为真的假用例。
 - 开工前先读 [PROGRESS.md](file:///d:/aitest_copilot/PROGRESS.md) 与 [specs/验证约定.md](file:///d:/aitest_copilot/specs/验证约定.md)。
