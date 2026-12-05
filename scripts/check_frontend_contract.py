@@ -2,7 +2,14 @@
 
 **为什么需要**：前端类型是手写的，后端 schema 是 Pydantic 定义的——
 两边各写一份，字段名对不上要等到运行时才发现（前端拿到 `undefined`）。
-本脚本把后端 schema 的字段集与前端 TS 类型的字段集做机器比对。
+本脚本把后端 schema 的字段集与前端 TS 类型的字段集做机器比对，
+并核对前端调用的路径在后端**真的注册过**（路径写错只会在运行时 404）。
+
+**遵守 `specs/验证约定.md` §3.7「解析型校验脚本铁律」**：
+
+1. 解析出 0 条 = **失败**（「没找到」不等于「全都对」）；
+2. 自带**期望数量**断言（`EXPECTED_*`），少了就报错；
+3. 交付前必须做变异测试（故意改坏一处，确认脚本能报红）。
 
 用法：
     python scripts/check_frontend_contract.py
@@ -13,6 +20,13 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+
+# ---- 期望数量锚点（§3.7 铁律二）----
+# 解析数少于这个值说明解析器瞎了，而不是「恰好都对」。
+# **本期新增端点 / 类型时必须同步改这两个常量。**
+EXPECTED_ENDPOINTS = 8  # 13 期 T197~T199：impact / review / changed-entities
+#                        / new-drafts / patch / adopt / skip / settle
+EXPECTED_PAIRS = 12  # 10 个实体 schema + 2 个分页信封
 
 # 端点 → (后端 schema 名, 前端 TS 接口名)
 PAIRS = [
@@ -103,6 +117,12 @@ PAIRS = [
 
 # 分页信封的字段（前后端各一份，但字段名固定）
 PAGE_FIELDS = ("items", "total", "page", "page_size")
+
+# 分页信封的 (后端 schema, 前端接口) 对
+PAGE_PAIRS = (
+    ("ChangedEntityPageOut", "ChangedEntityPage"),
+    ("NewDraftPageOut", "NewDraftPage"),
+)
 
 
 def backend_fields(schema_name: str) -> set[str]:
@@ -234,16 +254,27 @@ def check_paths() -> int:
     """核对前端调用的路径在**后端真的存在**。
 
     路径写错是前端最高频的低级错误——它不报编译错，只在运行时 404。
+
+    **空结果 = 失败**（§3.7 铁律一）：一条都没解析出来时不能返回 0，
+    那说明筛选条件写错了，而不是「全都对」。
     """
+    calls = frontend_calls()
+    if not calls:
+        print("[FAIL] 前端未解析出任何波及分析调用——筛选条件写错了？")
+        return 1
+
+    unique = {(method, template) for method, template in calls}
+    if len(unique) != EXPECTED_ENDPOINTS:
+        print(
+            f"[FAIL] 期望解析出 {EXPECTED_ENDPOINTS} 个端点，实际 {len(unique)} 个"
+            "（新增 / 删除端点时要同步改 EXPECTED_ENDPOINTS）"
+        )
+        return 1
+
     back = {(method, normalize_backend(path)) for method, path in backend_paths()}
     failures = 0
-    seen = set()
-    for method, template in frontend_calls():
-        key = (method, template)
-        if key in seen:
-            continue
-        seen.add(key)
-        if key in back:
+    for method, template in sorted(unique):
+        if (method, template) in back:
             print(f"[ OK ] {method} {template}")
             continue
         failures += 1
@@ -253,6 +284,16 @@ def check_paths() -> int:
 
 def main() -> int:
     failures = 0
+
+    # 期望数量锚点（§3.7 铁律二）：清单被误删两条时立刻暴露
+    expected_pairs = len(PAIRS) + len(PAGE_PAIRS)
+    if expected_pairs != EXPECTED_PAIRS:
+        print(
+            f"[FAIL] 期望 {EXPECTED_PAIRS} 组字段比对，清单里只有 {expected_pairs} 组"
+            "（改动清单时要同步改 EXPECTED_PAIRS）"
+        )
+        failures += 1
+
     for schema_name, ts_name, *expected in PAIRS:
         try:
             back = backend_fields(schema_name)
@@ -281,10 +322,7 @@ def main() -> int:
             print(f"[FAIL] {schema_name} 缺少约定字段：{absent}")
 
     # 分页信封
-    for schema_name, ts_name in (
-        ("ChangedEntityPageOut", "ChangedEntityPage"),
-        ("NewDraftPageOut", "NewDraftPage"),
-    ):
+    for schema_name, ts_name in PAGE_PAIRS:
         back = backend_fields(schema_name)
         front = frontend_fields(ts_name)
         absent = [field for field in PAGE_FIELDS if field not in back or field not in front]
