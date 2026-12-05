@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   App as AntdApp,
   Button,
@@ -6,6 +6,7 @@ import {
   Input,
   Modal,
   Popconfirm,
+  Segmented,
   Space,
   Table,
   Tag,
@@ -35,6 +36,8 @@ const STATUS_LABELS: Record<string, string> = {
   archived: '已归档',
 }
 
+type StatusFilter = 'active' | 'archived'
+
 interface ProjectForm {
   name: string
   description?: string
@@ -47,12 +50,18 @@ export default function ProjectListPage() {
 
   const [projects, setProjects] = useState<Project[]>([])
   const [loading, setLoading] = useState(false)
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('active')
   const [editing, setEditing] = useState<Project | null>(null)
   const [creating, setCreating] = useState(false)
   const [saving, setSaving] = useState(false)
   const [form] = Form.useForm<ProjectForm>()
 
   const isSystemAdmin = user?.global_role === 'system_admin'
+
+  const visibleProjects = useMemo(
+    () => projects.filter((project) => project.status === statusFilter),
+    [projects, statusFilter],
+  )
 
   const reload = useCallback(async () => {
     setLoading(true)
@@ -193,10 +202,21 @@ export default function ProjectListPage() {
         ) : null}
       </Space>
 
+      <Space style={{ marginBottom: 16 }} data-testid="project-status-filter">
+        <Segmented
+          value={statusFilter}
+          onChange={(value) => setStatusFilter(value as StatusFilter)}
+          options={[
+            { label: '进行中', value: 'active' },
+            { label: '已归档', value: 'archived' },
+          ]}
+        />
+      </Space>
+
       <Table<Project>
         rowKey="id"
         columns={columns}
-        dataSource={projects}
+        dataSource={visibleProjects}
         loading={loading}
         pagination={false}
         data-testid="project-table"

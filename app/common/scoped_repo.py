@@ -19,7 +19,8 @@ def list_member_projects(session: Session, user_id: int) -> list[tuple[Project, 
         select(Project, ProjectMember.role)
         .join(ProjectMember, ProjectMember.project_id == Project.id)
         .where(ProjectMember.user_id == user_id)
-        .order_by(Project.id)
+        # 最新创建的项目排在最前；同一毫秒创建时用 id 兜底，保证顺序稳定
+        .order_by(Project.created_at.desc(), Project.id.desc())
     ).all()
 
 
