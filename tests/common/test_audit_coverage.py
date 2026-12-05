@@ -25,9 +25,11 @@ from app.models.baseline import (
     BaselineModule,
     BaselineRevision,
 )
+from app.models.baseline_new_drafts import BaselineNewDraft
 from app.models.document import Document, DocumentChapter, DocumentVersion
 from app.models.incremental import (
     IncrementalAnalysis,
+    IncrementalConclusion,
     IncrementalConflict,
     IncrementalDecision,
     PromptTemplate,
@@ -875,6 +877,136 @@ def _incremental_apply_run(client: TestClient, db: Session, monkeypatch) -> None
     assert response.status_code == 200, response.text
 
 
+def _impact_chain(client: TestClient, db: Session):
+    """13 期波及分析链路：生效文档 + 已审快照 + 模块/功能 + 一条有结果的分析。
+
+    返回 `(project, user, headers, analysis, module, function, chapter)`。
+    """
+    project, user, headers, body = _uploaded(client, db)
+    response = client.post(
+        ACTIVATE.format(
+            project_id=project.id,
+            document_id=body["document"]["id"],
+            version_id=body["version"]["id"],
+        ),
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+
+    chapter = db.scalar(
+        select(DocumentChapter).where(
+            DocumentChapter.version_id == body["version"]["id"]
+        )
+    )
+    assert chapter is not None, "生效版本应至少有一个章节"
+
+    revision = BaselineRevision(project_id=project.id, status="approved")
+    db.add(revision)
+    db.flush()
+    suffix = uuid.uuid4().hex[:6]
+    module = BaselineModule(
+        project_id=project.id, name=f"波及模块-{suffix}", created_by=user.id
+    )
+    db.add(module)
+    db.flush()
+    function = BaselineFunction(
+        project_id=project.id,
+        module_id=module.id,
+        name=f"波及功能-{suffix}",
+        created_by=user.id,
+    )
+    db.add(function)
+    db.flush()
+
+    template = db.scalar(
+        select(PromptTemplate).where(
+            PromptTemplate.task_type == "incremental",
+            PromptTemplate.name == "增量分析·第一遍·章节局部",
+        )
+    )
+    assert template is not None
+    analysis = IncrementalAnalysis(
+        project_id=project.id,
+        template_id=template.id,
+        template_version=template.version_no,
+        baseline_revision_id=revision.id,
+        document_id=body["document"]["id"],
+        document_version_id=body["version"]["id"],
+        status="succeeded",
+        created_by=user.id,
+    )
+    db.add(analysis)
+    db.flush()
+    return project, user, headers, analysis, module, function, chapter
+
+
+def _impact_review(client: TestClient, db: Session, monkeypatch) -> None:
+    """13 期：评审回写（把勾选实体写成基线标签）。"""
+    project, _, headers, analysis, _, function, _ = _impact_chain(client, db)
+    response = client.post(
+        INCREMENTAL.format(project_id=project.id)
+        + f"/analyses/{analysis.id}/impact/review",
+        json={
+            "items": [
+                {
+                    "target_type": "function",
+                    "target_id": function.id,
+                    "label_type": "changed",
+                }
+            ]
+        },
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+
+
+def _impact_settle(client: TestClient, db: Session, monkeypatch) -> None:
+    """13 期：结清本轮变更（归档结论，行不删）。"""
+    project, _, headers, analysis, _, function, chapter = _impact_chain(client, db)
+    db.add(
+        IncrementalConclusion(
+            analysis_id=analysis.id,
+            chapter_id=chapter.id,
+            chapter_title=chapter.title,
+            target_type="function",
+            target_id=function.id,
+            label_type="changed",
+        )
+    )
+    db.flush()
+
+    response = client.post(
+        INCREMENTAL.format(project_id=project.id)
+        + f"/analyses/{analysis.id}/settle",
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+
+
+def _new_draft_adopt(client: TestClient, db: Session, monkeypatch) -> None:
+    """13 期：草稿采纳进基线（创建功能实体 + 写标签）。"""
+    project, user, headers, analysis, module, _, _ = _impact_chain(client, db)
+    draft = BaselineNewDraft(
+        project_id=project.id,
+        analysis_id=analysis.id,
+        entity_type="function",
+        name=f"草稿功能-{uuid.uuid4().hex[:6]}",
+        label_type="new",
+        source="first_pass",
+        status="pending",
+        created_by=user.id,
+    )
+    db.add(draft)
+    db.flush()
+
+    response = client.post(
+        INCREMENTAL.format(project_id=project.id) + f"/new-drafts/{draft.id}/adopt",
+        json={"parent_id": module.id},
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+
+
 def _test_point_chain(client: TestClient, db: Session):
     """造出 07 期测试点需要的一条链：项目 + 文档版本 + 快照 + 结构 + 生效标签。
 
@@ -1521,6 +1653,10 @@ SCENARIOS = {
     "incremental.second_pass.run": _incremental_second_pass_run,
     "incremental.conflict.resolve": _incremental_conflict_resolve,
     "incremental.apply.run": _incremental_apply_run,
+    # 13 期：波及分析的三个新写操作（硬约定 12：新增写操作必须登记）
+    "incremental.impact.review": _impact_review,
+    "incremental.impact.settle": _impact_settle,
+    "baseline.new_draft.adopt": _new_draft_adopt,
     "document.chapter_link.create": _chapter_link_create,
     "document.chapter_link.analyze": _chapter_link_analyze,
     "document.chapter_link.approve": _chapter_link_approve,

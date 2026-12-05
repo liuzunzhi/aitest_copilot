@@ -195,6 +195,12 @@ def cleanup_e2e_data(name_prefix: str = "e2e-") -> dict[str, int]:
             f"{in_projects}))",
         ),
         (
+            # 13 期草稿表：`analysis_id` 虽有 CASCADE，但下面删分析记录时
+            # 外键检查是关掉的（CASCADE 不生效），必须显式先删，否则 e2e 库越跑越大。
+            "baseline_new_drafts",
+            f"DELETE FROM baseline_new_drafts WHERE project_id IN ({in_projects})",
+        ),
+        (
             "incremental_analyses",
             f"DELETE FROM incremental_analyses WHERE project_id IN ({in_projects})",
         ),
@@ -383,6 +389,200 @@ def seed_chapter_links(version_id: int, links: list[dict]) -> None:
                 },
             )
         session.commit()
+    finally:
+        session.close()
+
+
+def seed_impact_rows(
+    analysis_id: int,
+    *,
+    conclusions: list[dict] | None = None,
+    links: list[dict] | None = None,
+    drafts: list[dict] | None = None,
+    created_by: int = 1,
+) -> dict:
+    """给一次增量分析补写「变更波及分析」需要的数据（13 期 T203）。
+
+    模型侧 Mock 跑不出结论 / 章节边 / 草稿，前台用例又要核对 Tab 切换、
+    链路区、实体清单、草稿区，所以按真实表结构直接写 e2e 库。
+    **只造数**——评审回写、草稿采纳、结清仍走真实接口。
+
+    - `conclusions`：`{target_type, target_id, label_type, rationale?, confidence?}`
+      （章节按 `document_chapters.char_count > 0` 的顺序循环分配）
+    - `links`：`{from_index, to_index, link_type?, confidence?, status?}`
+      （下标指向返回的 `chapters` 列表）
+    - `drafts`：`{name, entity_type?, label_type?, source?, description?,
+      rationale?, confidence?, parent_hint?}`
+
+    返回 `{"chapters": [(id, title)], "draft_ids": [...]}`。
+    """
+    session = _session()
+    try:
+        row = session.execute(
+            text(
+                "SELECT project_id, document_id, document_version_id FROM "
+                "incremental_analyses WHERE id = :id"
+            ),
+            {"id": analysis_id},
+        ).first()
+        assert row is not None, f"分析记录 {analysis_id} 不存在"
+        project_id, document_id, version_id = row
+        chapters = session.execute(
+            text(
+                "SELECT id, title FROM document_chapters WHERE version_id = :vid "
+                "AND char_count > 0 ORDER BY seq"
+            ),
+            {"vid": version_id},
+        ).all()
+        assert chapters, "生效版本没有可分析的章节"
+    finally:
+        session.close()
+
+    if conclusions:
+        seed_analysis_conclusions(analysis_id, conclusions)
+
+    if links:
+        seed_chapter_links(
+            version_id,
+            [
+                {
+                    "from_chapter_id": chapters[item["from_index"]][0],
+                    "to_chapter_id": chapters[item["to_index"]][0],
+                    "link_type": item.get("link_type", "references"),
+                    "confidence": item.get("confidence"),
+                    "status": item.get("status", "approved"),
+                    "rationale": item.get("rationale"),
+                }
+                for item in links
+            ],
+        )
+
+    draft_ids = [
+        seed_new_draft(
+            project_id,
+            analysis_id,
+            name=item["name"],
+            document_id=document_id,
+            document_version_id=version_id,
+            entity_type=item.get("entity_type", "function"),
+            label_type=item.get("label_type", "new"),
+            source=item.get("source", "first_pass"),
+            description=item.get("description"),
+            parent_hint=item.get("parent_hint"),
+            rationale=item.get("rationale"),
+            confidence=item.get("confidence"),
+            created_by=created_by,
+        )
+        for item in (drafts or [])
+    ]
+    return {
+        "chapters": [(int(chapter_id), str(title)) for chapter_id, title in chapters],
+        "draft_ids": draft_ids,
+    }
+
+
+def seed_new_draft(
+    project_id: int,
+    analysis_id: int,
+    *,
+    name: str,
+    document_id: int | None = None,
+    document_version_id: int | None = None,
+    entity_type: str = "function",
+    label_type: str = "new",
+    source: str = "first_pass",
+    description: str | None = None,
+    parent_hint: str | None = None,
+    rationale: str | None = None,
+    confidence: float | None = None,
+    created_by: int = 1,
+) -> int:
+    """补写一条待处理新增草稿（`status='pending'`），返回 id。"""
+    session = _session()
+    try:
+        result = session.execute(
+            text(
+                "INSERT INTO baseline_new_drafts (project_id, analysis_id, document_id,"
+                " document_version_id, entity_type, name, description, parent_hint,"
+                " label_type, confidence, rationale, source, status, created_by,"
+                " created_at, updated_at) VALUES (:project_id, :analysis_id,"
+                " :document_id, :document_version_id, :entity_type, :name,"
+                " :description, :parent_hint, :label_type, :confidence, :rationale,"
+                " :source, 'pending', :created_by, NOW(3), NOW(3))"
+            ),
+            {
+                "project_id": project_id,
+                "analysis_id": analysis_id,
+                "document_id": document_id,
+                "document_version_id": document_version_id,
+                "entity_type": entity_type,
+                "name": name,
+                "description": description,
+                "parent_hint": parent_hint,
+                "label_type": label_type,
+                "confidence": confidence,
+                "rationale": rationale,
+                "source": source,
+                "created_by": created_by,
+            },
+        )
+        session.commit()
+        return int(result.lastrowid)
+    finally:
+        session.close()
+
+
+def conclusion_status_counts(analysis_id: int) -> dict[str, int]:
+    """某次分析的结论状态分布（结清后应全部是 `archived`，且行数不变）。"""
+    session = _session()
+    try:
+        rows = session.execute(
+            text(
+                "SELECT status, COUNT(*) FROM incremental_conclusions "
+                "WHERE analysis_id = :id GROUP BY status"
+            ),
+            {"id": analysis_id},
+        ).all()
+        return {str(status): int(count) for status, count in rows}
+    finally:
+        session.close()
+
+
+def function_source_method(project_id: int, name: str) -> str | None:
+    """按名称查功能的来源方式（草稿采纳应写成 `incremental_new`）。"""
+    session = _session()
+    try:
+        row = session.execute(
+            text(
+                "SELECT source_method FROM baseline_functions "
+                "WHERE project_id = :pid AND name = :name ORDER BY id DESC LIMIT 1"
+            ),
+            {"pid": project_id, "name": name},
+        ).first()
+        return None if row is None else row[0]
+    finally:
+        session.close()
+
+
+def label_source_analysis(label_id: int) -> dict:
+    """查一条基线标签的状态与来源分析（AC-323 的间接溯源证据）。"""
+    session = _session()
+    try:
+        row = session.execute(
+            text(
+                "SELECT status, target_type, target_id, label_type, source_analysis_id "
+                "FROM baseline_labels WHERE id = :id"
+            ),
+            {"id": label_id},
+        ).first()
+        assert row is not None, f"标签 {label_id} 不存在"
+        return {
+            "status": row[0],
+            "target_type": row[1],
+            "target_id": row[2],
+            "label_type": row[3],
+            "source_analysis_id": row[4],
+        }
     finally:
         session.close()
 

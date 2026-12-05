@@ -853,9 +853,11 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | T201 | 编译变异测试（未引用文件是否被 `tsc` 检查） | ✅ | **`error TS2339: Property 'not_exist_field' does not exist on type 'Chapter'`** | 两个组件此刻还没被任何页面引用，存在「`tsc` 跳过未引用文件」的风险；故意写错一个字段名确认能报红，恢复后转绿 |
 | T202 | `npm run build && npm run lint` | ✅ | **build 通过；lint 36 warnings / 0 errors** | 新建 `IncrementalImpactPanel.tsx` + `ImpactEntityTable.tsx`；抽屉改 Tabs（访客不渲染 Tab2）；变更实体清单独立分页（页大小可切）；warnings 与基线一致 |
 | T202 | 编译变异测试（新组件是否进编译图） | ✅ | **`error TS2339: Property 'not_exist_field' does not exist on type 'IncrementalImpactResult'`** | 故意把 `setData(scan)` 改成 `setData(scan.not_exist_field)` 确认报红，恢复后转绿——证明两个新组件确实被 `tsc` 检查（已被抽屉引用） |
-| T203 | `pytest -m "not e2e"` | | | 基线 1768 |
-| T203 | `scripts/run_e2e.py` | | | 基线 99 |
-| T203 | `npm run build && npm run lint` | | | 基线 36 warnings / 0 errors |
+| T203 | `scripts/dev_check.py` + e2e 库迁移 | ✅ | head `0034`；e2e 库 `0032 → 0034` | e2e 库原先落后两版，`dev_check` 直接 `[FAIL]` 拦下；升级后自检通过 |
+| T203 | `pytest -m "not e2e"`（干净库，串行） | ✅ | **1939 passed / 105 deselected / exit 0**（551.53s） | 基线 1768 + 13 期 171（168 单测 + 3 审计覆盖） |
+| T203 | `scripts/run_e2e.py` | ✅ | **105 passed / exit 0**（376.64s） | 基线 99 + 本期 6；首轮 1 红（折叠项未展开），修断言后全绿 |
+| T203 | `npm run build && npm run lint` | ✅ | **build 通过；lint 36 warnings / 0 errors** | 结清卡片 + 新增 6 条 e2e；warnings 与基线一致 |
+| T203 | 变异测试（结清限管理员） | ✅ | **红 → 绿** | 去掉 `canManage ? … : null` → `test_settle_entry_hidden_for_member_ui` 红；恢复后绿。**首版断言钉在异步按钮上是假绿**，改钉同步容器后才失效（见 §6 第 38 条） |
 
 ---
 
@@ -901,3 +903,8 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | 33 | T202 只说「访客不渲染 Tab2」 | Tab1 的「本次变更实体清单 + 待处理新增草稿」对访客**也隐藏**（换成一行权限说明文字） | 这两个区块的数据源 `GET changed-entities` / `GET new-drafts` 同样对访客 403。只藏 Tab2 会让访客一打开抽屉就吃到两个报错 toast。隐藏 + 说明权限边界，比「能点但报错」更符合 spec §3.6 的访客定位 |
 | 34 | spec §7.4 要求「先判基线资产、再判种子」，但 `/impact` 响应里没有「项目有没有基线资产」字段 | 面板启动时并行调 `listBaselineFunctions(projectId, {status:'active', page_size:1})`，`total === 0` 即「无基线资产」 | 给 `/impact` 加字段要改既有响应体（本期口径是**新增不改既有**）；复用既有的只读列表接口、只取 `total` 代价最小，也不用新端点。三档空态的判定顺序与 §7.4 备注一致 |
 | 35 | T202 未写手动种子章节的生效时机 | 勾选章节 / 改跳数 / 改「含历史分析」后**立即重扫**；`loading` 在**事件处理器**里置位，effect 只发起异步请求 | effect 体内同步 `setState` 会触发 `react(set-state-in-effect)`（与 §6 第 29 条同因）。首版把 `seeds = data?.seeds ?? []` 直接给 `useMemo` 当依赖，又多出 1 条 `react-hooks(exhaustive-deps)`（「changes every render」）——改成 `useMemo(() => data?.seeds ?? [], [data])` 后 warnings 回到 36 |
+| 36 | T203 产出 **5 个文件** | 实际 **6 个**（多改 `tests/e2e/support.py`） | 造数与清理都落在 support.py：① `cleanup_e2e_data` **必须显式删 `baseline_new_drafts`**——删分析记录时外键检查是关的（`ON DELETE CASCADE` 不生效），不补 e2e 库会越跑越大；② 新增 `seed_impact_rows` / `seed_new_draft` / `conclusion_status_counts` / `function_source_method` / `label_source_analysis` 五个造数与断言辅助。与 T191「同因连带、无法拆分」同一处理，仍属收官 Task |
+| 37 | T203 只说「按钮 + Popconfirm」，没写「结清哪一轮」 | 卡片自动取**最近一条 `succeeded` / `partial`** 的分析，并在卡片上写明「分析 #id · 文档 · V版本」 | `settle` 必须带 `analysis_id`，而基线管理页没有「当前分析」上下文。自动取最近一条 + 明示编号，比让用户在下拉里翻历史更直接；没有可结清的分析时**整个卡片不挂载**（连请求都不发） |
+| 38 | T203 只写「非管理员不渲染」 | 外面再包一层**同步渲染**的 `incremental-settle-section` 容器，e2e 断言**容器**而不是按钮 | 首版 e2e 断言 `baseline-settle-btn`：卡片内部要异步拉分析列表，断言瞬间 `loading=true` 渲染成 `null`，`count=0` **恒成立**——变异测试（去掉 `canManage`）**没抓住**。容器是同步渲染的，权限回归必红（§8.3 已写进收官总结） |
+| 39 | T203 e2e 写「链路区渲染」 | 必须先**展开**折叠项，再断言逐跳明细（边类型 / 置信度 / 理由） | `rc-collapse` 非活动面板**不渲染子节点**：`引用 / 0.85` 在展开前根本不在 DOM 里（首轮 e2e 就是这么红的）。展开用 `paths.get_by_role("button").first.click()`，不碰 antd 内部类名 |
+| 40 | T203 收官要求「warnings 不增加」 | `seeds` / `paths` / `entities` 用 `useMemo(() => data?.x ?? [], [data])` 包一层；`loading` 初值 `true`、只在 `await` 之后 `setState` | 与 §6 第 29 / 35 条同因的两处新写法：`?? []` 每次渲染都是新数组会报 `exhaustive-deps`；effect 体内同步 setState 会报 `set-state-in-effect`。全程稳定 36 |

@@ -30,13 +30,40 @@
 - [x] 12.9-llm-task-progress (长耗时 AI 任务的进度反馈) —— **已收官**（T169 ~ T175 全部完成：T169 推导引擎补 `on_chapter` 回调 + 进度增量统计、T170 进度存储模块 `app/common/progress.py` + 服务层接线、T171 进度读接口 `GET .../derive/progress`、T172 前端进度日志组件、T173 推导弹窗接入 2 秒轮询、T174 e2e 前台核对 3 条、**T175 全量回归 + 红线复核 + 收官总结**）。收官总结见 `specs/12.9-llm-task-progress/收官总结.md`
 - [x] 12.10-incremental-match-fix (增量分析「瞎认亲戚」与目标裸 ID + 真实环境抗压) —— **已收官**（T176 ~ T181.5 + T182 全部完成：T176 审核生效集合过度排除修复、T177 Prompt 6 条硬约束 + 清单规模摘要、T178 落库前三条防呆 + 截图场景 golden、T179 后端联表出目标名（读时注入）、T180 前端只显示业务名、T181 e2e 锁定 + **真实模型验证**、**T181.5 单章容错 + 引用图超时/限流优雅降级 + 迁移 `0031`**、**T182 全量回归 + 16 条红线复核 + 收官总结**）。收官总结见 `specs/12.10-incremental-match-fix/收官总结.md`
 - [x] 12.11-thinking-disable (推理模型思维链撑爆超时，引用图分析 504) —— **已归档**（2026-12-02 收官并归档。T183 ~ T187 全部完成：T183 provider 支持关闭思维链 + `max_tokens`（按模型族分派参数）、T184 `llm_providers` 加两列 + 迁移 `0032`（双库升降级）、T185 配置接口与工厂透传、T186 前端配置面板开关 + 输出上界、**T187 4 模块链路核对 + 真实模型「关 vs 开」对比（504/60.92s → 200/6.59s）+ 全量回归 + 收官总结**）。收官总结见 `specs/12.11-thinking-disable/收官总结.md`
+- [x] 13-chapter-graph-consumption (章节关联图谱的多跳下游消费) —— **已收官**（T188 ~ T203 全部完成：T188 草稿表 + 迁移 `0033`、T189 草稿 CRUD、T190 草稿采纳、T191 第一遍 `new` 改道草稿、T192 第二遍 `new_points` 改道草稿、T193 结论归档列 + 迁移 `0034`、T194 种子四通道、T195 三跳扩散、T196 实体映射、T197 波及 6 端点 + 草稿 4 端点、T198 评审回写、T199 结清、T200 前端 API + 枚举映射、T201 草稿面板 + 章节树选择器、T202 波及面板 + 抽屉改 Tabs、**T203 结清入口 + e2e 6 条 + 全量回归 + 收官总结**）。收官总结见 `specs/13-chapter-graph-consumption/收官总结.md`
 
 ## 3. 当前冲刺任务（⚠️ 务必先做这个）
 
-**当前状态**：**无进行中的冲刺**。12.11 已于 2026-12-02 **归档**，下一期（13 期 · 章节关联图谱的多跳下游消费）
-待用户开启。
+**当前状态**：**无进行中的冲刺**。13 期已于 2026-12-05 **收官**，下一期待用户开启。
 
-**最近一期（已归档）：12.11 推理模型思维链撑爆超时（引用图分析 504）—— T183 ~ T187 全部完成**。
+**最近一期（已收官）：13 期 · 章节关联图谱的多跳下游消费 —— T188 ~ T203 全部完成**。
+
+**收官验证（T203 实跑，2026-12-05）**：后端全量 **1939 passed / 105 deselected / exit 0**
+（干净库 `aitest_copilot_clean`，**串行**；较 12.11 基线 1768 +171）、e2e 全量 **105 passed**（exit 0，
+376.64s）、`npm run build` 通过、`npm run lint` **36 warnings / 0 errors**（整期零新增）、
+迁移 head **`0034`**（本期新增 `0033` 草稿表 / `0034` 结论归档列；开发库与 e2e 库均已升级）。
+红线（`specs/13-chapter-graph-consumption/tasks.md` §4 的 24 条）逐条自证全过，
+详见 `specs/13-chapter-graph-consumption/收官总结.md`。
+
+**本期做了什么**：
+
+1. **变更波及分析（只读）**：种子四通道（`manual` > `draft` > `analysis` > `history`）→ 沿
+   `references` / `depends_on` 的**生效边**最多 3 跳扩散 → 映射受影响基线实体
+   （结论通道保留原标签 / 归属兜底通道恒为 `unchanged`）；路径置信度沿路连乘（NULL 视 1.0），
+   强度分档由后端算（≥0.80 强 / ≥0.50 中 / 其余弱）。
+2. **三个新写操作**：评审回写（复用产出段 `write_labels`，同时写标签与映射）、
+   草稿采纳（建实体 + 写标签，`source_method='incremental_new'`，**不写映射**）、
+   结清（结论 `archived` + 清本轮标签 `requirement_done`，**行都不删**，幂等）。
+3. **新增草稿表** `baseline_new_drafts`：基线外新实体不再被丢弃，进草稿待人工编辑 / 采纳 / 丢弃。
+4. **前端**：详情抽屉改双 Tab（结论总览 / 变更波及分析）、变更实体清单**独立分页**、草稿面板、
+   章节树选择器（单选 / 多选复用）；**访客不渲染波及分析 Tab**；结清入口在基线管理（**限管理员**）。
+
+> **下一期建议**：① 结清批次目前只写审计（`analysis.id` + `settled_at`），需要「按批次回溯 / 批量撤销」时再考虑批次表；
+> ② 波及面板手动勾选章节是**即时重扫**，章节很多时可加防抖；
+> ③ e2e 已到 105 条、单轮约 6.5 分钟，可考虑按模块拆分；
+> ④ 12.10 遗留的「按章节筛选候选」仍未做（真实数据 66 条目标触发截断）。
+
+### 上一期：12.11 推理模型思维链撑爆超时（引用图分析 504）—— T183 ~ T187 全部完成
 
 **收官验证（T187 实跑，2026-12-02）**：后端全量 **1768 passed**（收集 1769 / 1 deselected / exit 0，
 干净库 `aitest_copilot_clean`，**串行**；较 12.10 基线 +49）、e2e 全量 **99 passed**（exit 0，380.85s）、
@@ -65,7 +92,7 @@
 
 ---
 
-### 上一期：12.10 增量分析修复（已收官 2026-12-02）
+### 更早：12.10 增量分析修复（已收官 2026-12-02）
 
 **本期是用户 2026-12-02 提出、2026-12-02 收官的一整期**（根因 BUG 修复 + 真实环境抗压）：
 
@@ -571,12 +598,12 @@ e2e `-k "baseline"` **35 passed**（60 deselected）、`-k "derive or process_ba
 
 | 项 | 值 |
 |---|---|
-| 后端全量 pytest | **1768 条**（12.10 期收官 1719 + 12.11 期 49：T183 的 19 + T184 的 4 + T185 的 15 + T187 的 7 + 既有补漏 4）；**12.11 收官实跑 1768 passed / 1 deselected / exit 0**（干净库 `aitest_copilot_clean`，**串行**；唯一 deselect 的是 `test_config.py::test_reads_from_env_file`——它依赖 `DB_DSN` 环境变量缺失，属既有测试的环境依赖缺陷，与本期无关）。**⚠ 必须串行**：`-n auto` 会 Deadlock（多 worker 压同一库） |
-| e2e | **99 条**（98 基线 + 12.10 期 1 条：`test_incremental_match_fix_ui`；12.11 期**零新增**——配置面板开关是纯表单字段，往返已由后端单测覆盖），一条命令 `.\.venv\Scripts\python.exe scripts\run_e2e.py`（8001/5174 + `aitest_copilot_e2e`）；**12.11 收官实跑 99 passed / exit 0 / 380.85s** |
-| 前端构建 / Lint | `npm run build`（`web/`）；`npm run lint` **0 errors / 36 warnings**（36 条全是既有的 `react(set-state-in-effect)`，12.10 期零新增） |
+| 后端全量 pytest | **1939 条**（12.11 期收官 1768 + 13 期 171：T188~T203 累计新增）；**13 期收官实跑 1939 passed / 105 deselected / exit 0**（干净库 `aitest_copilot_clean`，**串行**）。**⚠ 必须串行**：`-n auto` 会 Deadlock（多 worker 压同一库） |
+| e2e | **105 条**（12.11 期 99 条 + 13 期 6 条：`test_incremental_impact_ui` 覆盖抽屉双 Tab / 章节链路 / 实体评审回写 / 草稿编辑采纳 / 结清归档 / 访客不可见），一条命令 `.\.venv\Scripts\python.exe scripts\run_e2e.py`（8001/5174 + `aitest_copilot_e2e`）；**13 期收官实跑 105 passed / exit 0**（376.64s） |
+| 前端构建 / Lint | `npm run build`（`web/`）；`npm run lint` **0 errors / 36 warnings**（36 条全是既有的 `react(set-state-in-effect)`，13 期零新增） |
 | 开跑前自检 | `.\.venv\Scripts\python.exe scripts\dev_check.py`（跑 e2e 时加 `--expect-db e2e`） |
 | 账号 | `admin` / `Admin12345` |
-| 迁移 head | **`0032`**（06 期 T84 建 `0017`；`0018` 免审核开关；`0019` 第一遍模板修正；04 补期 `0020` 推导 / `0021` 分点审核；07 期 T99 建 `0022` 测试点；08 期 T105 建 `0023` 测试用例；09 期 T111 建 `0024` 自动化三表 + 清除原因枚举修正；10 期 T117 建 `0025` 流程基线四表 + 模板 CHECK 扩枚举；12 期 T129 建 `0026` 引用图 `source` 扩 `'ai'`、T130 建 `0027` 模板与留痕 `task_type` 扩枚举 + 播种「章节引用图·AI 引用分析」模板；12.5 期 T137 建 `0028` 引用图加 `status` 与 `rationale` 两列 + `ck_chlinks_status`；12.7 期 T151 建 `0029` 基线四表各加三列（`ui_elements` / `constraints` / `expected_results`）、`0030` 推导模板输出契约升级 + `version_no` +1；12.10 期 T181.5 建 `0031` 增量分析 `status` 扩 `'partial'`（单章容错）；**12.11 期 T184 建 `0032` `llm_providers` 加 `disable_thinking`（TINYINT NOT NULL DEFAULT 0）与 `max_tokens`（INT UNSIGNED NULL）两列**） |
+| 迁移 head | **`0034`**（06 期 T84 建 `0017`；`0018` 免审核开关；`0019` 第一遍模板修正；04 补期 `0020` 推导 / `0021` 分点审核；07 期 T99 建 `0022` 测试点；08 期 T105 建 `0023` 测试用例；09 期 T111 建 `0024` 自动化三表 + 清除原因枚举修正；10 期 T117 建 `0025` 流程基线四表 + 模板 CHECK 扩枚举；12 期 T129 建 `0026` 引用图 `source` 扩 `'ai'`、T130 建 `0027` 模板与留痕 `task_type` 扩枚举 + 播种「章节引用图·AI 引用分析」模板；12.5 期 T137 建 `0028` 引用图加 `status` 与 `rationale` 两列 + `ck_chlinks_status`；12.7 期 T151 建 `0029` 基线四表各加三列（`ui_elements` / `constraints` / `expected_results`）、`0030` 推导模板输出契约升级 + `version_no` +1；12.10 期 T181.5 建 `0031` 增量分析 `status` 扩 `'partial'`（单章容错）；**12.11 期 T184 建 `0032` `llm_providers` 加 `disable_thinking`（TINYINT NOT NULL DEFAULT 0）与 `max_tokens`（INT UNSIGNED NULL）两列；**13 期 T188 建 `0033` `baseline_new_drafts` 草稿表（23 列 / 4 CHECK / 4 索引）、T193 建 `0034` `incremental_conclusions.status`（active/archived）+ 唯一键扩为五列**） |
 | 项目详情 Tab | **8 个**（概览 / 文档 / 基线管理 / 增量分析 / 测试点 / 测试用例 / 自动化执行 / 成员）——**「基线管理」内含二级子菜单**（「功能基线」/「流程基线」），**「成员」内含二级子菜单**（「成员列表」/「加入申请」）；「版本快照」并入「文档」Tab 内的卡片 |
 | 流程基线数据 | 四张表 `process_baselines` / `process_baseline_steps` / `process_baseline_links` / `process_baseline_revisions`；**开发库当前均为 0 行**（本期只做能力落地，没往开发库塞业务数据；数据由用户自己建） |
 | 截图目录 | 仓库根 `.screenshots/`（`E2E_SCREENSHOT_DIR` 可覆盖） |
