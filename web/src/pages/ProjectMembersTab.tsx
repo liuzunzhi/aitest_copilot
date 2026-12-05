@@ -313,7 +313,7 @@ export default function ProjectMembersTab({
         okButtonProps={{ 'data-testid': 'modal-ok' }}
         destroyOnHidden
       >
-        <Form form={form} layout="vertical" initialValues={{ role: 'member' }} requiredMark={false}>
+        <Form form={form} layout="vertical" initialValues={{ role: 'member' }}>
           <Form.Item
             name="user_id"
             label="用户 ID"
@@ -343,7 +343,7 @@ export default function ProjectMembersTab({
         onOk={submitApprove}
         destroyOnHidden
       >
-        <Form layout="vertical" requiredMark={false}>
+        <Form layout="vertical">
           <Form.Item label="申请人">
             {approving?.applicant?.username ?? '—'}
           </Form.Item>
@@ -382,7 +382,7 @@ export default function ProjectMembersTab({
         onOk={submitReject}
         destroyOnHidden
       >
-        <Form layout="vertical" requiredMark={false}>
+        <Form layout="vertical">
           <Form.Item label="申请人">
             {rejecting?.applicant?.username ?? '—'}
           </Form.Item>

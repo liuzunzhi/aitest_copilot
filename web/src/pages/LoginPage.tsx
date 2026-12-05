@@ -43,7 +43,7 @@ export default function LoginPage() {
         <Typography.Title level={3} style={{ textAlign: 'center', marginBottom: 24 }}>
           AI 辅助测试平台
         </Typography.Title>
-        <Form<LoginForm> layout="vertical" onFinish={handleSubmit} requiredMark={false}>
+        <Form<LoginForm> layout="vertical" onFinish={handleSubmit}>
           <Form.Item
             name="username"
             label="用户名"

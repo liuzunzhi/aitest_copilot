@@ -636,7 +636,6 @@ export default function ProjectTestPointsTab({ projectId, canWrite }: Props) {
         <Form
           form={createForm}
           layout="vertical"
-          requiredMark={false}
           onValuesChange={handleCreateValuesChange}
         >
           <Form.Item
@@ -716,7 +715,7 @@ export default function ProjectTestPointsTab({ projectId, canWrite }: Props) {
         okButtonProps={{ 'data-testid': 'test-point-edit-submit-btn' }}
         destroyOnHidden
       >
-        <Form form={pointForm} layout="vertical" requiredMark={false}>
+        <Form form={pointForm} layout="vertical">
           <Form.Item
             name="name"
             label="名称"

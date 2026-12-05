@@ -266,7 +266,6 @@ export default function ProcessBaselineDrawer({
           <Form
             form={form}
             layout="vertical"
-            requiredMark={false}
             data-testid="process-baseline-meta-form"
           >
             <Form.Item

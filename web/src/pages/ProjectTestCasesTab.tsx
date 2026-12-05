@@ -665,7 +665,7 @@ export default function ProjectTestCasesTab({ projectId, canWrite }: Props) {
         width={640}
         destroyOnHidden
       >
-        <Form form={createForm} layout="vertical" requiredMark={false}>
+        <Form form={createForm} layout="vertical">
           <Form.Item
             name="template_id"
             label="模板"
@@ -720,7 +720,7 @@ export default function ProjectTestCasesTab({ projectId, canWrite }: Props) {
         width={720}
         destroyOnHidden
       >
-        <Form form={caseForm} layout="vertical" requiredMark={false}>
+        <Form form={caseForm} layout="vertical">
           <Form.Item
             name="test_point_id"
             label="所属测试点"

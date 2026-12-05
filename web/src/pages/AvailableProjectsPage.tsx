@@ -128,7 +128,7 @@ export default function AvailableProjectsPage() {
         okButtonProps={{ 'data-testid': 'modal-ok' }}
         destroyOnHidden
       >
-        <Form<ApplyForm> form={form} layout="vertical" requiredMark={false}>
+        <Form<ApplyForm> form={form} layout="vertical">
           <Form.Item
             name="reason"
             label="申请理由"

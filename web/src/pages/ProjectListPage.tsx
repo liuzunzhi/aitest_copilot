@@ -216,7 +216,7 @@ export default function ProjectListPage() {
         okButtonProps={{ 'data-testid': 'modal-ok' }}
         destroyOnHidden
       >
-        <Form<ProjectForm> form={form} layout="vertical" requiredMark={false}>
+        <Form<ProjectForm> form={form} layout="vertical">
           <Form.Item
             name="name"
             label="项目名称"
