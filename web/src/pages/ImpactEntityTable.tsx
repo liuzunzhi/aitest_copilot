@@ -1,0 +1,228 @@
+import { Button, Space, Table, Tooltip, Typography } from 'antd'
+import type { ColumnsType } from 'antd/es/table'
+import type { TableRowSelection } from 'antd/es/table/interface'
+import type { HTMLAttributes } from 'react'
+import { useMemo, useState } from 'react'
+
+import type { ImpactEntity } from '../api'
+import {
+  impactEntitySourceTag,
+  labelTag,
+  strengthTag,
+  targetLabel,
+} from './incrementalMeta'
+
+/**
+ * 四个标签的业务释义（spec §3.2，用户要求写进前端 tooltip）。
+ *
+ * **不改 `LABEL_META`**：那里只管「标签 → 中文 + 颜色」，
+ * 释义是另一个维度（同一个标签在草稿列与实体列都要能看解释）。
+ */
+const LABEL_HINTS: Record<string, string> = {
+  new: '新增实体，基线原本不存在（无基线 id，不能评审回写）',
+  changed: '实体自身内容发生修改，需要重新核对功能描述',
+  affected: '实体自身内容无变化，仅被关联变更牵连，需要重新验证功能行为',
+  unchanged: '不在本次增量结论内，仅图谱链路扩散连带带出的归属实体（默认不勾选）',
+}
+
+interface Props {
+  entities: ImpactEntity[]
+  loading: boolean
+  /** 评审回写（普通成员及以上可用；访客看不到整个面板）。 */
+  canWrite: boolean
+  /** 评审提交中（父级持有，避免重复点击）。 */
+  reviewing?: boolean
+  /** 评审通过：把勾选行交给父级调接口（父级负责重扫）。 */
+  onReview: (selected: ImpactEntity[]) => Promise<void> | void
+}
+
+function rowKeyOf(row: ImpactEntity): string {
+  return `${row.target_type}-${row.target_id}`
+}
+
+/**
+ * 受影响实体清单（13 期 T202）。
+ *
+ * **`unchanged` 可见但不可勾选**（spec §3.2 / §6.2）：用户需要知道
+ * 「图谱把哪些实体带出来了」才能判断漏判，但它不进评审范围 ——
+ * 勾上再被后端拒（`unchanged` 不是合法评审标签）比直接禁用更糟。
+ *
+ * **「忽略」只在前端移出待评审列表，不落库**（spec §3.4）：
+ * 忽略是「我现在不想看这条」，不是「我判定它没影响」。
+ */
+export default function ImpactEntityTable({
+  entities,
+  loading,
+  canWrite,
+  reviewing = false,
+  onReview,
+}: Props) {
+  const [selectedKeys, setSelectedKeys] = useState<string[]>([])
+  // 忽略集合只在前端生效：`Set` 放 state 里必须换新实例才会触发渲染
+  const [ignoredKeys, setIgnoredKeys] = useState<Set<string>>(new Set())
+
+  const rows = useMemo(
+    () => entities.filter((row) => !ignoredKeys.has(rowKeyOf(row))),
+    [entities, ignoredKeys],
+  )
+
+  // 可评审集合：`unchanged` 之外的行。选中 id 必须仍在集合内（重扫后旧 id 会消失）
+  const reviewableKeys = useMemo(
+    () => new Set(rows.filter((row) => row.label_type !== 'unchanged').map(rowKeyOf)),
+    [rows],
+  )
+  const activeKeys = useMemo(
+    () => selectedKeys.filter((key) => reviewableKeys.has(key)),
+    [selectedKeys, reviewableKeys],
+  )
+
+  const rowSelection: TableRowSelection<ImpactEntity> = {
+    selectedRowKeys: activeKeys,
+    onChange: (keys) => setSelectedKeys(keys as string[]),
+    getCheckboxProps: (row) => ({ disabled: row.label_type === 'unchanged' }),
+  }
+
+  function ignoreOne(row: ImpactEntity) {
+    setIgnoredKeys((current) => new Set(current).add(rowKeyOf(row)))
+    setSelectedKeys((current) => current.filter((key) => key !== rowKeyOf(row)))
+  }
+
+  function ignoreSelected() {
+    setIgnoredKeys((current) => {
+      const next = new Set(current)
+      for (const key of activeKeys) next.add(key)
+      return next
+    })
+    setSelectedKeys([])
+  }
+
+  async function submitReview() {
+    const chosen = rows.filter((row) => activeKeys.includes(rowKeyOf(row)))
+    if (!chosen.length) return
+    await onReview(chosen)
+    setSelectedKeys([])
+  }
+
+  const columns: ColumnsType<ImpactEntity> = [
+    {
+      title: '基线名称',
+      key: 'target',
+      render: (_, row) => (
+        <span title={`#${row.target_id}`}>
+          {targetLabel(row.target_type, row.target_id, row.target_name)}
+        </span>
+      ),
+    },
+    {
+      title: '实体标签',
+      dataIndex: 'label_type',
+      width: 110,
+      render: (value: string) => (
+        <Tooltip title={LABEL_HINTS[value] ?? value}>{labelTag(value)}</Tooltip>
+      ),
+    },
+    {
+      title: '置信度',
+      dataIndex: 'path_confidence',
+      width: 130,
+      render: (value: number, row) => (
+        <Space size={4}>
+          <span>{value.toFixed(2)}</span>
+          {strengthTag(row.strength)}
+        </Space>
+      ),
+    },
+    {
+      title: '溯源章节路径',
+      key: 'via',
+      width: 210,
+      // 章节 id 只在 tooltip 里（12.10 期起的「不许显示裸 ID」口径）
+      render: (_, row) => (
+        <Tooltip title={`#${row.via_chapters.join('→')}`}>
+          <Typography.Text>
+            {row.hops === 0 ? '种子章节' : `第 ${row.hops} 跳`}
+            {row.chapter_title ? ` · ${row.chapter_title}` : ''}
+          </Typography.Text>
+        </Tooltip>
+      ),
+    },
+    {
+      title: '来源通道',
+      dataIndex: 'source',
+      width: 130,
+      render: (value: string) => impactEntitySourceTag(value),
+    },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 80,
+      render: (_, row) => (
+        <Button
+          size="small"
+          type="link"
+          data-testid={`impact-row-ignore-btn-${row.target_type}-${row.target_id}`}
+          onClick={() => ignoreOne(row)}
+        >
+          忽略
+        </Button>
+      ),
+    },
+  ]
+
+  return (
+    <div data-testid="impact-entities-section">
+      <Space wrap style={{ marginBottom: 8 }}>
+        <Typography.Text strong>受影响实体（{rows.length}）</Typography.Text>
+        <Typography.Text type="secondary">已选 {activeKeys.length} 条</Typography.Text>
+        {canWrite ? (
+          <>
+            <Button
+              type="primary"
+              size="small"
+              loading={reviewing}
+              disabled={activeKeys.length === 0}
+              data-testid="impact-review-btn"
+              onClick={() => void submitReview()}
+            >
+              评审通过({activeKeys.length})
+            </Button>
+            <Button
+              size="small"
+              disabled={activeKeys.length === 0}
+              data-testid="impact-ignore-btn"
+              onClick={ignoreSelected}
+            >
+              忽略({activeKeys.length})
+            </Button>
+          </>
+        ) : null}
+        <Button
+          size="small"
+          disabled={activeKeys.length === 0}
+          data-testid="impact-clear-selection-btn"
+          onClick={() => setSelectedKeys([])}
+        >
+          清空选择
+        </Button>
+      </Space>
+
+      <Table<ImpactEntity>
+        size="small"
+        rowKey={rowKeyOf}
+        loading={loading}
+        dataSource={rows}
+        columns={columns}
+        rowSelection={canWrite ? rowSelection : undefined}
+        pagination={{ pageSize: 10, size: 'small' }}
+        data-testid="impact-entity-table"
+        // 行锚点：e2e 用 `impact-entity-row-{type}-{id}` 定位具体某一行
+        onRow={(row) =>
+          ({
+            'data-testid': `impact-entity-row-${row.target_type}-${row.target_id}`,
+          }) as HTMLAttributes<HTMLElement>
+        }
+        locale={{ emptyText: '没有受影响实体' }}
+      />
+    </div>
+  )
+}

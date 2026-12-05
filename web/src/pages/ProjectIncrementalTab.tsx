@@ -30,9 +30,11 @@ interface Props {
   projectId: number
   /** 发起分析限项目管理员（后端 403 NOT_PROJECT_ADMIN）。 */
   canWrite: boolean
+  /** 访客（`role='guest'`）：抽屉里不渲染变更波及分析 Tab。 */
+  isGuest: boolean
 }
 
-export default function ProjectIncrementalTab({ projectId, canWrite }: Props) {
+export default function ProjectIncrementalTab({ projectId, canWrite, isGuest }: Props) {
   const { message } = AntdApp.useApp()
   const [form] = Form.useForm<{
     template_id: number
@@ -337,6 +339,7 @@ export default function ProjectIncrementalTab({ projectId, canWrite }: Props) {
         conclusions={conclusions}
         loading={detailLoading}
         canWrite={canWrite}
+        isGuest={isGuest}
         onClose={() => setDrawerOpen(false)}
         onRefresh={refreshDetail}
       />

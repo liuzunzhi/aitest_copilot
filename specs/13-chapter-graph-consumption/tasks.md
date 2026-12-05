@@ -851,7 +851,8 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | T200 | `python scripts/check_frontend_contract.py` | ✅ | **12 组字段 + 8 个路径全一致 / exit 0** | 新增核对脚本：前后端字段名与端点路径机器比对；变异测试（前端多字段 / 路径写错）均准确报红 |
 | T201 | `npm run build && npm run lint` | ✅ | **build 通过；lint 36 warnings / 0 errors** | 新建 `ChapterPicker.tsx` + `NewDraftPanel.tsx`；warnings 与基线一致（首版多出 2 条 `react(set-state-in-effect)`，已改掉，见 §6 第 29 条） |
 | T201 | 编译变异测试（未引用文件是否被 `tsc` 检查） | ✅ | **`error TS2339: Property 'not_exist_field' does not exist on type 'Chapter'`** | 两个组件此刻还没被任何页面引用，存在「`tsc` 跳过未引用文件」的风险；故意写错一个字段名确认能报红，恢复后转绿 |
-| T202 | `npm run build && npm run lint` | | | |
+| T202 | `npm run build && npm run lint` | ✅ | **build 通过；lint 36 warnings / 0 errors** | 新建 `IncrementalImpactPanel.tsx` + `ImpactEntityTable.tsx`；抽屉改 Tabs（访客不渲染 Tab2）；变更实体清单独立分页（页大小可切）；warnings 与基线一致 |
+| T202 | 编译变异测试（新组件是否进编译图） | ✅ | **`error TS2339: Property 'not_exist_field' does not exist on type 'IncrementalImpactResult'`** | 故意把 `setData(scan)` 改成 `setData(scan.not_exist_field)` 确认报红，恢复后转绿——证明两个新组件确实被 `tsc` 检查（已被抽屉引用） |
 | T203 | `pytest -m "not e2e"` | | | 基线 1768 |
 | T203 | `scripts/run_e2e.py` | | | 基线 99 |
 | T203 | `npm run build && npm run lint` | | | 基线 36 warnings / 0 errors |
@@ -896,3 +897,7 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | 29 | T201 未提加载态的写法 | `loading` 初值设 `true`，effect 内**只在 `await` 之后** `setState` | 首版在 effect 开头同步 `setLoading(true)` / `setError(null)`，立刻新增 2 条 `react(set-state-in-effect)` warning（基线 36 → 38）。任务要求「warnings 不增加」，故改成：初值即 `true`（挂载后必然要拉一次），effect 体只发起异步请求，所有 `setState` 都在 `await` 之后。**后人把初值改回 `false` 会立刻把 warning 带回来** |
 | 30 | T201 核对点写「空态文案与 spec **§7.4** 逐字一致」 | 按 **§6.4** 的文案实现：「本次分析未识别出新增基线实体。」 | §7.4 是**波及分析面板**的三条空态（无变更种子 / 无基线资产 / 扫描无波及结果，T202 才用）；草稿面板的空态在 §6.4 明确写着「本次分析未识别出新增基线实体。」。tasks 这里引错了章节号，实现按**语义正确**的那条走 |
 | 31 | T201 只要求「批量采纳 / 批量丢弃」 | 批量采纳**要求所选草稿同类型**（混合类型提示分批），且逐条调 `adopt` 接口 | 后端没有批量采纳端点（`adopt` 一次一条）；不同类型要选不同父级（功能→模块 / 功能点→功能），一个弹窗只能放一个父级选择器。混着提交必然一半失败，不如在入口就拦住并说明。逐条调时**一条失败不影响其余**，最后汇总「成功 N 条 / 失败 M 条」 |
+| 32 | T202 产出 **3 个文件** | 实际 **5 个文件**：额外改 `ProjectIncrementalTab.tsx`（透传 `isGuest`）+ `ProjectDetailPage.tsx`（算出 `isGuest={!canWrite}`） | 抽屉拿不到「访客」身份：`ProjectIncrementalTab` 只收到 `canWrite={canManage}`（管理员为 true），**普通成员也是 false**，无法区分「成员」与「访客」。后端对访客在 6 个波及分析端点一律 403 `GUEST_NOT_ALLOWED`，前端必须在渲染前就知道访客身份，否则一打开抽屉就收到 403 报错。故由 `ProjectDetailPage` 把 `isGuest={!canWrite}`（那里的 `canWrite` = 管理员或成员）透传到抽屉：成员照常看 Tab2，仅访客隐藏。仍在「单 Task ≤ 5 文件」红线内 |
+| 33 | T202 只说「访客不渲染 Tab2」 | Tab1 的「本次变更实体清单 + 待处理新增草稿」对访客**也隐藏**（换成一行权限说明文字） | 这两个区块的数据源 `GET changed-entities` / `GET new-drafts` 同样对访客 403。只藏 Tab2 会让访客一打开抽屉就吃到两个报错 toast。隐藏 + 说明权限边界，比「能点但报错」更符合 spec §3.6 的访客定位 |
+| 34 | spec §7.4 要求「先判基线资产、再判种子」，但 `/impact` 响应里没有「项目有没有基线资产」字段 | 面板启动时并行调 `listBaselineFunctions(projectId, {status:'active', page_size:1})`，`total === 0` 即「无基线资产」 | 给 `/impact` 加字段要改既有响应体（本期口径是**新增不改既有**）；复用既有的只读列表接口、只取 `total` 代价最小，也不用新端点。三档空态的判定顺序与 §7.4 备注一致 |
+| 35 | T202 未写手动种子章节的生效时机 | 勾选章节 / 改跳数 / 改「含历史分析」后**立即重扫**；`loading` 在**事件处理器**里置位，effect 只发起异步请求 | effect 体内同步 `setState` 会触发 `react(set-state-in-effect)`（与 §6 第 29 条同因）。首版把 `seeds = data?.seeds ?? []` 直接给 `useMemo` 当依赖，又多出 1 条 `react-hooks(exhaustive-deps)`（「changes every render」）——改成 `useMemo(() => data?.seeds ?? [], [data])` 后 warnings 回到 36 |

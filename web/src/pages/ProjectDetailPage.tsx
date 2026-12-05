@@ -202,7 +202,14 @@ export default function ProjectDetailPage() {
           {
             key: 'incremental',
             label: '增量分析',
-            children: <ProjectIncrementalTab projectId={projectId} canWrite={canManage} />,
+            children: (
+              <ProjectIncrementalTab
+                projectId={projectId}
+                canWrite={canManage}
+                // 13 期：访客不渲染「变更波及分析」Tab（后端对访客一律 403）
+                isGuest={!canWrite}
+              />
+            ),
           },
           {
             key: 'test-points',
