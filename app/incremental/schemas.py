@@ -30,6 +30,9 @@ __all__ = [
     "ImpactEdgeOut",
     "ImpactEntityOut",
     "ImpactPathOut",
+    "ImpactReviewIn",
+    "ImpactReviewItemIn",
+    "ImpactReviewOut",
     "ImpactScanOut",
     "ImpactSeedOut",
     "ImpactStatsOut",
@@ -433,4 +436,39 @@ class NewDraftAdoptOut(BaseModel):
     adopted_entity_id: int
     entity_name: str
     label_type: str
+
+
+class ImpactReviewItemIn(BaseModel):
+    """评审回写的**一条**。
+
+    **刻意不用 `Literal` 校验 `label_type`**：非法值要走服务层的 400
+    `INVALID_IMPACT_REVIEW`，pydantic 校验失败会变成 422
+    （与 `ChapterLinkCreate` / `NewDraftUpdateIn` 同一口径）。
+
+    `target_name` 只是**展示用**的冗余（服务端会现查真实名字），
+    前端传了省一次查询，不传也不影响。
+    """
+
+    target_type: str
+    target_id: int
+    label_type: str
+    target_name: str | None = None
+
+
+class ImpactReviewIn(BaseModel):
+    """评审回写入参：一次提交一批勾选项。"""
+
+    items: list[ImpactReviewItemIn] = []
+
+
+class ImpactReviewOut(BaseModel):
+    """评审回写结果。
+
+    `reviewed_count` = 实际写入标签的条数；
+    `skipped_missing` = 目标已归档 / 已删除而**跳过**的条数
+    （**不是错误**——用户可能在这期间归档了某个功能）。
+    """
+
+    reviewed_count: int
+    skipped_missing: int
 

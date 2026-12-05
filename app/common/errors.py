@@ -1084,6 +1084,18 @@ class GuestNotAllowed(AppError):
     code = "GUEST_NOT_ALLOWED"
 
 
+class InvalidImpactReview(AppError):
+    """AC-314：评审回写的标签类型非法（`unchanged` / `new` / 乱写的值）。
+
+    **为什么单独一个码**：产出段写标签时抛的是 `ValueError`（不是 HTTP 错误），
+    但评审回写是**接口层**的动作——前端传了 `unchanged` 是用户的输入问题，
+    该给 400 + 稳定 code，而不是 500。
+    """
+
+    status_code = 400
+    code = "INVALID_IMPACT_REVIEW"
+
+
 # ------------------------------------- new 实体草稿（13 期 AC-318~AC-321）
 
 
@@ -1178,6 +1190,7 @@ __all__ = [
     "InvalidCredentials",
     "InvalidDesiredRole",
     "InvalidGlobalRole",
+    "InvalidImpactReview",
     "InvalidLabelType",
     "InvalidMigrateTarget",
     "InvalidProjectDescription",

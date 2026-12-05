@@ -841,7 +841,9 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | T197 | `pytest test_impact_api.py -v` | ✅ | **20 passed** | AC-313（6 个端点全覆盖）+ 扫描契约 + `max_hops` 三档钳制 + `chapter_ids` 非法值忽略 + 不落库 + 清单独立分页 + 草稿 4 端点 CRUD + 权限矩阵 |
 | T197 | `pytest tests/incremental tests/baselines` | ✅ | **675 passed** | 干净库串行，零回归（T196 的 655 + 本期 20） |
 | T197 | 后端全量 | ✅ | **1907 passed / 99 deselected / exit 0** | 基线 1887 + 本期 20；变异测试：① 摘掉访客拦截 → AC-313 + 权限矩阵 2 条红；② 摘掉 `max_hops` 钳制 → 钳制用例红；③ 清单放开 `unchanged` → 过滤用例红 |
-| T198 | `pytest test_impact_review.py -v` | | | |
+| T198 | `pytest test_impact_review.py -v` | ✅ | **17 passed** | AC-314（标签 + **映射行**）+ AC-323（间接溯源 + 零迁移）+ 非法标签 400 + 归档跳过 + 重复 409 + 不创建实体 + 审计 + 权限 |
+| T198 | `pytest tests/incremental tests/baselines` | ✅ | **692 passed** | 干净库串行，零回归（T197 的 675 + 本期 17） |
+| T198 | 后端全量 | ✅ | **1924 passed / 99 deselected / exit 0** | 基线 1907 + 本期 17；变异测试：① 绕过 `write_labels` 自建标签（游离标签）→ 7 条红；② 吞掉 `skipped_missing` → 2 条红；③ 放开标签校验 → 2 条红（产出段抛 `ValueError` 而非 400） |
 | T199 | `pytest test_impact_settle.py -v` | | | |
 | T200 | `npm run build && npm run lint` | | | |
 | T201 | `npm run build && npm run lint` | | | |
@@ -879,3 +881,6 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | 18 | T196 的通道 B 用 `outerjoin` 一次查功能 + 功能点 | 同上，但**归档功能点的过滤放在 JOIN 条件里** | `outerjoin` 之后 `WHERE` 里的 `status='active'` 管不到由「功能命中」带出来的功能点行（那是 NULL 扩展行）。把 `BaselineFeaturePoint.status == 'active'` 放进 `ON` 条件里，归档功能点根本不会进结果集——放 `WHERE` 会漏 |
 | 19 | T197 产出 4 个文件：新建 `impact_router.py` / 改 `schemas.py` / 改 `main.py` / 新建测试；`GuestNotAllowed` 等 5 个错误码**T198 才加** | 实际 **6 个文件**：额外**改 `app/common/errors.py`（只加 `GuestNotAllowed`）** 与 **改 `app/incremental/service.py`（`_load_analysis` 公开为 `load_analysis` + 新增 `list_changed_entities`）** | ① T197 的路由已经 import `GuestNotAllowed`，按 §6 第 3 条的同一逻辑（「用到就该有」）提前加，**T198 只负责剩余 4 个**（`InvalidImpactReview` / `NewDraftNotFound` / `NewDraftNotEditable` / `NewDraftDuplicate` 里尚未加的）；② 「变更实体清单」端点的数据源是 `incremental_conclusions`，而 `service.py` 里没有对应函数——放在路由里现写 SQL 会让「只读清单」和 `list_conclusions` 的口径（目标名读时联表、分页信封）各写一份、迟早漂移，故下沉到服务层；③ 跨模块调私有 `_load_analysis` 不是好口径，公开化并保留原函数体（既有 8 处调用点同步改名，行为零变化） |
 | 20 | T197 的测试清单写「契约 + 分页 + 权限矩阵 + 访客 403」 | 额外断言「`GET /impact` **不写任何表**」与「`max_hops` 三档钳制（0→1 / 99→3 / 2→2）」 | 前者是 plan §5 红线 16（扩散结果不落库）的接口层证据——引擎层只证明「返回的对象对」，接口层要证明「HTTP 调用前后四张表行数不变」；后者 spec §5.2 明确「钳制在 1~3（超出取边界值，不报错）」，只测一个越界值测不出「两端都钳」 |
+| 21 | T198 的 `errors.py` 要加 5 个错误码（`GuestNotAllowed` / `InvalidImpactReview` / `NewDraftNotFound` / `NewDraftNotEditable` / `NewDraftDuplicate`） | 实际只加 **1 个**（`InvalidImpactReview`） | 另 4 个在 T189 / T197 已经加好了（§6 第 3、19 条已登记提前加的理由）。T198 的「5 个」是**按 tasks 原始清单写的**，与实际状态脱节——照单全收会变成「重复定义同名类」 |
+| 22 | T198 的 `review_entities` 签名是 `(session, *, project_id, analysis, actor, items)` | 同上，但**目标名服务端现查**（不采信前端传的 `target_name`） | `apply.LabelableTarget.target_name` 只用于两处：`DuplicateLabel` 的错误文案（「「<名字>」在同一快照下已有同类型生效标签」）与排查。让前端传什么就显示什么，等于让请求体决定服务端文案——**服务端现查一次更稳**（多一次联表查询，换掉一个不可信输入源） |
+| 23 | T198 的测试清单写 6 项 | 实际 **9 项**（17 条用例） | 额外补了：① 「评审回写**不创建实体**」——spec §3.11 反复强调「两条路径不得混用」，不测就可能混进去（误建实体 → 基线被灌入重复实体）；② 「功能 active 但**所属模块已归档**」也要跳过——`_valid_target_ids` 的口径比「功能自己归档」更严，只测前者测不出；③ 「AC-323 的**零迁移**面」——断言 `baseline_labels` 表**没有** `source_document_id` 列，防止将来有人「顺手加一列」把间接溯源变成两份数据源 |

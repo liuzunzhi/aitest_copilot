@@ -3,6 +3,7 @@
 前缀 `/api/projects/{project_id}/incremental`（与 `router.py:36` 同）：
 
 - `GET  /analyses/{analysis_id}/impact`             实时扫描（**只读**）
+- `POST /analyses/{analysis_id}/impact/review`      评审回写（写标签 + 映射）
 - `GET  /analyses/{analysis_id}/changed-entities`   变更实体清单（**只读**，独立分页）
 - `GET  /analyses/{analysis_id}/new-drafts`         草稿列表（只读）
 - `PATCH /new-drafts/{draft_id}`                    编辑草稿
@@ -24,8 +25,8 @@
 
 **访客为什么单独拦截**：访客**是**项目成员（`role='guest'`），
 `ensure_member` 会放行。用 `NOT_PROJECT_MEMBER` 兜底文案不准确——
-它是「角色受限」，不是「不是成员」。所以 8 个端点走同一个
-`_reject_guest` 辅助函数，**不重复写八遍**。
+它是「角色受限」，不是「不是成员」。所以每个端点都走同一个
+`_reject_guest` 辅助函数，**不重复写一遍遍**。
 """
 
 from fastapi import APIRouter, Depends, Query
@@ -43,6 +44,8 @@ from app.incremental.schemas import (
     ImpactEdgeOut,
     ImpactEntityOut,
     ImpactPathOut,
+    ImpactReviewIn,
+    ImpactReviewOut,
     ImpactScanOut,
     ImpactSeedOut,
     ImpactStatsOut,
@@ -176,6 +179,43 @@ def scan_impact(
             entity_count=len(result.entities),
             max_hops=result.max_hops,
         ),
+    )
+
+
+@router.post(
+    "/analyses/{analysis_id}/impact/review", response_model=ImpactReviewOut
+)
+def review_impact_entities(
+    project_id: int,
+    analysis_id: int,
+    payload: ImpactReviewIn,
+    session: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> ImpactReviewOut:
+    """评审回写：把勾选的实体写成基线标签（**不创建实体**）。
+
+    **必须复用产出段**（`apply.resolve_revision` + `apply.write_labels`），
+    否则产生**游离标签**（无 `incremental_labels` 映射），产出段清不掉。
+
+    **不幂等**：同一目标重复评审 → 既有 409 `DUPLICATE_LABEL`。
+    目标已归档 → 计入 `skipped_missing`，**不报错**。
+    """
+    service.ensure_readable(session, project_id=project_id, actor=user)
+    _reject_guest(session, project_id=project_id, actor=user)
+    analysis = service.load_analysis(
+        session, project_id=project_id, analysis_id=analysis_id
+    )
+
+    reviewed_count, skipped_missing = impact_engine.review_entities(
+        session,
+        project_id=project_id,
+        analysis=analysis,
+        actor=user,
+        items=[item.model_dump() for item in payload.items],
+    )
+    session.commit()
+    return ImpactReviewOut(
+        reviewed_count=reviewed_count, skipped_missing=skipped_missing
     )
 
 

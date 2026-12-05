@@ -1,7 +1,7 @@
 """变更波及分析（影响面探测）· 两阶段扫描引擎（13 期）。
 
-**纯函数 + 只读**：不写任何表，结果实时算、阅后即焚（spec §1.2）。写库只有
-三处：评审回写、草稿采纳、结清——都不在本模块。
+**扫描部分纯函数 + 只读**：不写任何表，结果实时算、阅后即焚（spec §1.2）。
+写库只有三处：评审回写、草稿采纳、结清——扫描部分一处理都不写。
 
 两阶段：
 
@@ -9,13 +9,14 @@
    最多 3 跳能到达哪些章节」；
 2. **实体级映射**（T196）：把到达的章节映射成「受影响实体清单」。
 
-本模块按任务分三段落地：
+本模块按任务分四段落地：
 
 | 能力 | 函数 | 归属 |
 |---|---|---|
 | 种子提取（四通道合并） | `_seed_chapters` | **T194（本 Task）** |
 | 邻接表 + 3 跳 BFS | `build_adjacency` / `traverse` | T195 |
 | 实体映射 | `resolve_entities` | T196 |
+| 评审回写（写库） | `review_entities` | **T198** |
 
 **核心语义（spec §3.1）**：标签属于**基线实体**，章节本身没有标签。
 种子章节的判定依据是「该章节内是否含有带 `changed` / `affected` 标签的实体」，
@@ -28,6 +29,9 @@ from decimal import Decimal
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
+from app.common.audit import write_audit
+from app.common.errors import InvalidImpactReview
+from app.incremental import apply as apply_module
 from app.models.baseline import (
     BaselineFeaturePoint,
     BaselineFunction,
@@ -36,6 +40,7 @@ from app.models.baseline_new_drafts import BaselineNewDraft
 from app.models.chapter_link import DocumentChapterLink
 from app.models.document import DocumentChapter
 from app.models.incremental import IncrementalAnalysis, IncrementalConclusion
+from app.models.user import User
 
 # 种子标签：与 `second_pass._STRONG_LABELS` 同口径（changed / affected）。
 # **不跨模块 import 私有常量**：两处各自声明的代价是「改一处要记得改另一处」，
@@ -58,6 +63,12 @@ _STRENGTH_MEDIUM = Decimal("0.50")
 # `new` 是最典型的（本章识别出了基线外的新实体），`changed` / `affected`
 # 也可能由人工在草稿上改出来。
 _DRAFT_SEED_LABELS = ("new", "changed", "affected")
+
+# 评审回写只允许的标签（T198）。与 `apply.APPLIED_LABEL_TYPES` 同口径，
+# 但**各写一份**：产出段抛 `ValueError`（内部调用方 bug），
+# 评审回写抛 400 `INVALID_IMPACT_REVIEW`（用户输入问题）——
+# 同一个枚举、两种报错方式，刻意不共用常量。
+_REVIEW_LABEL_TYPES = ("changed", "affected")
 
 # 四通道的优先级：数字越小越优先。
 # 同一章节被多个通道命中时，`source` 保留优先级最高的那个（spec §3.3
@@ -724,6 +735,108 @@ def _load_target_names(
     return names
 
 
+# ---------------------------------------------------------------- T198 评审回写
+
+
+def review_entities(
+    session: Session,
+    *,
+    project_id: int,
+    analysis: IncrementalAnalysis,
+    actor: User,
+    items: list[dict],
+) -> tuple[int, int]:
+    """评审回写：把波及分析里勾选的实体写成基线标签（AC-314）。
+
+    **必须复用产出段**（`apply.resolve_revision` + `apply.write_labels`），
+    否则产生**游离标签**（有 `baseline_labels` 行、无 `incremental_labels`
+    映射）——产出段的 `clear_previous` 清不掉它们，标签会越积越多
+    （spec §3.11 路径 1 / plan §2.7 方案 A）。
+
+    **不创建基线实体**：评审回写是「给**已存在**的实体打标签」。
+    「新建实体」是草稿采纳那条路径的事（spec §3.11，两条路径不得混用）。
+
+    **标签校验**：只允许 `changed` / `affected`——
+    `unchanged` 是「确实没变」，04 期口径是「没变不落标签」；
+    `new` 没有基线 id，走草稿采纳路径。
+    非法值 → 400 `INVALID_IMPACT_REVIEW`（**不**用 pydantic 枚举校验，
+    那会变成 422）。
+
+    **目标已归档 → 记入 `skipped_missing`，不报错**（`write_labels` 内部
+    的 `_valid_target_ids` 负责判定）。
+
+    **不幂等**：同一目标重复评审 → 撞 `uk_blabels_active` →
+    既有 409 `DUPLICATE_LABEL`。评审会改基线状态，静默成功会掩盖重复操作。
+
+    返回 `(reviewed_count, skipped_missing)`。
+    """
+    # 目标名现查：`target_name` 只是错误文案里的展示位（`DuplicateLabel`
+    # 的消息是「「<名字>」在同一快照下已有同类型生效标签」），不该让前端
+    # 传什么就显示什么。
+    raw_targets: list[tuple[str, int, str]] = []
+    for item in items:
+        label_type = str(item.get("label_type") or "")
+        if label_type not in _REVIEW_LABEL_TYPES:
+            raise InvalidImpactReview(
+                f"评审标签只能是 {'/'.join(_REVIEW_LABEL_TYPES)}，收到「{label_type}」"
+            )
+        raw_targets.append(
+            (str(item["target_type"]), int(item["target_id"]), label_type)
+        )
+    names = _load_target_names(
+        session,
+        project_id=project_id,
+        keys=[(target_type, target_id) for target_type, target_id, _ in raw_targets],
+    )
+
+    targets = [
+        apply_module.LabelableTarget(
+            target_type=target_type,
+            target_id=target_id,
+            target_name=names.get((target_type, target_id), ""),
+            label_type=label_type,
+            source="impact_review",
+            source_id=None,
+        )
+        for target_type, target_id, label_type in raw_targets
+    ]
+
+    revision = apply_module.resolve_revision(
+        session, project_id=project_id, actor=actor, analysis=analysis
+    )
+    result = apply_module.write_labels(
+        session,
+        analysis=analysis,
+        revision_id=revision.id,
+        targets=targets,
+        actor=actor,
+    )
+
+    write_audit(
+        session,
+        "incremental.impact.review",
+        actor_id=actor.id,
+        actor_role=actor.global_role,
+        project_id=project_id,
+        target_type="incremental_analysis",
+        target_id=analysis.id,
+        after_data={
+            "revision_id": revision.id,
+            "reviewed_count": result.label_count,
+            "skipped_missing": len(result.skipped_missing),
+            "labels": [
+                {
+                    "target_type": label.target_type,
+                    "target_id": label.target_id,
+                    "label_type": label.label_type,
+                }
+                for label in result.labels
+            ],
+        },
+    )
+    return result.label_count, len(result.skipped_missing)
+
+
 __all__ = [
     "ImpactEdge",
     "ImpactEntity",
@@ -733,6 +846,7 @@ __all__ = [
     "SEED_LABELS",
     "build_adjacency",
     "resolve_entities",
+    "review_entities",
     "scan_impact",
     "traverse",
 ]
