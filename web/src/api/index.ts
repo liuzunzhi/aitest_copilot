@@ -1617,6 +1617,296 @@ export async function listAppliedLabels(
   return data
 }
 
+/* ------------------------------------ 变更波及分析（13 期 · T197 ~ T199） */
+
+/** 种子来源：结论 / 草稿 / 手动勾选 / 历史合并。 */
+export type ImpactSeedSource = 'analysis' | 'draft' | 'manual' | 'history'
+
+/** 实体映射通道：结论通道（保留原标签）/ 归属兜底通道（标签恒为未变更）。 */
+export type ImpactEntitySource = 'conclusions' | 'fallback'
+
+/** 路径置信度分档。**由后端算好**，前端只渲染 Tag。 */
+export type ImpactStrength = 'strong' | 'medium' | 'weak'
+
+/** 草稿实体类型。 */
+export type NewDraftEntityType = 'function' | 'feature_point' | 'process_scenario'
+
+/** 草稿来源：第一遍识别 / 第二遍识别。 */
+export type NewDraftSource = 'first_pass' | 'second_pass'
+
+/** 草稿生命周期：待处理 / 已采纳 / 已丢弃。 */
+export type NewDraftStatus = 'pending' | 'adopted' | 'skipped'
+
+/** 一个种子章节。 */
+export interface ImpactSeed {
+  chapter_id: number
+  chapter_title: string
+  source: ImpactSeedSource
+  /** 该章节内命中的实体标签集合（手动通道为空）。 */
+  labels: string[]
+}
+
+/** 路径上的一条边。`source` 仅供展示，**不参与置信度计算**。 */
+export interface ImpactEdge {
+  link_type: string
+  confidence: number
+  rationale: string | null
+  source: string
+}
+
+/** 一条从种子出发的扩散路径。 */
+export interface ImpactPath {
+  from_chapter_id: number
+  from_chapter_title: string
+  to_chapter_id: number
+  to_chapter_title: string
+  hops: number
+  path_confidence: number
+  strength: ImpactStrength
+  chain: ImpactEdge[]
+}
+
+/** 受影响实体清单里的一行。 */
+export interface ImpactEntity {
+  target_type: 'function' | 'feature_point'
+  target_id: number
+  target_name: string
+  label_type: string
+  source: ImpactEntitySource
+  chapter_id: number
+  chapter_title: string
+  hops: number
+  path_confidence: number
+  strength: ImpactStrength
+  /** 溯源章节路径（含种子与命中章节）。 */
+  via_chapters: number[]
+}
+
+/** 扫描统计。 */
+export interface ImpactStats {
+  seed_count: number
+  path_count: number
+  entity_count: number
+  max_hops: number
+}
+
+/** `GET /impact` 的响应。**只读**，不落库。 */
+export interface IncrementalImpactResult {
+  seeds: ImpactSeed[]
+  paths: ImpactPath[]
+  entities: ImpactEntity[]
+  stats: ImpactStats
+}
+
+/** 变更实体清单里的一行（**通道 A**：有 `target_id`，可评审回写）。 */
+export interface ChangedEntity {
+  target_type: 'function' | 'feature_point'
+  target_id: number
+  target_name: string | null
+  label_type: string
+  chapter_id: number
+  chapter_title: string
+  confidence: number | null
+  rationale: string | null
+}
+
+/** 变更实体清单的分页信封（**独立分页**，不复用抽屉那个 200 条数组）。 */
+export interface ChangedEntityPage {
+  items: ChangedEntity[]
+  total: number
+  page: number
+  page_size: number
+}
+
+/** 一条草稿（**通道 B**：没有 `target_id`，走「采纳」路径）。 */
+export interface NewDraft {
+  id: number
+  analysis_id: number | null
+  document_id: number | null
+  document_version_id: number | null
+  source_chapter_id: number | null
+  source_chapter_title: string | null
+  entity_type: NewDraftEntityType
+  name: string
+  description: string | null
+  parent_hint: string | null
+  label_type: string
+  confidence: number | null
+  rationale: string | null
+  suspected_target_type: string | null
+  suspected_target_id: number | null
+  source: NewDraftSource
+  status: NewDraftStatus
+  adopted_entity_type: string | null
+  adopted_entity_id: number | null
+  created_at: string
+}
+
+/** 草稿列表的分页信封。 */
+export interface NewDraftPage {
+  items: NewDraft[]
+  total: number
+  page: number
+  page_size: number
+}
+
+/** 评审回写的结果。 */
+export interface ImpactReviewResult {
+  reviewed_count: number
+  /** 目标已归档而跳过的条数（**不是错误**）。 */
+  skipped_missing: number
+}
+
+/** 结清本轮变更的结果。 */
+export interface ImpactSettleResult {
+  analysis_id: number
+  settled_at: string
+  archived_conclusions: number
+  cleared_labels: number
+}
+
+/** 波及分析相关路径。 */
+const IMPACT = (projectId: number) => `${INCREMENTAL(projectId)}/analyses`
+const NEW_DRAFTS = (projectId: number) => `${INCREMENTAL(projectId)}/new-drafts`
+
+/**
+ * 实时扫描波及面（**只读**）。
+ *
+ * `max_hops` 越界由**后端钳制**（1~3），前端不用先校验；
+ * `chapter_ids` 是手动补充的种子章节（逗号分隔的章节 id），
+ * 非法值后端静默忽略。
+ */
+export async function fetchIncrementalImpact(
+  projectId: number,
+  analysisId: number,
+  params?: {
+    max_hops?: number
+    chapter_ids?: string
+    include_history?: boolean
+  },
+): Promise<IncrementalImpactResult> {
+  const { data } = await client.get<IncrementalImpactResult>(
+    `${IMPACT(projectId)}/${analysisId}/impact`,
+    { params },
+  )
+  return data
+}
+
+/** 变更实体清单（**独立分页**）。 */
+export async function fetchChangedEntities(
+  projectId: number,
+  analysisId: number,
+  params?: { page?: number; page_size?: number; label_type?: string },
+): Promise<ChangedEntityPage> {
+  const { data } = await client.get<ChangedEntityPage>(
+    `${IMPACT(projectId)}/${analysisId}/changed-entities`,
+    { params },
+  )
+  return data
+}
+
+/**
+ * 评审回写：把勾选的实体写成基线标签。
+ *
+ * **不幂等**：重复评审同一目标 → 409 `DUPLICATE_LABEL`。
+ * 目标已归档 → 计入 `skipped_missing`，不报错。
+ */
+export async function reviewImpactEntities(
+  projectId: number,
+  analysisId: number,
+  items: { target_type: string; target_id: number; label_type: string }[],
+): Promise<ImpactReviewResult> {
+  const { data } = await client.post<ImpactReviewResult>(
+    `${IMPACT(projectId)}/${analysisId}/impact/review`,
+    { items },
+  )
+  return data
+}
+
+/**
+ * 【结清本轮变更】：归档本轮结论 + 逻辑清除本轮回写的标签。
+ *
+ * **限管理员**（非管理员 → 403 `NOT_PROJECT_ADMIN`）。
+ * **幂等**：结清两次 → 第二次两个计数都是 0。
+ */
+export async function settleIncrementalRound(
+  projectId: number,
+  analysisId: number,
+): Promise<ImpactSettleResult> {
+  const { data } = await client.post<ImpactSettleResult>(
+    `${IMPACT(projectId)}/${analysisId}/settle`,
+  )
+  return data
+}
+
+/** 草稿列表（分页，可按状态筛）。 */
+export async function fetchNewDrafts(
+  projectId: number,
+  analysisId: number,
+  params?: { status?: NewDraftStatus; page?: number; page_size?: number },
+): Promise<NewDraftPage> {
+  const { data } = await client.get<NewDraftPage>(
+    `${IMPACT(projectId)}/${analysisId}/new-drafts`,
+    { params },
+  )
+  return data
+}
+
+/**
+ * 编辑草稿：改名 / 改描述 / 改归属章节 / 改标签。
+ *
+ * **只传要改的字段**——没传的保持原值。
+ * 已采纳 / 已丢弃的草稿 → 409 `NEW_DRAFT_NOT_EDITABLE`。
+ */
+export async function updateNewDraft(
+  projectId: number,
+  draftId: number,
+  body: {
+    name?: string
+    description?: string | null
+    source_chapter_id?: number | null
+    label_type?: string
+  },
+): Promise<NewDraft> {
+  const { data } = await client.patch<NewDraft>(
+    `${NEW_DRAFTS(projectId)}/${draftId}`,
+    body,
+  )
+  return data
+}
+
+/**
+ * 采纳草稿进基线：创建真实实体 + 写标签。
+ *
+ * `parentId` 是**父级 id**（功能 → 模块，功能点 → 功能）；流程场景忽略它。
+ * 同名实体 → 409 `NEW_DRAFT_DUPLICATE`；已采纳再采纳 → 409
+ * `NEW_DRAFT_NOT_EDITABLE`。
+ */
+export async function adoptNewDraft(
+  projectId: number,
+  draftId: number,
+  body: { parent_id?: number | null },
+): Promise<{
+  id: number
+  status: string
+  adopted_entity_type: string
+  adopted_entity_id: number
+  entity_name: string
+  label_type: string
+}> {
+  const { data } = await client.post(
+    `${NEW_DRAFTS(projectId)}/${draftId}/adopt`,
+    body,
+  )
+  return data
+}
+
+/** 丢弃草稿（`status='skipped'`，**行不删**）。幂等：已跳过再跳是空操作。 */
+export async function skipNewDraft(projectId: number, draftId: number): Promise<NewDraft> {
+  const { data } = await client.post<NewDraft>(`${NEW_DRAFTS(projectId)}/${draftId}/skip`)
+  return data
+}
+
 /* -------------------------------------- 系统设置：大模型配置（06） */
 
 export type LlmProviderStatus = 'active' | 'disabled'

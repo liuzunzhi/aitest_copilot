@@ -165,6 +165,12 @@ const CODE_TEXT: Record<string, string> = {
   PROCESS_BASELINE_REVISION_NOT_FOUND: '流程基线快照不存在',
   PROCESS_BASELINE_REVIEW_STATUS_INVALID: '该快照已处理，不能重复审核',
   PROCESS_BASELINE_IN_REVIEW: '审核中，暂不可编辑',
+  /* 变更波及分析（13 期） */
+  GUEST_NOT_ALLOWED: '访客无权查看变更波及分析',
+  INVALID_IMPACT_REVIEW: '评审标签只允许变更或受影响',
+  NEW_DRAFT_NOT_FOUND: '新增草稿不存在或已被删除',
+  NEW_DRAFT_NOT_EDITABLE: '该新增草稿已处理，不能再修改',
+  NEW_DRAFT_DUPLICATE: '同名实体已存在，请先在草稿上调整名称',
 }
 
 /**

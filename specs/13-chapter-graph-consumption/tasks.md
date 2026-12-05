@@ -847,7 +847,8 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | T199 | `pytest test_impact_settle.py -v` | ✅ | **12 passed** | AC-315（结论 `archived` + 标签 `cleared`，**行数都不变**）+ 人工标签不受影响 + 草稿不受影响 + 只清本轮 + 审计 + 幂等 + 权限矩阵 + 结清后清单/种子为空 |
 | T199 | `pytest tests/incremental tests/baselines` | ✅ | **704 passed** | 干净库串行，零回归（T198 的 692 + 本期 12） |
 | T199 | 后端全量 | ✅ | **1936 passed / 99 deselected / exit 0** | 基线 1924 + 本期 12；变异测试：① 去掉 `analysis_id` 过滤 → 「只清本轮」用例红（**首轮未被抓住，补强用例后抓住，见 §6 第 24 条**）；② 物理删除结论行 → 「行数不变」用例红；③ `clear_reason` 改成 `misjudged` → 清除原因断言红 |
-| T200 | `npm run build && npm run lint` | | | |
+| T200 | `npm run build && npm run lint` | ✅ | **build 通过；lint 36 warnings / 0 errors** | 8 个 API 函数 + 12 个类型 + 6 个枚举映射 + 4 个渲染函数 + 5 个错误码文案；**warnings 数与基线一致**（未增加） |
+| T200 | `python scripts/check_frontend_contract.py` | ✅ | **12 组字段 + 8 个路径全一致 / exit 0** | 新增核对脚本：前后端字段名与端点路径机器比对；变异测试（前端多字段 / 路径写错）均准确报红 |
 | T201 | `npm run build && npm run lint` | | | |
 | T202 | `npm run build && npm run lint` | | | |
 | T203 | `pytest -m "not e2e"` | | | 基线 1768 |
@@ -889,3 +890,5 @@ T188 ──> T189 ──> T190 ──> T191 ──> T192 ──> T193 ──> T1
 | 24 | T199 的测试清单写「只清有 `incremental_labels` 映射的标签」 | 拆成**三条**独立断言（人工标签 / 别的分析的标签 / 别的分析的结论） | **首轮变异测试暴露了盲区**：把 `IncrementalLabel.analysis_id = analysis.id` 这个过滤去掉后，用例**全绿**——因为「人工标签」本来就没有映射行，JOIN 本身就排除了它，测不出「过滤缺失」。真正的风险是**别的分析回写的标签**（它有映射行，只是 `analysis_id` 不同）会被误清。已补 `test_settle_only_affects_own_analysis`（让另一个分析也评审回写一条，再断言它的标签仍 `active`），补强后变异立刻转红。**教训**：「有映射」与「是本轮的映射」是两个条件，只测前者测不出后者 |
 | 25 | T199 产出 3 个文件 | 实际 **4 个文件**（多改 `app/incremental/schemas.py`） | `ImpactSettleOut`（`analysis_id` / `settled_at` / 两个计数）是结清端点的响应体，属于既有 schema 文件的**新增**，按本期「不改既有 schema、只补新的」口径加在同一处。**零既有 schema 改动** |
 | 26 | T199 的「结清限管理员」写「后端 `ensure_admin` 鉴权」 | 用 `permissions.ensure_writable_project` + `permissions.ensure_admin` **两个** | 只调 `ensure_admin` 的话，**归档项目**会返回 403 `NOT_PROJECT_ADMIN` 而不是 409 `PROJECT_ARCHIVED`——与全项目「先判归档再判角色」的固定顺序不一致。`app/baselines/service.py:clear_label` 内部也是这两个都调（`:1384-1385`），照抄它的顺序 |
+| 27 | T200 产出 3 个文件 | 实际 **4 个文件**（新增 `scripts/check_frontend_contract.py`） | 前端类型是**手写**的、后端 schema 是 Pydantic 定义的——两边各写一份，字段名对不上要等运行时才发现（前端拿到 `undefined`）。TypeScript 编译**查不出**这个（类型是本地声明的）。加一个机器比对脚本，把「后端 schema 字段集 ↔ 前端 TS 接口字段集」与「前端调用的路径 ↔ 后端实际注册的端点」两件事变成**可复现的检查**。与 T193 的 `scripts/check_migration.py` 同一思路：结构层的漂移要在结构层查 |
+| 28 | T200 的路径常量写「`IMPACT` / `NEW_DRAFTS`（参照 `INCREMENTAL` 在 :1203 的写法）」 | 额外加了 `NEW_DRAFTS` 常量，且 `IMPACT` / `NEW_DRAFTS` **复用** `INCREMENTAL` | 前缀 `/projects/{id}/incremental` 在 `INCREMENTAL` 里已经定义过；再写一遍就是**第二份**前缀常量，改一处漏一处。后端那侧也是同一个 `router = APIRouter(prefix="/api/projects/{project_id}/incremental")`——前后端各自只留**一个**前缀出处 |

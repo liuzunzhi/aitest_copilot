@@ -141,3 +141,91 @@ export function linkStatusTag(status: string) {
   const meta = LINK_STATUS_META[status] ?? { label: status, color: 'default' }
   return <Tag color={meta.color}>{meta.label}</Tag>
 }
+
+/* ------------------------------------ 变更波及分析（13 期） */
+
+/**
+ * 种子来源（13 期）。
+ *
+ * `manual` 是用户手动勾选的章节——它在优先级里最高（`manual` > `draft` >
+ * `analysis` > `history`），所以颜色给得最醒目。
+ */
+export const IMPACT_SEED_SOURCE_META: Record<string, { label: string; color: string }> = {
+  analysis: { label: '变更源', color: 'orange' },
+  draft: { label: '新增草稿', color: 'green' },
+  manual: { label: '手动补充', color: 'purple' },
+  history: { label: '历史合并', color: 'default' },
+}
+
+/**
+ * 实体映射通道（13 期）。
+ *
+ * `fallback` 是「归属兜底通道」——实体不是这轮分析认定的，只是它的
+ * `source_chapter_id` 落在被波及的章节里。标签恒为「未变更」，
+ * **默认不勾选**（用户要知道图谱带出了什么，但不该纳入评审范围）。
+ */
+export const IMPACT_ENTITY_SOURCE_META: Record<string, { label: string; color: string }> = {
+  conclusions: { label: '结论通道', color: 'blue' },
+  fallback: { label: '归属兜底通道', color: 'default' },
+}
+
+/**
+ * 路径置信度分档（13 期）。
+ *
+ * **阈值由后端算**（0.80 / 0.50），前端只渲染——避免前后端两套阈值漂移。
+ */
+export const STRENGTH_META: Record<string, { label: string; color: string }> = {
+  strong: { label: '强', color: 'red' },
+  medium: { label: '中', color: 'orange' },
+  weak: { label: '弱', color: 'default' },
+}
+
+/** 草稿来源（13 期）。 */
+export const NEW_DRAFT_SOURCE_META: Record<string, { label: string; color: string }> = {
+  first_pass: { label: '第一遍识别', color: 'blue' },
+  second_pass: { label: '第二遍识别', color: 'cyan' },
+}
+
+/** 草稿生命周期（13 期）。 */
+export const NEW_DRAFT_STATUS_META: Record<string, { label: string; color: string }> = {
+  pending: { label: '待处理', color: 'default' },
+  adopted: { label: '已采纳', color: 'success' },
+  skipped: { label: '已丢弃', color: 'default' },
+}
+
+/** 草稿实体类型（13 期）。 */
+export const NEW_DRAFT_ENTITY_META: Record<string, { label: string; color: string }> = {
+  function: { label: '功能', color: 'blue' },
+  feature_point: { label: '功能点', color: 'cyan' },
+  process_scenario: { label: '流程场景', color: 'purple' },
+}
+
+/** 强度标签（强 / 中 / 弱）。 */
+export function strengthTag(strength: string) {
+  const meta = STRENGTH_META[strength] ?? { label: strength, color: 'default' }
+  return <Tag color={meta.color}>{meta.label}</Tag>
+}
+
+/** 种子来源标签（变更源 / 新增草稿 / 手动补充 / 历史合并）。 */
+export function impactSeedSourceTag(source: string) {
+  const meta = IMPACT_SEED_SOURCE_META[source] ?? { label: source, color: 'default' }
+  return <Tag color={meta.color}>{meta.label}</Tag>
+}
+
+/** 实体通道标签（结论通道 / 归属兜底通道）。 */
+export function impactEntitySourceTag(source: string) {
+  const meta = IMPACT_ENTITY_SOURCE_META[source] ?? { label: source, color: 'default' }
+  return <Tag color={meta.color}>{meta.label}</Tag>
+}
+
+/** 草稿状态标签（待处理 / 已采纳 / 已丢弃）。 */
+export function newDraftStatusTag(status: string) {
+  const meta = NEW_DRAFT_STATUS_META[status] ?? { label: status, color: 'default' }
+  return <Tag color={meta.color}>{meta.label}</Tag>
+}
+
+/** 草稿实体类型标签（功能 / 功能点 / 流程场景）。 */
+export function newDraftEntityTag(entityType: string) {
+  const meta = NEW_DRAFT_ENTITY_META[entityType] ?? { label: entityType, color: 'default' }
+  return <Tag color={meta.color}>{meta.label}</Tag>
+}
