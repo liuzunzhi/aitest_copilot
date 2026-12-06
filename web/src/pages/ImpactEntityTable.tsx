@@ -42,6 +42,19 @@ interface Props {
   focusChapterId?: number | null
   /** 行被点击（表 → 树联动）。 */
   onRowFocus?: (row: ImpactEntity) => void
+  /**
+   * 章节 id → 标题（可读章节名用；13.5 期 T208 传 `buildTitleMap` 的结果）。
+   *
+   * **不传则「传导路径」列降级成裸 id**——调用方忘了传也不该崩。
+   */
+  titleMap?: Map<number, string>
+  /**
+   * 章节 id → 传导链（从种子到该章节的章节 id 序列）。
+   *
+   * **值为 `null` 表示回溯断链**（AC-336）：此时降级显示
+   * `via_chapters` 的原始两段 id，并把裸 id 放进 `title` 属性供排障。
+   */
+  chainMap?: Map<number, number[] | null>
 }
 
 /**
@@ -78,6 +91,8 @@ export default function ImpactEntityTable({
   onReview,
   focusChapterId = null,
   onRowFocus,
+  titleMap,
+  chainMap,
 }: Props) {
   const [selectedKeys, setSelectedKeys] = useState<string[]>([])
   // 忽略集合只在前端生效：`Set` 放 state 里必须换新实例才会触发渲染
@@ -176,6 +191,42 @@ export default function ImpactEntityTable({
           {strengthTag(row.strength)}
         </Space>
       ),
+    },
+    {
+      title: '传导路径',
+      key: 'chain',
+      width: 240,
+      /**
+       * **可读章节名链**（13.5 期 T208 / AC-336）。
+       *
+       * **两种形态必须可区分**：
+       * - 回溯成功 → `2.1 概述 → 2.2 支付流程`（可读标题链）；
+       * - 回溯断链 → `#12 → #30`（**裸 id**，tooltip 里也保留裸 id 供排障）。
+       *
+       * 断链时**不硬拼短链**——拼出来的链会让用户以为该实体是从某个种子扩散来的。
+       */
+      render: (_, row) => {
+        const chain = chainMap?.get(row.chapter_id)
+        const rawIds = row.via_chapters.join('→')
+        if (!chain || chain.length === 0) {
+          // 断链降级：裸 id 形态（与可读形态在视觉上可区分）
+          return (
+            <Tooltip title={`#${rawIds}`}>
+              <Typography.Text type="secondary">
+                #{rawIds}
+              </Typography.Text>
+            </Tooltip>
+          )
+        }
+        const titles = chain.map(
+          (id) => titleMap?.get(id) ?? `章节 #${id}`,
+        )
+        return (
+          <Tooltip title={titles.join(' → ')}>
+            <Typography.Text>{titles.join(' → ')}</Typography.Text>
+          </Tooltip>
+        )
+      },
     },
     {
       title: '溯源章节路径',

@@ -226,11 +226,14 @@ def test_ac_313_impact_tabs_and_entity_list_ui(
     paths = admin_page.get_by_test_id("impact-paths-collapse")
     expect(paths).to_be_visible()
     expect(paths).to_contain_text("第 1 跳")
-    # 逐跳明细挂在折叠内容里：rc-collapse 非活动面板**不渲染子节点**，
-    # 必须先展开第一项，`引用 / 0.85` 才会出现在 DOM 里。
-    paths.get_by_role("button").first.click()
-    expect(paths).to_contain_text("引用")
-    expect(paths).to_contain_text("0.85")
+    # 逐跳明细在 Popover 里（13.5 期 T208：Collapse 改为紧凑表格 + Popover）：
+    # 明细**默认不在 DOM**，必须先点「查看」再断言——与改造前
+    # 「先展开 Collapse 再断言」是同一个语义，只换交互方式。
+    paths.locator('[data-testid^="impact-path-detail-"]').first.click()
+    popover = admin_page.locator(".ant-popover:visible")
+    expect(popover).to_contain_text("引用")
+    expect(popover).to_contain_text("0.85")
+    admin_page.keyboard.press("Escape")
 
     entity_table = admin_page.get_by_test_id("impact-entity-table")
     expect(entity_table).to_be_visible()

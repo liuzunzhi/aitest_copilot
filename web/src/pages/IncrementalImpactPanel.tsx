@@ -1,14 +1,16 @@
 import {
   Alert,
   App as AntdApp,
-  Collapse,
+  Popover,
   Select,
   Space,
   Spin,
   Switch,
+  Table,
   Tag,
   Typography,
 } from 'antd'
+import type { ColumnsType } from 'antd/es/table'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import {
@@ -20,6 +22,7 @@ import {
 import type {
   Chapter,
   ImpactEntity,
+  ImpactPath,
   IncrementalAnalysis,
   IncrementalImpactResult,
 } from '../api'
@@ -36,6 +39,7 @@ import {
 } from './incrementalMeta'
 import {
   buildChapterIndex,
+  buildTitleMap,
   filterEntitiesByLabels,
   findChapterParentChain,
 } from './impactChapterIndex'
@@ -109,8 +113,14 @@ export default function IncrementalImpactPanel({ analysis, canWrite }: Props) {
   const [focusChapterId, setFocusChapterId] = useState<number | null>(null)
   /** 表 → 树：要高亮的章节（与 `focusChapterId` 分开，避免互相覆盖）。 */
   const [highlightChapterId, setHighlightChapterId] = useState<number | null>(null)
-  /** 树的展开状态（受控：表 → 树联动时要补祖先链）。 */
+  /** 表的展开状态（受控：表 → 树联动时要补祖先链）。 */
   const [treeExpandedKeys, setTreeExpandedKeys] = useState<string[]>([])
+  /**
+   * 要高亮的**链路行**（13.5 期 T208 表 → 链路联动）。
+   *
+   * key 形如 `{from}-{to}`；`null` 表示没有高亮行。
+   */
+  const [focusPathKey, setFocusPathKey] = useState<string | null>(null)
 
   /** 一次扫描（评审通过后也要重扫，所以抽出来）。 */
   const loadScan = useCallback(async () => {
@@ -209,6 +219,26 @@ export default function IncrementalImpactPanel({ analysis, canWrite }: Props) {
       for (const id of chain) next.add(String(id))
       return [...next]
     })
+    // 表 → 链路：高亮「到达该实体所在章节」的那条链路。
+    // 种子（hops=0）没有入边，`via_chapters` 只有自己 → 不高亮链路。
+    if (row.hops > 0 && row.via_chapters.length >= 2) {
+      setFocusPathKey(
+        `${row.via_chapters[row.via_chapters.length - 2]}-${row.chapter_id}`,
+      )
+    } else {
+      setFocusPathKey(null)
+    }
+  }
+
+  /**
+   * 链路 → 表：点链路行 → 实体表聚焦该路径的**终点章节**。
+   *
+   * 为什么聚焦终点：`paths` 的语义是「从 A 扩散到 B」，
+   * 受影响实体归属于 **B**（A 是传导来源）。
+   */
+  function focusPath(path: ImpactPath) {
+    setFocusChapterId(path.to_chapter_id)
+    setFocusPathKey(`${path.from_chapter_id}-${path.to_chapter_id}`)
   }
 
   const reviewSelected = useCallback(
@@ -267,6 +297,23 @@ export default function IncrementalImpactPanel({ analysis, canWrite }: Props) {
    * 实体表要显示可读章节名，都从这份索引取。
    */
   const aggregateMap = useMemo(() => buildChapterIndex(data), [data])
+  /**
+   * 章节 id → 标题（实体表「传导路径 / 溯源」列用，13.5 期 T208）。
+   */
+  const titleMap = useMemo(() => buildTitleMap(data), [data])
+  /**
+   * 章节 id → 传导链（`null` = 回溯断链）。
+   *
+   * 直接用索引里的 `chain`：它已经是 `traceChain` 的结果（成功是链、断链是 `null`），
+   * 另算一遍会多一次回溯、还可能和后端口径漂移。
+   */
+  const chainMap = useMemo(() => {
+    const map = new Map<number, number[] | null>()
+    for (const [chapterId, aggregate] of aggregateMap) {
+      map.set(chapterId, aggregate.chain)
+    }
+    return map
+  }, [aggregateMap])
 
   /** 按标签筛选后的实体（**AND 关系**；未筛选时原样返回）。 */
   const filteredEntities = useMemo(
@@ -292,43 +339,88 @@ export default function IncrementalImpactPanel({ analysis, canWrite }: Props) {
     return null
   }, [hasAssets, seeds.length, manualChapterIds.length, entities.length])
 
-  const pathItems = paths.map((path) => ({
-    key: `${path.from_chapter_id}-${path.to_chapter_id}`,
-    label: (
-      <Space size={6} wrap>
-        <Typography.Text strong>{path.from_chapter_title || '—'}</Typography.Text>
-        <span>→</span>
-        <Typography.Text strong>{path.to_chapter_title || '—'}</Typography.Text>
-        <Tag>{`第 ${path.hops} 跳`}</Tag>
-        {strengthTag(path.strength)}
-        <Typography.Text type="secondary">
-          {path.path_confidence.toFixed(2)}
-        </Typography.Text>
-      </Space>
-    ),
-    // 逐跳明细：边类型 / 置信度 / 理由（理由为空显示「无」，与 12.5 期口径一致）
-    children: (
-      <Space direction="vertical" size={4} style={{ width: '100%' }}>
-        {path.chain.map((edge, index) => (
-          <Space
-            key={`${index}-${edge.link_type}-${edge.confidence}`}
-            size={6}
-            wrap
+  /**
+   * 链路表列（13.5 期 T208）。
+   *
+   * **逐跳明细放 Popover**（D3 拍板）：Collapse 的非活动面板不渲染子节点，
+   * e2e 必须先点开才能断言（13 期 §8.4 的坑）。表格 + Popover 让
+   * 「链路总览」默认可见，明细按需展开。
+   */
+  const pathColumns: ColumnsType<ImpactPath> = [
+    {
+      title: '起点章节',
+      dataIndex: 'from_chapter_title',
+      render: (value: string) => value || '—',
+    },
+    {
+      title: '终点章节',
+      dataIndex: 'to_chapter_title',
+      render: (value: string) => value || '—',
+    },
+    {
+      title: '跳数',
+      dataIndex: 'hops',
+      width: 80,
+      render: (value: number) => `第 ${value} 跳`,
+    },
+    {
+      title: '强度',
+      dataIndex: 'strength',
+      width: 80,
+      render: (value: string) => strengthTag(value),
+    },
+    {
+      title: '置信度',
+      dataIndex: 'path_confidence',
+      width: 90,
+      render: (value: number) => value.toFixed(2),
+    },
+    {
+      title: '明细',
+      key: 'detail',
+      width: 80,
+      /**
+       * 逐跳明细：边类型 / 来源 / 置信度 / 理由（理由为空显示「无」，
+       * 与 12.5 期口径一致）。
+       */
+      render: (_, path) => (
+        <Popover
+          title="逐跳明细"
+          content={
+            <Space direction="vertical" size={4} style={{ maxWidth: 420 }}>
+              {path.chain.length ? (
+                path.chain.map((edge, index) => (
+                  <Space
+                    key={`${index}-${edge.link_type}-${edge.confidence}`}
+                    size={6}
+                    wrap
+                  >
+                    <span>第 {index + 1} 跳</span>
+                    {linkTypeTag(edge.link_type)}
+                    {linkSourceTag(edge.source)}
+                    <Typography.Text type="secondary">
+                      置信 {edge.confidence.toFixed(2)}
+                    </Typography.Text>
+                    <Typography.Text type="secondary">
+                      理由：{edge.rationale ?? '无'}
+                    </Typography.Text>
+                  </Space>
+                ))
+              ) : (
+                <Typography.Text type="secondary">无逐跳明细</Typography.Text>
+              )}
+            </Space>
+          }
+        >
+          <Typography.Link
+            data-testid={`impact-path-detail-${path.from_chapter_id}-${path.to_chapter_id}`}
           >
-            <span>第 {index + 1} 跳</span>
-            {linkTypeTag(edge.link_type)}
-            {linkSourceTag(edge.source)}
-            <Typography.Text type="secondary">
-              置信 {edge.confidence.toFixed(2)}
-            </Typography.Text>
-            <Typography.Text type="secondary">
-              理由：{edge.rationale ?? '无'}
-            </Typography.Text>
-          </Space>
-        ))}
-      </Space>
-    ),
-  }))
+            查看
+          </Typography.Link>
+        </Popover>
+      ),
+    },
+  ]
 
   return (
     <Space direction="vertical" size={12} style={{ width: '100%' }} data-testid="impact-panel">
@@ -441,11 +533,31 @@ export default function IncrementalImpactPanel({ analysis, canWrite }: Props) {
               <Typography.Title level={5} style={{ marginTop: 0 }}>
                 章节链路（{paths.length}）
               </Typography.Title>
-              <Collapse
-                size="small"
-                items={pathItems}
-                data-testid="impact-paths-collapse"
-              />
+              {/* 容器 testid 沿用旧名 `impact-paths-collapse`（D3 硬约束）：
+                  13 期 e2e 用它定位，改名会破既有用例。 */}
+              <div data-testid="impact-paths-collapse">
+                <Table<ImpactPath>
+                  size="small"
+                  rowKey={(path) =>
+                    `${path.from_chapter_id}-${path.to_chapter_id}`
+                  }
+                  columns={pathColumns}
+                  dataSource={paths}
+                  pagination={false}
+                  data-testid="impact-path-table"
+                  rowClassName={(path) =>
+                    focusPathKey ===
+                    `${path.from_chapter_id}-${path.to_chapter_id}`
+                      ? 'impact-entity-row-focused'
+                      : ''
+                  }
+                  onRow={(path) => ({
+                    'data-testid': `impact-path-row-${path.from_chapter_id}-${path.to_chapter_id}`,
+                    onClick: () => focusPath(path),
+                    style: { cursor: 'pointer' },
+                  })}
+                />
+              </div>
             </div>
           ) : null}
 
@@ -458,6 +570,8 @@ export default function IncrementalImpactPanel({ analysis, canWrite }: Props) {
               onReview={handleReview}
               focusChapterId={focusChapterId}
               onRowFocus={focusRow}
+              titleMap={titleMap}
+              chainMap={chainMap}
             />
           ) : null}
         </>
