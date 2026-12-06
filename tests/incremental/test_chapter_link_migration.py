@@ -43,13 +43,13 @@ def test_ac_224_source_check_keeps_rule_and_manual(engine: Engine):
     assert "'manual'" in sqltext
 
 
-def test_migration_head_is_0034(db: Session):
-    """迁移 head 是 `0034`（0026 数据层 + 0027 模板层 + 0028 评审状态层 + 0029 表结构层
+def test_migration_head_is_0035(db: Session):
+    """迁移 head 是 `0035`（0026 数据层 + 0027 模板层 + 0028 评审状态层 + 0029 表结构层
     + 0030 推导模板层 + 0031 增量「部分成功」状态层 + 0032 大模型配置思维链/上界层
-    + 0033 草稿表层 + 0034 结论归档层）。"""
+    + 0033 草稿表层 + 0034 结论归档层 + 0035 引用图软作废层）。"""
     row = db.execute(text("SELECT version_num FROM alembic_version")).first()
     assert row is not None
-    assert row[0] == "0034"
+    assert row[0] == "0035"
 
 
 def test_chapter_links_table_has_two_new_columns(engine: Engine):
@@ -68,7 +68,51 @@ def test_chapter_links_table_has_two_new_columns(engine: Engine):
         "created_at",
         "status",
         "rationale",
+        # 14 期 T212：编辑与作废留痕五列
+        "updated_by",
+        "updated_at",
+        "voided_by",
+        "voided_at",
+        "void_reason",
     }
+
+
+def test_ac_338_status_check_extended_to_three_values(engine: Engine):
+    """`ck_chlinks_status` 扩成三值（真的落到库里，不是只写在 ORM 元数据里）。
+
+    漏了这一步，软作废会直接被 CHECK 拒（3819）。
+    """
+    checks = {
+        item["name"]: str(item["sqltext"]).lower()
+        for item in inspect(engine).get_check_constraints("document_chapter_links")
+    }
+    assert "ck_chlinks_status" in checks
+    sqltext = checks["ck_chlinks_status"]
+    assert "'pending'" in sqltext
+    assert "'approved'" in sqltext
+    assert "'voided'" in sqltext
+
+
+def test_ac_338_unique_keys_become_plain_indexes(engine: Engine):
+    """两个旧唯一键**降级为普通索引**（14 期 D1）。
+
+    软作废要求「同一对章节 + 同一类型」可以反复作废 / 重建，
+    唯一索引表达不了「部分唯一」（作废行也占位）。
+    判重下沉到服务层（T213 落地 409）。
+    """
+    inspector = inspect(engine)
+    indexes = {item["name"]: item for item in inspector.get_indexes("document_chapter_links")}
+    assert "uk_chlinks_to_chapter" in indexes
+    assert "uk_chlinks_entity" in indexes
+    assert indexes["uk_chlinks_to_chapter"]["unique"] is False
+    assert indexes["uk_chlinks_entity"]["unique"] is False
+
+    # 唯一约束必须已经不存在（否则服务层判重会被数据库抢先拦成 1062）
+    unique_constraints = {
+        item["name"] for item in inspector.get_unique_constraints("document_chapter_links")
+    }
+    assert "uk_chlinks_to_chapter" not in unique_constraints
+    assert "uk_chlinks_entity" not in unique_constraints
 
 
 def test_ac_224_prompt_template_task_type_check_extended(engine: Engine):

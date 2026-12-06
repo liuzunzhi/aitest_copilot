@@ -3,10 +3,6 @@
 一条边表示「源章节」引用 / 依赖「目标章节」，或提及某个实体名（功能点 / 术语）。
 目标二选一：`to_chapter_id` 指向同版本的章节，`entity` 存实体名，不允许同时有值。
 
-MySQL 允许唯一索引上出现多个 NULL，所以两条唯一键分别管章节目标与实体目标：
-`uk_chlinks_to_chapter` 在 `to_chapter_id IS NULL` 时不约束，
-`uk_chlinks_entity` 在 `entity IS NULL` 时不约束，互不干扰。
-
 规则抽取的边 `source='rule'`，每次重抽按 `(version_id, source='rule')` 先删后插；
 人工补链的边 `source='manual'`，不受重抽影响；
 AI 分析的边 `source='ai'`，每次分析按 `(version_id, source='ai', status='pending')`
@@ -15,11 +11,27 @@ AI 分析的边 `source='ai'`，每次分析按 `(version_id, source='ai', statu
 **`source` 与 `status` 是两个正交维度**（12.5 期）：
 
 - `source` = 这条边**是谁产生的**（`rule` / `manual` / `ai`）；
-- `status` = 这条边**人认可了没**（`pending` 待评审 / `approved` 已生效）。
+- `status` = 这条边**人认可了没**（`pending` 待评审 / `approved` 已生效 / `voided` 已作废）。
 
 只有 AI 产出的边需要人工评审，所以 AI 边默认 `pending`；
 人工边与规则边天然已生效，默认 `approved`。
 **「已生效」= 能参与 05 期第二遍的图传播**（`second_pass.py` 只读 `approved` 的边）。
+
+**14 期：唯一键改普通索引 + 判重下沉到服务层**
+
+原 `uk_chlinks_to_chapter` / `uk_chlinks_entity` 是唯一索引（`0014` 用
+`create_index(unique=True)` 建的），软作废后无法表达「**部分唯一**」——
+作废的历史行也会占位，导致「作废后重建」撞 1062。
+
+本期改为同名**普通索引**，「同一版本 + 同一源章节 + 同一类型 + 同一目标，
+最多一条 `status != 'voided'`」由 `app/incremental/links.py` 在新增 / 编辑时
+校验（冲突返回 409 `DUPLICATE_CHAPTER_LINK`）。
+
+**判重维度不含 `source`**：与原唯一键一致。若加上 `source`，
+同源同类型同目标就能同时存在「规则边」与「人工边」，等于放宽既有约束。
+
+**`status='voided'` = 软作废**（14 期）：删除不再物理删行，行留着可解释。
+消费侧一律只读 `status='approved'`，作废即退出活跃图。
 """
 
 from datetime import datetime
@@ -39,9 +51,12 @@ _TABLE_OPTS = {
 
 CHAPTER_LINK_TYPES = ("references", "depends_on", "mentions_entity")
 CHAPTER_LINK_SOURCES = ("rule", "manual", "ai")
-# 12.5 期：待评审 / 已生效。**刻意只有两值**——用户说「错的直接删除」，
-# 不做 `rejected`（删除会写审计，历史可追）。
-CHAPTER_LINK_STATUSES = ("pending", "approved")
+# 12.5 期：待评审 / 已生效。14 期加第三态「已作废」——软作废，行仍在，
+# 可解释「当初为什么这么判」；消费侧只读 `approved`，作废即退出活跃图。
+# **刻意不做 `rejected`**：作废已覆盖「这条边是错的」这个语义，
+# 再加一个 rejected 只会让「非 approved」的筛选口径多一种值。
+CHAPTER_LINK_STATUSES = ("pending", "approved", "voided")
+
 
 
 class DocumentChapterLink(Base):
@@ -62,13 +77,17 @@ class DocumentChapterLink(Base):
         Index("idx_chlinks_version", "version_id"),
         Index("idx_chlinks_from", "from_chapter_id"),
         Index("idx_chlinks_to", "to_chapter_id"),
+        # 14 期：这两个索引**不再是唯一键**。
+        # 软作废要求「同一对章节 + 同一类型」可以反复作废 / 重建 / 再作废，
+        # 每条历史行都要留着；而唯一索引表达不了「部分唯一」（作废行也占位，
+        # 重建时撞 1062）。判重下沉到 `app/incremental/links.py` 的服务层
+        # （409 `DUPLICATE_CHAPTER_LINK`），此处只保留查询性能。
         Index(
             "uk_chlinks_to_chapter",
             "version_id",
             "from_chapter_id",
             "link_type",
             "to_chapter_id",
-            unique=True,
         ),
         Index(
             "uk_chlinks_entity",
@@ -76,7 +95,6 @@ class DocumentChapterLink(Base):
             "from_chapter_id",
             "link_type",
             "entity",
-            unique=True,
         ),
         CheckConstraint(
             "link_type IN ('references','depends_on','mentions_entity')",
@@ -86,7 +104,8 @@ class DocumentChapterLink(Base):
             "source IN ('rule','manual','ai')", name="ck_chlinks_source"
         ),
         CheckConstraint(
-            "status IN ('pending','approved')", name="ck_chlinks_status"
+            "status IN ('pending','approved','voided')",
+            name="ck_chlinks_status",
         ),
         CheckConstraint(
             "((to_chapter_id IS NOT NULL) <> (entity IS NOT NULL))",
@@ -113,10 +132,26 @@ class DocumentChapterLink(Base):
         String(16),
         nullable=False,
         server_default=text("'approved'"),
-        comment="pending=待评审（仅 AI 产出）；approved=已生效",
+        comment="pending=待评审（仅 AI 产出）；approved=已生效；voided=已作废（软作废，行仍在）",
     )
     rationale: Mapped[str | None] = mapped_column(
         String(1000), nullable=True, comment="AI 分析理由（详情弹窗展示）"
+    )
+    # ---- 14 期：编辑与作废留痕 ----
+    updated_by: Mapped[int | None] = mapped_column(
+        BIGINT(unsigned=True), nullable=True, comment="最后一次编辑人"
+    )
+    updated_at: Mapped[datetime | None] = mapped_column(
+        DATETIME(fsp=3), nullable=True, comment="最后一次编辑时间"
+    )
+    voided_by: Mapped[int | None] = mapped_column(
+        BIGINT(unsigned=True), nullable=True, comment="作废人"
+    )
+    voided_at: Mapped[datetime | None] = mapped_column(
+        DATETIME(fsp=3), nullable=True, comment="作废时间"
+    )
+    void_reason: Mapped[str | None] = mapped_column(
+        String(200), nullable=True, comment="作废原因（可选，供后人复盘）"
     )
     created_by: Mapped[int] = mapped_column(BIGINT(unsigned=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(

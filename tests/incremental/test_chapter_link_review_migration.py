@@ -67,9 +67,13 @@ def test_ac_229_rationale_column_exists_and_nullable(engine: Engine):
 
 
 def test_ac_229_table_has_exactly_12_columns(engine: Engine):
-    """表结构 = 10 列 + 本期新增 2 列（`status` / `rationale`）。"""
+    """表结构 = 10 列 + 12.5 期新增 2 列（`status` / `rationale`）。
+
+    14 期 T212 又加了 5 列（编辑与作废留痕），所以这里断言的是
+    **12.5 期当时的口径**（`subset`）——严格相等会被后续期的新列打破。
+    """
     columns = _columns(engine)
-    assert set(columns) == {
+    assert {
         "id",
         "version_id",
         "from_chapter_id",
@@ -82,7 +86,7 @@ def test_ac_229_table_has_exactly_12_columns(engine: Engine):
         "created_at",
         "status",
         "rationale",
-    }
+    } <= set(columns)
 
 
 def test_ac_229_legacy_rows_backfilled_as_approved(db: Session):
@@ -149,10 +153,10 @@ def test_ac_229_status_unknown_value_rejected(db: Session):
     db.rollback()
 
 
-def test_migration_head_is_0034(db: Session):
-    """迁移 head 是 `0034`（0026 数据层 + 0027 模板层 + 0028 评审状态层 + 0029 表结构层
+def test_migration_head_is_0035(db: Session):
+    """迁移 head 是 `0035`（0026 数据层 + 0027 模板层 + 0028 评审状态层 + 0029 表结构层
     + 0030 推导模板层 + 0031 增量「部分成功」状态层 + 0032 大模型配置思维链/上界层
-    + 0033 草稿表层 + 0034 结论归档层）。"""
+    + 0033 草稿表层 + 0034 结论归档层 + 0035 引用图软作废层）。"""
     row = db.execute(text("SELECT version_num FROM alembic_version")).first()
     assert row is not None
-    assert row[0] == "0034"
+    assert row[0] == "0035"

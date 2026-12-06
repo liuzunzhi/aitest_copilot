@@ -1,7 +1,9 @@
-"""章节引用图模型层（12-chapter-link-ai T129 / AC-224）。
+"""章节引用图模型层（12-chapter-link-ai T129 / AC-224；14 期 T212 扩三态）。
 
 验证 `document_chapter_links.source` 扩 `'ai'` 后的数据库层保障：
 `source='ai'` 可写、非法值仍被 CHECK 拒（3819）、目标二选一的 CHECK 仍生效。
+
+14 期新增：三态 `status`（含 `voided`）可写、非法状态仍被 CHECK 拒。
 """
 
 import pytest
@@ -9,7 +11,10 @@ from decimal import Decimal
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from app.models.chapter_link import DocumentChapterLink
+from app.models.chapter_link import (
+    CHAPTER_LINK_STATUSES,
+    DocumentChapterLink,
+)
 from tests.incremental import helpers
 
 
@@ -34,6 +39,7 @@ def _link(db: Session, version, rows, admin, *, source: str, **overrides) -> Doc
         "entity": None,
         "confidence": None,
         "source": source,
+        "status": "approved",
         "created_by": admin.id,
     }
     params.update(overrides)
@@ -56,8 +62,10 @@ def test_source_ai_is_accepted(db: Session):
 def test_source_rule_and_manual_still_accepted(db: Session):
     """既有 `rule` / `manual` 不受影响。
 
-    注意：`uk_chlinks_to_chapter` 唯一键不含 `source`，同源同类型同目标
-    的两条边（无论来源）不能共存——所以这里用不同 `link_type` 区分。
+    注意：14 期起 `uk_chlinks_to_chapter` **不再是唯一键**（改普通索引，
+    判重下沉到服务层），所以这里同源同类型同目标的两条边也能共存——
+    但那是**服务层要拦**的事，不是数据库层的事。本用例保留不同 `link_type`
+    以避免依赖服务层行为（服务层判重在 T213 落地）。
     """
     admin, version, rows = _chain(db)
 
@@ -94,3 +102,67 @@ def test_ai_edge_can_carry_confidence(db: Session):
     link = _link(db, version, rows, admin, source="ai", confidence=Decimal("0.85"))
 
     assert link.confidence == Decimal("0.85")
+
+
+# ---------------------------------------------------------------- 14 期 T212 / AC-338
+
+
+def test_ac_338_statuses_contain_voided():
+    """三态常量：待评审 / 已生效 / 已作废。"""
+    assert CHAPTER_LINK_STATUSES == ("pending", "approved", "voided")
+
+
+def test_ac_338_voided_status_is_accepted(db: Session):
+    """`status='voided'` 可写入（14 期软作废）。"""
+    admin, version, rows = _chain(db)
+
+    link = _link(db, version, rows, admin, source="manual", status="voided")
+
+    assert link.id is not None
+    assert link.status == "voided"
+
+
+def test_ac_338_unknown_status_rejected(db: Session):
+    """扩枚举不是放开口子：非法 status 仍被 CHECK 拒（3819）。"""
+    admin, version, rows = _chain(db)
+
+    with pytest.raises(OperationalError) as exc:
+        _link(db, version, rows, admin, source="manual", status="bogus")
+    assert exc.value.orig.args[0] == 3819
+    assert "ck_chlinks_status" in str(exc.value.orig.args[1])
+    db.rollback()
+
+
+def test_ac_338_voided_columns_default_to_null(db: Session):
+    """存量行不会被新列污染：编辑与作废留痕字段初始为 NULL。
+
+    语义：这条边没被编辑过（`updated_*` 为 NULL），也没被作废过
+    （`voided_*` 为 NULL）。
+    """
+    admin, version, rows = _chain(db)
+
+    link = _link(db, version, rows, admin, source="rule")
+
+    assert link.updated_by is None
+    assert link.updated_at is None
+    assert link.voided_by is None
+    assert link.voided_at is None
+    assert link.void_reason is None
+
+
+def test_ac_338_same_pair_can_coexist_after_unique_key_dropped(db: Session):
+    """唯一键降为普通索引后，同源同类型同目标的两条边**能共存**。
+
+    这是本期 D1 的直接后果：判重从数据库层下沉到服务层
+    （T213 落地 409 `DUPLICATE_CHAPTER_LINK`）。
+    本用例锁住「数据库层不再拦」，避免有人误以为唯一键还在。
+    """
+    admin, version, rows = _chain(db)
+
+    first = _link(db, version, rows, admin, source="rule")
+    second = _link(db, version, rows, admin, source="manual")
+
+    assert first.id != second.id
+    assert first.from_chapter_id == second.from_chapter_id
+    assert first.link_type == second.link_type
+    assert first.to_chapter_id == second.to_chapter_id
