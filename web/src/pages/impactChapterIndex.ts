@@ -185,6 +185,10 @@ export function traceChain(
  * 所以父节点的「命中」= **子树里有没有命中的后代**——否则筛「变更」时
  * 所有中间层章节都被隐藏，用户看不到层级结构。
  *
+ * **种子来源筛选**（13.5 期 T207）：`activeSeedSources` 非空时，
+ * 章节自身必须是该来源的种子；非种子章节靠「子树里有没有该来源的种子」判定。
+ * 两个维度是 **AND**：标签命中 **且** 来源命中（或该维度未启用）。
+ *
  * **纯函数**：不碰 antd、不碰 DOM。放在这里而不是组件里，
  * 是为了让筛选口径**可被 node 直跑验证**（13.5 期 T206）。
  */
@@ -192,6 +196,7 @@ export function computeVisibleChapters(
   chapters: Chapter[],
   aggregateMap: Map<number, ChapterAggregate>,
   activeLabels: string[],
+  activeSeedSources: string[] = [],
 ): Map<number, boolean> {
   const visible = new Map<number, boolean>()
 
@@ -201,9 +206,14 @@ export function computeVisibleChapters(
       const childVisible = walk(node.children ?? [])
       const aggregate = aggregateMap.get(node.id)
       const labels = aggregate?.labels ?? []
-      const selfHit =
+      const labelHit =
         activeLabels.length === 0 ||
         activeLabels.every((label) => labels.includes(label))
+      const sourceHit =
+        activeSeedSources.length === 0 ||
+        (aggregate?.seedSource != null &&
+          activeSeedSources.includes(aggregate.seedSource))
+      const selfHit = labelHit && sourceHit
       const hit = selfHit || childVisible
       visible.set(node.id, hit)
       if (hit) anyVisible = true
@@ -213,6 +223,49 @@ export function computeVisibleChapters(
 
   walk(chapters)
   return visible
+}
+
+/**
+ * 章节 id → 它的**祖先链**（从根到父节点，不含自己）。
+ *
+ * **用途**：实体表 → 树联动时，要让目标章节节点**可见**就得先展开它的父级。
+ * antd `Tree` 的受控 `expandedKeys` 不会自动补祖先——不补的话
+ * 目标节点藏在折叠的父级里，用户看不到「高亮在哪」。
+ *
+ * 找不到时返回**空数组**（不抛异常）。
+ */
+export function findChapterParentChain(
+  chapters: Chapter[],
+  chapterId: number,
+): number[] {
+  const walk = (
+    nodes: Chapter[],
+    trail: number[],
+  ): number[] | null => {
+    for (const node of nodes) {
+      if (node.id === chapterId) return trail
+      const found = walk(node.children ?? [], [...trail, node.id])
+      if (found !== null) return found
+    }
+    return null
+  }
+  return walk(chapters, []) ?? []
+}
+
+/**
+ * 按实体标签过滤实体清单（**AND 关系**）。
+ *
+ * 「只看变更」+「只看受影响」→ 只剩**既有变更又有受影响**的实体。
+ * 空数组（未筛选）→ 原样返回。
+ */
+export function filterEntitiesByLabels<T extends { label_type: string }>(
+  entities: T[],
+  activeLabels: string[],
+): T[] {
+  if (!activeLabels.length) return entities
+  return entities.filter((entity) =>
+    activeLabels.every((label) => entity.label_type === label),
+  )
 }
 
 /**

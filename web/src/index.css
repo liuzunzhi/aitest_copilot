@@ -15,3 +15,21 @@ body,
   margin: 0;
   min-height: 100%;
 }
+
+/**
+ * 变更波及分析面板的行高亮（13.5 期 T207）。
+ *
+ * **为什么高亮要独立于 antd 的选中态**：
+ * - 复选框选中 = 「这条要评审回写」→ **会写库**；
+ * - 行高亮 = 「我在看这条」→ **纯前端视觉**。
+ *
+ * 两者混在一起会让用户以为「高亮 = 已勾选」，进而误提交。
+ */
+.impact-entity-row-focused > td {
+  background-color: #e6f4ff !important;
+}
+
+/* 高亮行在鼠标悬浮时保持底色——否则悬浮一移开就看不出定位到哪了 */
+.impact-entity-row-focused:hover > td {
+  background-color: #d4ebff !important;
+}

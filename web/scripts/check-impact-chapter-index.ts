@@ -24,6 +24,8 @@ import {
   buildChapterIndex,
   buildTitleMap,
   computeVisibleChapters,
+  filterEntitiesByLabels,
+  findChapterParentChain,
   traceChain,
 } from '../src/pages/impactChapterIndex.ts'
 import type {
@@ -35,7 +37,7 @@ import type {
 } from '../src/api/index.ts'
 
 /** 期望执行的用例条数（少一条即报错，防「解析出 0 条 = 通过」）。 */
-const EXPECTED_CASES = 31
+const EXPECTED_CASES = 41
 
 let passed = 0
 
@@ -407,6 +409,91 @@ check('多选标签是 AND 关系', () => {
 
 check('空章节树返回空 Map', () => {
   assert.equal(computeVisibleChapters([], new Map(), []).size, 0)
+})
+
+console.log('--- 种子来源筛选 ---')
+
+check('按种子来源筛选：只留该来源的种子', () => {
+  const index = buildChapterIndex(
+    result(
+      [seed(1, '1 概述', 'manual'), seed(2, '1.1 登录', 'analysis')],
+      [path(1, '1 概述', 2, '1.1 登录', 1, 0.9)],
+      [],
+    ),
+  )
+  const visible = computeVisibleChapters(filterTree(), index, [], ['manual'])
+  // 第 1 章是 manual 种子 → 自己可见；第 2 章是 analysis 种子 → 不可见
+  assert.equal(visible.get(1), true)
+  assert.equal(visible.get(2), false)
+})
+
+check('来源筛选与标签筛选是 AND 关系', () => {
+  // 第 1 章 = manual 种子 **且** 有 changed 实体 → 两个维度都命中
+  const index = buildChapterIndex(
+    result(
+      [seed(1, '1 概述', 'manual')],
+      [path(1, '1 概述', 2, '1.1 登录', 1, 0.9)],
+      [entity(1, 'changed', 1), entity(2, 'changed', 2)],
+    ),
+  )
+  // 只按标签筛：第 1、2 章都命中
+  const onlyLabel = computeVisibleChapters(filterTree(), index, ['changed'], [])
+  assert.equal(onlyLabel.get(1), true)
+  assert.equal(onlyLabel.get(2), true)
+
+  // 标签 + 来源都筛：第 1 章命中（manual + changed），第 2 章来源不命中 → 隐藏
+  const both = computeVisibleChapters(filterTree(), index, ['changed'], ['manual'])
+  assert.equal(both.get(1), true)
+  assert.equal(both.get(2), false)
+})
+
+console.log('--- findChapterParentChain ---')
+
+check('找到祖先链（根 → 父，不含自己）', () => {
+  assert.deepEqual(findChapterParentChain(filterTree(), 3), [1, 2])
+})
+
+check('根节点的祖先链为空', () => {
+  assert.deepEqual(findChapterParentChain(filterTree(), 1), [])
+})
+
+check('找不到的章节返回空数组', () => {
+  assert.deepEqual(findChapterParentChain(filterTree(), 99), [])
+})
+
+check('空章节树返回空数组', () => {
+  assert.deepEqual(findChapterParentChain([], 1), [])
+})
+
+console.log('--- filterEntitiesByLabels ---')
+
+check('无筛选时原样返回', () => {
+  const rows = [entity(1, 'changed', 1), entity(2, 'affected', 2)]
+  assert.equal(filterEntitiesByLabels(rows, []).length, 2)
+})
+
+check('单标签过滤', () => {
+  const rows = [entity(1, 'changed', 1), entity(2, 'affected', 2)]
+  const filtered = filterEntitiesByLabels(rows, ['changed'])
+  assert.equal(filtered.length, 1)
+  assert.equal(filtered[0].label_type, 'changed')
+})
+
+check('多标签是 AND 关系（同一实体要同时满足）', () => {
+  const rows = [
+    entity(1, 'changed', 1),
+    entity(2, 'changed', 2),
+    entity(3, 'affected', 3),
+  ]
+  // 没有实体同时是 changed 和 affected → 空
+  assert.equal(filterEntitiesByLabels(rows, ['changed', 'affected']).length, 0)
+  // 只筛 changed → 2 条
+  assert.equal(filterEntitiesByLabels(rows, ['changed']).length, 2)
+})
+
+check('不匹配的标签过滤掉全部', () => {
+  const rows = [entity(1, 'changed', 1)]
+  assert.equal(filterEntitiesByLabels(rows, ['new']).length, 0)
 })
 
 // ----------------------------------------------------------------- 收尾

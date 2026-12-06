@@ -14,22 +14,31 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   fetchIncrementalImpact,
   listBaselineFunctions,
+  listChapters,
   reviewImpactEntities,
 } from '../api'
 import type {
+  Chapter,
   ImpactEntity,
   IncrementalAnalysis,
   IncrementalImpactResult,
 } from '../api'
 import { errorMessage } from '../api/client'
-import ChapterPicker from './ChapterPicker'
+import ImpactChapterTree from './ImpactChapterTree'
 import ImpactEntityTable from './ImpactEntityTable'
 import {
+  IMPACT_SEED_BADGE_META,
+  LABEL_META,
   impactSeedSourceTag,
   linkSourceTag,
   linkTypeTag,
   strengthTag,
 } from './incrementalMeta'
+import {
+  buildChapterIndex,
+  filterEntitiesByLabels,
+  findChapterParentChain,
+} from './impactChapterIndex'
 
 interface Props {
   analysis: IncrementalAnalysis
@@ -43,6 +52,26 @@ const HOP_OPTIONS = [
   { value: 2, label: '2 跳' },
   { value: 3, label: '3 跳' },
 ]
+
+/** 可筛选的实体标签（**不含 `new`**：`new` 不在实体表里，见 spec §3.6）。 */
+const FILTERABLE_LABELS = ['changed', 'affected', 'unchanged']
+
+/**
+ * 筛选标签的**语义色**（选中态用 `variant="filled"`，色相不变）。
+ *
+ * **为什么不用 `CheckableTag`**：它没有 `color` 属性（选中态只有
+ * `ant-tag-checkable-checked` 的主色样式），四个语义标签会**全变成主色**——
+ * 「变更」和「未变更」就分不出来了。
+ *
+ * **改用 antd v6 的 `variant`**：未选中 = `outlined`（描边）、
+ * 选中 = `filled`（实心），**语义色始终保留**——
+ * 一眼能看出「哪些标签正在生效」。
+ */
+const FILTER_LABEL_COLOR: Record<string, string> = {
+  changed: 'orange',
+  affected: 'blue',
+  unchanged: 'default',
+}
 
 /**
  * 变更波及分析面板（13 期 T202）。
@@ -69,6 +98,20 @@ export default function IncrementalImpactPanel({ analysis, canWrite }: Props) {
   const [includeHistory, setIncludeHistory] = useState(false)
   const [manualChapterIds, setManualChapterIds] = useState<number[]>([])
 
+  // ---- 13.5 期 T207：标签墙筛选 + 树/表双向联动 ----
+  /** 章节树（`listChapters` 的嵌套结构）。 */
+  const [chapters, setChapters] = useState<Chapter[]>([])
+  /** 选中的实体标签（**AND 关系**，多选）。 */
+  const [activeLabels, setActiveLabels] = useState<string[]>([])
+  /** 选中的种子来源（**AND 关系**，多选）。 */
+  const [activeSeedSources, setActiveSeedSources] = useState<string[]>([])
+  /** 树 → 表：要聚焦的章节。 */
+  const [focusChapterId, setFocusChapterId] = useState<number | null>(null)
+  /** 表 → 树：要高亮的章节（与 `focusChapterId` 分开，避免互相覆盖）。 */
+  const [highlightChapterId, setHighlightChapterId] = useState<number | null>(null)
+  /** 树的展开状态（受控：表 → 树联动时要补祖先链）。 */
+  const [treeExpandedKeys, setTreeExpandedKeys] = useState<string[]>([])
+
   /** 一次扫描（评审通过后也要重扫，所以抽出来）。 */
   const loadScan = useCallback(async () => {
     const scan = await fetchIncrementalImpact(projectId, analysisId, {
@@ -83,11 +126,15 @@ export default function IncrementalImpactPanel({ analysis, canWrite }: Props) {
     let cancelled = false
     void (async () => {
       try {
-        const [, functions] = await Promise.all([
+        const [, functions, chapterTree] = await Promise.all([
           loadScan(),
           listBaselineFunctions(projectId, { status: 'active', page_size: 1 }),
+          // 章节树：13.5 期 T207 的树要显示标签与徽标，需要完整章节结构
+          listChapters(projectId, analysis.document_id, analysis.document_version_id),
         ])
-        if (!cancelled) setHasAssets(functions.total > 0)
+        if (cancelled) return
+        setHasAssets(functions.total > 0)
+        setChapters(chapterTree)
       } catch (error) {
         if (!cancelled) message.error(errorMessage(error))
       } finally {
@@ -97,7 +144,7 @@ export default function IncrementalImpactPanel({ analysis, canWrite }: Props) {
     return () => {
       cancelled = true
     }
-  }, [loadScan, projectId, message])
+  }, [loadScan, projectId, message, analysis.document_id, analysis.document_version_id])
 
   // 用户改条件 → 重新扫描。loading 在事件里置位（effect 体内不同步 setState）
   function changeHops(value: number) {
@@ -113,6 +160,55 @@ export default function IncrementalImpactPanel({ analysis, canWrite }: Props) {
   function changeManualChapters(value: number | number[] | null) {
     setLoading(true)
     setManualChapterIds(Array.isArray(value) ? value : [])
+  }
+
+  // ---- 13.5 期 T207：筛选与联动 ----
+
+  /**
+   * 切换一个标签的筛选状态（**多选、AND 关系**）。
+   *
+   * 再点一次 = 取消该标签的筛选。
+   */
+  function toggleLabel(label: string) {
+    setActiveLabels((current) =>
+      current.includes(label)
+        ? current.filter((item) => item !== label)
+        : [...current, label],
+    )
+  }
+
+  /** 切换一个种子来源的筛选状态（多选、AND 关系）。 */
+  function toggleSeedSource(source: string) {
+    setActiveSeedSources((current) =>
+      current.includes(source)
+        ? current.filter((item) => item !== source)
+        : [...current, source],
+    )
+  }
+
+  /**
+   * 树 → 表：点树节点 → 实体表聚焦该章节。
+   *
+   * **不清空筛选**——用户点树是想「看这一章」，不是「改筛选条件」。
+   */
+  function focusChapter(chapterId: number) {
+    setFocusChapterId(chapterId)
+  }
+
+  /**
+   * 表 → 树：点实体行 → 树上对应章节高亮 + **展开它的父级链**。
+   *
+   * **为什么要补祖先链**：antd `Tree` 的受控 `expandedKeys` 不会自动展开
+   * 父级——不补的话目标节点藏在折叠的父级里，用户看不到「高亮在哪」。
+   */
+  function focusRow(row: ImpactEntity) {
+    setHighlightChapterId(row.chapter_id)
+    const chain = findChapterParentChain(chapters, row.chapter_id)
+    setTreeExpandedKeys((current) => {
+      const next = new Set(current)
+      for (const id of chain) next.add(String(id))
+      return [...next]
+    })
   }
 
   const reviewSelected = useCallback(
@@ -166,6 +262,25 @@ export default function IncrementalImpactPanel({ analysis, canWrite }: Props) {
     return counts
   }, [seeds])
 
+  /**
+   * 章节聚合索引（13.5 期 T205）：树节点要显示标签 + 徽标，
+   * 实体表要显示可读章节名，都从这份索引取。
+   */
+  const aggregateMap = useMemo(() => buildChapterIndex(data), [data])
+
+  /** 按标签筛选后的实体（**AND 关系**；未筛选时原样返回）。 */
+  const filteredEntities = useMemo(
+    () => filterEntitiesByLabels(entities, activeLabels),
+    [entities, activeLabels],
+  )
+
+  /** 实际出现的种子来源（有章节才有值）——筛选下拉只列这些。 */
+  const presentSeedSources = useMemo(() => {
+    const sources = new Set<string>()
+    for (const seed of seeds) sources.add(seed.source)
+    return [...sources]
+  }, [seeds])
+
   const emptyText = useMemo(() => {
     if (!hasAssets) return '当前项目暂无基线功能/流程资产，无法映射受影响实体'
     if (!seeds.length) {
@@ -217,17 +332,63 @@ export default function IncrementalImpactPanel({ analysis, canWrite }: Props) {
 
   return (
     <Space direction="vertical" size={12} style={{ width: '100%' }} data-testid="impact-panel">
+      {/* ---- 标签墙（可点选筛选）---- */}
+      <div>
+        <Typography.Text strong>按标签筛选</Typography.Text>
+        <Space wrap size={6} style={{ marginLeft: 8 }} data-testid="impact-filter-labels">
+          {FILTERABLE_LABELS.map((label) => {
+            const active = activeLabels.includes(label)
+            return (
+              <Tag
+                key={label}
+                color={FILTER_LABEL_COLOR[label] ?? LABEL_META[label]?.color ?? 'default'}
+                variant={active ? 'filled' : 'outlined'}
+                onClick={() => toggleLabel(label)}
+                data-testid={`impact-filter-tag-${label}`}
+                style={{ cursor: 'pointer' }}
+                aria-pressed={active}
+              >
+                {LABEL_META[label]?.label ?? label}
+              </Tag>
+            )
+          })}
+          {presentSeedSources.map((source) => {
+            const active = activeSeedSources.includes(source)
+            return (
+              <Tag
+                key={source}
+                color={IMPACT_SEED_BADGE_META[source]?.color ?? 'default'}
+                variant={active ? 'filled' : 'outlined'}
+                onClick={() => toggleSeedSource(source)}
+                data-testid={`impact-filter-seed-${source}`}
+                style={{ cursor: 'pointer' }}
+                aria-pressed={active}
+              >
+                {IMPACT_SEED_BADGE_META[source]?.label ?? source}
+              </Tag>
+            )
+          })}
+        </Space>
+        {(activeLabels.length > 0 || activeSeedSources.length > 0) ? (
+          <Typography.Text type="secondary" style={{ marginLeft: 8 }}>
+            已筛选{activeLabels.length + activeSeedSources.length}项，再点一次取消
+          </Typography.Text>
+        ) : null}
+      </div>
+
       <Space wrap size={12}>
         <Typography.Text strong>手动补充种子章节</Typography.Text>
-        <div style={{ minWidth: 260, maxHeight: 220, overflow: 'auto' }}>
-          <ChapterPicker
-            projectId={projectId}
-            documentId={analysis.document_id}
-            versionId={analysis.document_version_id}
-            mode="multiple"
-            value={manualChapterIds}
-            onChange={changeManualChapters}
-            testId="impact-chapter-tree"
+        <div style={{ minWidth: 320, maxHeight: 260, overflow: 'auto' }}>
+          <ImpactChapterTree
+            chapters={chapters}
+            aggregateMap={aggregateMap}
+            selectedKeys={highlightChapterId !== null ? [highlightChapterId] : []}
+            expandedKeys={treeExpandedKeys.length ? treeExpandedKeys : undefined}
+            onSelect={focusChapter}
+            checkable
+            checkedKeys={manualChapterIds}
+            onCheck={(ids) => changeManualChapters(ids)}
+            activeLabels={activeLabels}
           />
         </div>
         <Space size={6}>
@@ -288,13 +449,15 @@ export default function IncrementalImpactPanel({ analysis, canWrite }: Props) {
             </div>
           ) : null}
 
-          {entities.length ? (
+          {filteredEntities.length || entities.length ? (
             <ImpactEntityTable
-              entities={entities}
+              entities={filteredEntities}
               loading={loading}
               canWrite={canWrite}
               reviewing={reviewing}
               onReview={handleReview}
+              focusChapterId={focusChapterId}
+              onRowFocus={focusRow}
             />
           ) : null}
         </>

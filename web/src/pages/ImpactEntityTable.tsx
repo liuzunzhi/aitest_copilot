@@ -34,7 +34,27 @@ interface Props {
   reviewing?: boolean
   /** 评审通过：把勾选行交给父级调接口（父级负责重扫）。 */
   onReview: (selected: ImpactEntity[]) => Promise<void> | void
+  /**
+   * 要聚焦的章节 id（13.5 期 T207 树 → 表联动）。
+   *
+   * **只用于高亮 + 定位**，不改变筛选——筛选是标签墙的事。
+   */
+  focusChapterId?: number | null
+  /** 行被点击（表 → 树联动）。 */
+  onRowFocus?: (row: ImpactEntity) => void
 }
+
+/**
+ * 409 冲突提示文案（13.5 期 T207 / AC-337 / spec §3.2.1）。
+ *
+ * **逐字锁定**，不得改写——它是 AC 的一部分。
+ *
+ * **为什么必须有**：手工打标（基线管理）与评审回写（这里）写的是**同一张表**，
+ * 同一实体同一基线版本同类型只能有一条生效标签，撞了就是 409。
+ * 用户在点按钮之前没机会读文档，所以提示必须**前置到动作发生前**。
+ */
+const DUPLICATE_LABEL_HINT =
+  '提示：同一实体同一基线版本不可重复打相同类型标签；若已在基线管理手工打标，再次评审回写将返回 409 冲突。'
 
 function rowKeyOf(row: ImpactEntity): string {
   return `${row.target_type}-${row.target_id}`
@@ -56,6 +76,8 @@ export default function ImpactEntityTable({
   canWrite,
   reviewing = false,
   onReview,
+  focusChapterId = null,
+  onRowFocus,
 }: Props) {
   const [selectedKeys, setSelectedKeys] = useState<string[]>([])
   // 忽略集合只在前端生效：`Set` 放 state 里必须换新实例才会触发渲染
@@ -102,6 +124,29 @@ export default function ImpactEntityTable({
     await onReview(chosen)
     setSelectedKeys([])
   }
+
+  /**
+   * 高亮行的 class（**与复选框语义分离**）。
+   *
+   * **两套勾选不能混**：
+   * - 复选框 = 「这条要评审回写」——会**写库**；
+   * - 行高亮 = 「我在看这条」——**纯前端视觉**，不写库。
+   *
+   * 混在一起会让用户以为「高亮 = 已勾选」，进而误提交。
+   */
+  const focusedRowKey = useMemo(() => {
+    if (focusChapterId === null) return null
+    const hit = rows.find((row) => row.chapter_id === focusChapterId)
+    return hit ? rowKeyOf(hit) : null
+  }, [focusChapterId, rows])
+
+  const rowClassName = useMemo(
+    () => (row: ImpactEntity) =>
+      focusedRowKey !== null && rowKeyOf(row) === focusedRowKey
+        ? 'impact-entity-row-focused'
+        : '',
+    [focusedRowKey],
+  )
 
   const columns: ColumnsType<ImpactEntity> = [
     {
@@ -176,16 +221,22 @@ export default function ImpactEntityTable({
         <Typography.Text type="secondary">已选 {activeKeys.length} 条</Typography.Text>
         {canWrite ? (
           <>
-            <Button
-              type="primary"
-              size="small"
-              loading={reviewing}
-              disabled={activeKeys.length === 0}
-              data-testid="impact-review-btn"
-              onClick={() => void submitReview()}
-            >
-              评审通过({activeKeys.length})
-            </Button>
+            {/* AC-337：409 冲突提示挂在**按钮**上（不是每行）——
+                提示跟着「写」动作走，每行都挂会变成视觉噪音。 */}
+            <Tooltip title={DUPLICATE_LABEL_HINT}>
+              <span>
+                <Button
+                  type="primary"
+                  size="small"
+                  loading={reviewing}
+                  disabled={activeKeys.length === 0}
+                  data-testid="impact-review-btn"
+                  onClick={() => void submitReview()}
+                >
+                  评审通过({activeKeys.length})
+                </Button>
+              </span>
+            </Tooltip>
             <Button
               size="small"
               disabled={activeKeys.length === 0}
@@ -215,10 +266,14 @@ export default function ImpactEntityTable({
         rowSelection={canWrite ? rowSelection : undefined}
         pagination={{ pageSize: 10, size: 'small' }}
         data-testid="impact-entity-table"
+        // 高亮行 = 树联动定位（纯视觉，与复选框的「评审回写」语义分离）
+        rowClassName={rowClassName}
         // 行锚点：e2e 用 `impact-entity-row-{type}-{id}` 定位具体某一行
         onRow={(row) =>
           ({
             'data-testid': `impact-entity-row-${row.target_type}-${row.target_id}`,
+            onClick: () => onRowFocus?.(row),
+            style: { cursor: onRowFocus ? 'pointer' : undefined },
           }) as HTMLAttributes<HTMLElement>
         }
         locale={{ emptyText: '没有受影响实体' }}
