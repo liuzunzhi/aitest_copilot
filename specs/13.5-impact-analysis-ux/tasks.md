@@ -125,17 +125,17 @@ cd web; npm run build; npm run lint
 
 **实跑核对点**：
 
-- [ ] `buildChapterIndex` 对 `null` 输入返回空 Map（不抛异常）；
-- [ ] **`buildChapterIndex` 对 `paths` / `seeds` / `entities` 为 `undefined` 或空数组时，同样稳定返回空 Map，不抛异常**（评审意见 P2-3）；
-- [ ] `buildTitleMap` 对 `null` / 空数组输入返回空 Map，不抛异常；
-- [ ] 种子章节的 `hops = 0`、`seedSource` 非空；
-- [ ] 非种子、未被扩散到的章节**不出现在索引里**（或出现但 `hops = null`）——两种都可以，但**必须一致且有测试锁定**；
-- [ ] `traceChain` 对 3 跳路径返回**完整 4 段**链（`max_hops=3` 时即 `max_hops + 1`）；
-- [ ] `traceChain` 断链时返回 `null`；
-- [ ] `traceChain` 对环不死循环（深度上限生效）；
-- [ ] `npm run lint` 的 warnings 数**不超过基线 36**；
-- [ ] **变异测试**：把深度上限从 `maxHops + 1` 改成 `maxHops` → 3 跳链的断言必须报红（证明上限确实由 `max_hops` 推导，不是写死 4）；
-- [ ] **变异测试**：把 `data?.paths ?? []` 的兜底去掉 → 空数组输入的断言必须报红（证明防御不是恒为真的假用例）。
+- [x] `buildChapterIndex` 对 `null` 输入返回空 Map（不抛异常）；
+- [x] **`buildChapterIndex` 对 `paths` / `seeds` / `entities` 为 `undefined` 或空数组时，同样稳定返回空 Map，不抛异常**（评审意见 P2-3）；
+- [x] `buildTitleMap` 对 `null` / 空数组输入返回空 Map，不抛异常；
+- [x] 种子章节的 `hops = 0`、`seedSource` 非空；
+- [x] 非种子、未被扩散到的章节**不出现在索引里**（或出现但 `hops = null`）——两种都可以，但**必须一致且有测试锁定**；
+- [x] `traceChain` 对 3 跳路径返回**完整 4 段**链（`max_hops=3` 时即 `max_hops + 1`）；
+- [x] `traceChain` 断链时返回 `null`；
+- [x] `traceChain` 对环不死循环（深度上限生效）；
+- [x] `npm run lint` 的 warnings 数**不超过基线 36**；
+- [x] **变异测试**：把深度上限从 `maxHops + 1` 改成 `maxHops` → 3 跳链的断言必须报红（证明上限确实由 `max_hops` 推导，不是写死 4）；
+- [x] **变异测试**：把 `data?.paths ?? []` 的兜底去掉 → 空数组输入的断言必须报红（证明防御不是恒为真的假用例）。
 
 ---
 
@@ -461,7 +461,7 @@ T210 ──→ T211
 | Task | 命令 | 实跑结果 | 日期 |
 |---|---|---|---|
 | T204 | `pytest tests\incremental\test_impact_reason.py ...` | **13 passed**（新增）/ `test_impact_api.py` + `test_impact_entities.py` **36 passed** / `tests\incremental` **全量 505 passed**；变异测试（跳数写死 → 2 跳用例转红）已做 | 2026-12-05 |
-| T205 | `npm run build && npm run lint` | 待填 | |
+| T205 | `npm run build && npm run lint` | **build 通过**（2.60s）/ **lint 36 warnings 0 errors**（零新增）/ node 直跑验证脚本 **ALL 26 CASES PASS** / 契约脚本全绿（同步了 T204 的两个新字段）/ 变异测试 2 项均抓红 | 2026-12-05 |
 | T206 | `npm run build && npm run lint` | 待填 | |
 | T207 | `npm run build && npm run lint` | 待填 | |
 | T208 | `npm run build && npm run lint` | 待填 | |
@@ -486,3 +486,6 @@ T210 ──→ T211
 | 2 | 引导条不展示「已评审回写数」 | 同上：「已评审」没有载体。要展示必须新增载体 → 属方案 B 范围（本期不做） | 2026-12-05 |
 | 3 | T204 通道 A 查询**只多取了 `rationale`**，没有取 `.confidence` | 语义上 `confidence` 在实体行里的展示值是**路径置信度**（`path_confidence`，来自 `paths`），通道 A 的结论置信度没有消费点；取回来会变成死字段。**不影响 AC-331**（判定依据 = 模型原文） | 2026-12-05 |
 | 4 | T204 新增了 `_safe_title` 归一化（折叠换行 / 制表符） | tasks 只写了「特殊字符不错乱」的核对点，实现方式由本 Task 自定：折叠空白比「不做处理」更稳，且不动标题原文（只影响说明句拼接） | 2026-12-05 |
+| 5 | **T205 顺带同步了 T204 遗留的前端类型与契约脚本**（`api/index.ts` 加 2 字段 + 新增 `BaselineContent` 类型；`check_frontend_contract.py` 的 `PAIRS` 加 1 组、`EXPECTED_PAIRS` 12 → 13） | T204 只改了后端，**契约脚本当场变红**（后端多出 `rationale` / `baseline_content`）。原计划把这步放 T209 / T211，但那样会**提交一个红状态**（违反「每个 Task 独立可运行」红线）。T205 顺手补齐，改动文件数 4 ≤ 5 | 2026-12-05 |
+| 6 | T205 的「测试」用 **node 直跑脚本**（`web/scripts/check-impact-chapter-index.ts`）而不是单测框架 | 本项目前端**无测试框架**（`web/package.json` 无 vitest / jest）。历期做法一致：12.8 期 `parseStructuredPoints` 18 条、`buildSourceTooltip` 12 条都是 node 直跑（见 `specs/12.8-baseline-ui-polish/tasks.md` §5）。脚本自带 `EXPECTED_CASES` 断言（26 条），满足「解析型校验脚本铁律」 | 2026-12-05 |
+| 7 | T205 的 `traceChain` **断链返回 `null`**、**非种子且未被扩散到的章节不进索引** | 两处都是「**不骗用户**」的取舍：断链时硬拼短链会让用户以为该实体是从某个种子扩散来的；收进索引的章节没有标签 / 跳数 / 强度，只会多判一次 `undefined`。口径已写进 AC-336 并由脚本锁定 | 2026-12-05 |
