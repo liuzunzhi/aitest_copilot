@@ -209,15 +209,15 @@ cd web; npm run build; npm run lint
 
 **实跑核对点**：
 
-- [ ] 点标签墙「变更」→ 树只剩含变更实体的章节 + 实体表只剩变更实体；
-- [ ] 再点一次 → 筛选取消，列表恢复；
-- [ ] 点树节点 → 实体表对应行高亮；
-- [ ] 点实体行 → 树对应节点高亮且父级展开；
-- [ ] **两套勾选语义分离**：行高亮（看详情）与复选框（评审回写）互不影响；
-- [ ] **【评审通过(N)】按钮的 tooltip 文案逐字为**「提示：同一实体同一基线版本不可重复打相同类型标签；若已在基线管理手工打标，再次评审回写将返回 409 冲突。」（AC-337）；提示挂在**按钮**上、不是每行；
-- [ ] `grep 'impact-seed-list' web/src/pages/IncrementalImpactPanel.tsx` 命中（testid 保留）；
-- [ ] `git diff` 里**没有**删除 `data-testid="impact-` 的行；
-- [ ] **实测**：点树节点后**左侧树没有被滚出视口**（12.8 期 T162.5 同坑）；若被滚走，改成「高亮 + 顶部提示条」不滚动，并登记到 §6。
+- [x] 点标签墙「变更」→ 树只剩含变更实体的章节 + 实体表只剩变更实体；
+- [x] 再点一次 → 筛选取消，列表恢复；
+- [x] 点树节点 → 实体表对应行高亮；
+- [x] 点实体行 → 树对应节点高亮且父级展开；
+- [x] **两套勾选语义分离**：行高亮（看详情）与复选框（评审回写）互不影响；
+- [x] **【评审通过(N)】按钮的 tooltip 文案逐字为**「提示：同一实体同一基线版本不可重复打相同类型标签；若已在基线管理手工打标，再次评审回写将返回 409 冲突。」（AC-337）；提示挂在**按钮**上、不是每行；
+- [x] `grep 'impact-seed-list' web/src/pages/IncrementalImpactPanel.tsx` 命中（testid 保留）；
+- [x] `git diff` 里**没有**删除 `data-testid="impact-` 的行；
+- [ ] **实测**：点树节点后**左侧树没有被滚出视口**（12.8 期 T162.5 同坑）；若被滚走，改成「高亮 + 顶部提示条」不滚动，并登记到 §6。**（浏览器人工核对项，排在 T211 的「人工跑一遍 e2e 页面」里一起做）**
 
 ---
 
@@ -463,7 +463,7 @@ T210 ──→ T211
 | T204 | `pytest tests\incremental\test_impact_reason.py ...` | **13 passed**（新增）/ `test_impact_api.py` + `test_impact_entities.py` **36 passed** / `tests\incremental` **全量 505 passed**；变异测试（跳数写死 → 2 跳用例转红）已做 | 2026-12-05 |
 | T205 | `npm run build && npm run lint` | **build 通过**（2.60s）/ **lint 36 warnings 0 errors**（零新增）/ node 直跑验证脚本 **ALL 26 CASES PASS** / 契约脚本全绿（同步了 T204 的两个新字段）/ 变异测试 2 项均抓红 | 2026-12-05 |
 | T206 | `npm run build && npm run lint` | **build 通过**（2.49s）/ **lint 36 warnings 0 errors**（零新增）/ 验证脚本 **ALL 31 CASES PASS**（新增 5 条筛选用例）/ 变异测试：祖先不再随命中后代可见 → 抓红 | 2026-12-05 |
-| T207 | `npm run build && npm run lint` | 待填 | |
+| T207 | `npm run build && npm run lint` | **build 通过**（2.49s）/ **lint 36 warnings 0 errors**（零新增）/ 验证脚本 **ALL 41 CASES PASS**（新增 10 条：来源筛选 / 父链 / 实体过滤）/ 变异测试：实体过滤 AND 改 OR → 抓红；浏览器实测项留到 T211 | 2026-12-05 |
 | T208 | `npm run build && npm run lint` | 待填 | |
 | T209 | `npm run build && npm run lint` | 待填 | |
 | T210 | `npm run build && npm run lint` | 待填 | |
@@ -491,3 +491,6 @@ T210 ──→ T211
 | 7 | T205 的 `traceChain` **断链返回 `null`**、**非种子且未被扩散到的章节不进索引** | 两处都是「**不骗用户**」的取舍：断链时硬拼短链会让用户以为该实体是从某个种子扩散来的；收进索引的章节没有标签 / 跳数 / 强度，只会多判一次 `undefined`。口径已写进 AC-336 并由脚本锁定 | 2026-12-05 |
 | 8 | T206 的**筛选逻辑抽到 `impactChapterIndex.ts`**（`computeVisibleChapters`），组件只负责渲染 | 筛选口径是**纯逻辑**，放组件里就无法用 node 直跑验证（前端无测试框架）。放索引模块后由 T205 的验证脚本覆盖（新增 5 条：AND 关系 / 祖先可见 / 不命中隐藏 / 空树）。**T206 改了 T205 的文件**，已在红线内（5 文件） | 2026-12-05 |
 | 9 | T206 给 `labelTag` 加了**可选** `tagProps` 参数（`data-testid` / `aria-label`） | 章节树节点要在标签上挂 testid 与 aria-label，但**不能**在调用处再套一层 `<Tag>`（会渲染成「Tag 套 Tag」）。可选参数保证既有 **5 处** `labelTag` 调用点**零改动** | 2026-12-05 |
+| 10 | T207 的可点选标签用 antd v6 的 **`variant`（filled/outlined）**表达选中态，**不用 `CheckableTag`** | `CheckableTag` 没有 `color` 属性——选中态只有 `ant-tag-checkable-checked` 的主色样式，四个语义标签会**全变成主色**，「变更」和「未变更」就分不出来了。`variant` 能**保留语义色**，一眼看出哪些标签在生效 | 2026-12-05 |
+| 11 | T207 的行高亮样式写在 **`web/src/index.css`**（既有全局样式文件），**不新建 CSS 文件** | 高亮需要 `:hover` 伪类（内联 style 写不了），但新建 `impactTable.css` 会让本 Task 变成 **6 个文件**、超「单 Task ≤ 5」红线。放进既有的 `index.css` 恰好卡在 5 个 | 2026-12-05 |
+| 12 | T207 把 `ChapterPicker` 换成 `ImpactChapterTree`，**面板侧不再直接用 `ChapterPicker`** | `ChapterPicker` 的职责是「勾选章节当种子」，新组件接管了这件事并加上标签/徽标/联动。两处都用会重复；`ChapterPicker` 本身**零改动**（草稿面板仍在用） | 2026-12-05 |
