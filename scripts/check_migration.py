@@ -78,8 +78,33 @@ def run_alembic(*args: str) -> subprocess.CompletedProcess[str]:
 
 
 def _markers(args: argparse.Namespace) -> dict[str, list[str]]:
-    """每个检查目标 → 它在 alembic 输出里的匹配串。"""
-    targets: dict[str, list[str]] = {}
+    """每个检查目标 → 它在 alembic 输出里的匹配串。
+
+    返回 `dict[标签, (匹配串列表, 是否允许汇总行命中)]`。
+
+    **为什么要「是否允许汇总行命中」**（14 期 T212 实跑踩到的坑）：
+
+    alembic check 的输出分两种：
+
+    - **具体行**：`Detected column comment 'test_cases.updated_at'` —— 带表名前缀，
+      可以精确定位；
+    - **汇总行**：`ERROR ... [('modify_comment', None, 'test_cases', 'updated_at', ...)]`
+      —— 把**所有**漂移挤在一行里。
+
+    原来的实现对 `--name updated_at` 用 `'{name}'` 匹配，于是**汇总行**里
+    任何一处提到 `updated_at` 都会命中 —— 而 `test_cases.updated_at` 是
+    **历史漂移**，与本次改动无关，却让复核脚本报 FAIL，误导人去查
+    根本不相关的东西。
+
+    所以规则是：
+
+    | 目标写法 | 具体行 | 汇总行 | 理由 |
+    |---|---|---|---|
+    | `--column TABLE.COLUMN` | 匹配 | 匹配 | 汇总行形态 `'<table>', '<col>'` 能定位 |
+    | `--name TABLE.NAME` | 匹配 | 匹配 | 同上 |
+    | `--name NAME`（无表名） | 匹配 | **不匹配** | 汇总行里无法判断属于哪张表，必然误报 |
+    """
+    targets: dict[str, tuple[list[str], bool]] = {}
     for column in args.column:
         if "." not in column:
             raise SystemExit(f"--column 必须写成 TABLE.COLUMN，收到：{column}")
@@ -87,12 +112,32 @@ def _markers(args: argparse.Namespace) -> dict[str, list[str]]:
         # 两种渲染形态都要匹配：
         #   Detected column comment 'incremental_conclusions.status'
         #   ('modify_comment', None, 'incremental_conclusions', 'status', ...)
-        targets[f"列 {column}"] = [f"'{table}.{col}'", f"'{table}', '{col}'"]
+        targets[f"列 {column}"] = (
+            [f"'{table}.{col}'", f"'{table}', '{col}'"],
+            True,
+        )
     for name in args.name:
-        targets[f"标识 {name}"] = [f"'{name}'"]
+        # **支持 `TABLE.NAME` 限定**（14 期 T212 实跑踩到的坑）。
+        #
+        # 原来只匹配 `'{name}'`，于是 `--name updated_at` 会命中
+        # `test_cases.updated_at` —— 那是**历史漂移**，与本次改动无关，
+        # 却让复核脚本报 FAIL，误导人去查根本不相关的东西。
+        #
+        # 限定写法 `--name document_chapter_links.updated_at` 只匹配
+        # 带表名前缀的形态，天然不会跨表误命中。
+        if "." in name:
+            table, ident = name.rsplit(".", 1)
+            targets[f"标识 {name}"] = (
+                [f"'{table}.{ident}'", f"'{table}', '{ident}'"],
+                True,
+            )
+        else:
+            # 不带表名限定：只认具体行（`'test_cases.updated_at'` 里的
+            # 点分形态不会被 `'{name}'` 命中），汇总行一律不认。
+            targets[f"标识 {name}"] = ([f"'{name}'"], False)
     for table in args.table:
         # 带引号匹配，避免 `idx_iconclusions_analysis` 这类名字误命中。
-        targets[f"整表 {table}"] = [f"'{table}'", f"'{table}."]
+        targets[f"整表 {table}"] = ([f"'{table}'", f"'{table}."], True)
     return targets
 
 
@@ -176,7 +221,7 @@ def main() -> int:
         return 1
 
     failures = 0
-    for label, markers in targets.items():
+    for label, (markers, allow_summary) in targets.items():
         detail, summary = _match(output, markers)
         if detail:
             failures += 1
@@ -185,11 +230,19 @@ def main() -> int:
                 print(f"       {line[:300]}")
             if len(detail) > 5:
                 print(f"       ……（共 {len(detail)} 行命中）")
-        elif summary:
+        elif summary and allow_summary:
             # 只在汇总行里出现：几乎不可能是「本次新增」，
             # 但保守起见仍提示，让人去看完整的 alembic check 输出。
             failures += 1
             print(f"[FAIL] {label} 在汇总行里出现（疑似漂移，请看完整输出）")
+        elif summary:
+            # 汇总行命中但**不允许**汇总行判定（无表名限定的 `--name`）：
+            # 汇总行把**所有**漂移挤在一起，无法判断这条属于哪张表——
+            # 报 FAIL 会误导人去查不相关的东西。给出提示但不计入失败。
+            print(
+                f"[WARN] {label} 只在汇总行里出现，无法确认归属表 —— "
+                f"请改用 `--name TABLE.{label.split()[-1]}` 精确复核（本次不计入失败）"
+            )
         else:
             print(f"[ OK ] {label} 与 ORM 一致（无漂移）")
 
