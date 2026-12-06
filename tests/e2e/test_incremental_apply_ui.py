@@ -14,6 +14,7 @@ from playwright.sync_api import Page, expect
 
 from tests.e2e.helpers import pick_select_option as _pick
 from tests.e2e.helpers import unique_name as _name
+from tests.e2e.helpers import visible_modal
 from tests.e2e.support import seed_second_pass_rows
 
 pytestmark = pytest.mark.e2e
@@ -184,6 +185,11 @@ def test_ac_98_101_apply_then_revoke_ui(admin_page: Page, api, make_user, shot) 
     expect(applied_table).to_contain_text("还没有产出标签")
 
     admin_page.get_by_test_id("incremental-apply-btn").click()
+    # 13.5 期 T211：产出前恒弹二次确认（提醒不是拦截），文案必须如实说明
+    # 「只应用第二遍的裁决结果」。
+    confirm = visible_modal(admin_page)
+    expect(confirm).to_contain_text("不包含图谱扩散出的受影响实体")
+    confirm.get_by_role("button", name="继续产出").click()
     expect(admin_page.locator(".ant-message")).to_contain_text("产出完成")
 
     expect(applied_table).to_contain_text("扫码支付")

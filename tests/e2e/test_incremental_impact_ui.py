@@ -214,7 +214,8 @@ def test_ac_313_impact_tabs_and_entity_list_ui(
     expect(admin_page.get_by_test_id("new-draft-table")).to_contain_text("退款审核")
     shot(admin_page, "overview-tab", full_page=False)
 
-    # Tab2：变更波及分析
+    # Tab2：变更波及分析（13.5 期 T211：物理顺序在前，带序号徽标）
+    expect(admin_page.get_by_test_id("incremental-tab-impact")).to_contain_text("①")
     admin_page.get_by_test_id("incremental-tab-impact").click()
     expect(admin_page.get_by_test_id("impact-panel")).to_be_visible()
     expect(admin_page.get_by_test_id("impact-chapter-tree")).to_be_visible()
@@ -244,6 +245,38 @@ def test_ac_313_impact_tabs_and_entity_list_ui(
             f"impact-entity-row-function-{ctx['function']['id']}"
         )
     ).to_be_visible()
+
+    # 13.5 期 T207：标签墙可点选筛选（点一次生效、再点取消）
+    filter_tag = admin_page.get_by_test_id("impact-filter-tag-changed")
+    filter_tag.click()
+    expect(filter_tag).to_have_attribute("aria-pressed", "true")
+    filter_tag.click()
+    expect(filter_tag).to_have_attribute("aria-pressed", "false")
+
+    # 13.5 期 T211：把 T207 的浏览器人工核对项转成断言——
+    # 点树节点后左侧树**不能被滚出视口**（12.8 期 T162.5 同坑）。
+    tree = admin_page.get_by_test_id("impact-chapter-tree")
+    tree.locator('[data-testid^="impact-chapter-tree-node-"]').first.click()
+    box = tree.bounding_box()
+    assert box is not None, "章节树应可见"
+    viewport = admin_page.viewport_size
+    assert viewport is not None
+    assert box["y"] >= 0 and box["y"] + box["height"] <= viewport["height"], (
+        f"点树节点后章节树被滚出视口：y={box['y']} h={box['height']}"
+    )
+
+    # 13.5 期 T207 / AC-337：409 冲突提示挂在【评审通过】按钮上
+    admin_page.get_by_test_id("impact-review-btn").hover()
+    expect(admin_page.locator(".ant-tooltip:visible")).to_contain_text("409 冲突")
+    admin_page.keyboard.press("Escape")
+
+    # 13.5 期 T211 / AC-333：引导条在【结论总览】顶部，数字来自真实扫描
+    admin_page.get_by_test_id("incremental-tab-overview").click()
+    guide = admin_page.get_by_test_id("impact-overview-guide")
+    expect(guide).to_be_visible()
+    expect(guide).to_contain_text("波及实体 1 个")
+    expect(guide).to_contain_text("待处理草稿 1 个")
+
     shot(admin_page, "impact-tab", full_page=False)
 
 
