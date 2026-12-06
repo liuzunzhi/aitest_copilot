@@ -325,11 +325,11 @@ cd web; npm run build; npm run lint
 
 **实跑核对点**：
 
-- [ ] 实体表顶部有说明条，文案提到「基线外新实体在【结论总览 · 新增草稿】」；
-- [ ] 草稿计数条显示**真实数量**（不是写死）；
-- [ ] 草稿数 0 与 > 0 时**空态文案不同**；
-- [ ] `git diff` 里**没有**新增 `client.get` 到任何**新路径**（草稿计数复用既有端点）；
-- [ ] `scripts/check_frontend_contract.py` 的 `EXPECTED_ENDPOINTS` **仍是 8**。
+- [x] 实体表顶部有说明条，文案提到「基线外新实体在【结论总览 · 新增草稿】」；
+- [x] 草稿计数条显示**真实数量**（不是写死；来自 `GET /new-drafts?status=pending` 的 `total`）；
+- [x] 草稿数 0 与 > 0 时**空态文案不同**（另加第三分支：有实体但被筛掉时提示「当前筛选条件下没有匹配的受影响实体」）；
+- [x] `git diff` 里**没有**新增 `client.get` 到任何**新路径**（草稿计数复用既有端点）；
+- [x] `scripts/check_frontend_contract.py` 的 `EXPECTED_ENDPOINTS` **仍是 8**（实跑「前后端字段与路径全部一致」）。
 
 ---
 
@@ -466,7 +466,7 @@ T210 ──→ T211
 | T207 | `npm run build && npm run lint` | **build 通过**（2.49s）/ **lint 36 warnings 0 errors**（零新增）/ 验证脚本 **ALL 41 CASES PASS**（新增 10 条：来源筛选 / 父链 / 实体过滤）/ 变异测试：实体过滤 AND 改 OR → 抓红；浏览器实测项留到 T211 | 2026-12-05 |
 | T208 | `npm run build && npm run lint` + `node scripts\check-impact-chapter-index.ts` + `scripts\run_e2e.py -k test_ac_313_...` | **build 通过**（2.37s）/ **lint 36 warnings 0 errors**（零新增）/ 验证脚本 **ALL 41 CASES PASS**（未改索引纯函数，回归确认）/ e2e **1 passed, 104 deselected in 9.79s**（链路 Popover 交互在真实浏览器里跑通） | 2026-12-06 |
 | T209 | `npm run build && npm run lint` | **build 通过**（2.48s）/ **lint 36 warnings 0 errors**（零新增）/ 验证脚本 **ALL 41 CASES PASS**（回归）/ e2e `test_ac_313` **1 passed, 104 deselected in 8.26s**（实体表新增列后渲染与交互未回归） | 2026-12-06 |
-| T210 | `npm run build && npm run lint` | 待填 | |
+| T210 | `npm run build && npm run lint` + 契约脚本 | **build 通过**（2.42s）/ **lint 36 warnings 0 errors**（零新增）/ 契约脚本通过（无新增端点）/ e2e `test_ac_313` **1 passed, 104 deselected in 8.71s**（新增说明条 + 计数条后实体表未回归） | 2026-12-06 |
 | T211 | 全量 pytest + e2e + build + lint + alembic heads | 待填 | |
 
 ---
@@ -501,3 +501,6 @@ T210 ──→ T211
 | 17 | T209 **只改 1 个文件**（`web/src/pages/ImpactEntityTable.tsx`），tasks 原列的 `web/src/api/index.ts` 未再改 | `ImpactEntity` 的 `rationale` / `baseline_content` 与 `BaselineContent` 类型已在 T205 顺带补好（见偏差 5），本 Task 只剩消费侧改动 | 2026-12-06 |
 | 18 | T209 把溯源路径的裸 ID 放进 **antd `Tooltip` 内容**（第二行），没有写进原生 `title` 属性 | 原生 `title` 与 antd `Tooltip` 会叠成**双层浮层**（先弹 antd 浮层、悬停久了再弹浏览器原生提示），体验更糟；信息本身完全一致，排障仍能拿到 `#12→#30` | 2026-12-06 |
 | 19 | T209 「判定理由」列的触发器是**带省略号的文本**（`Typography.Text ellipsis` + `Popover trigger="click"`），不是独立的【查看】链接 | tasks 明确要求「列宽固定 + 省略号」——240 宽再切一个按钮，可见文本只剩几个字；整格可点既满足省略号要求，也让点击热区更大。`trigger="click"` 对齐 AC-331 的「点击」动词（长文本要滚动，点击比悬浮稳） | 2026-12-06 |
+| 20 | T210 把实体表的**渲染条件**从「实体非空才渲染」改为「面板只要有种子就渲染」（`emptyText ? null : <ImpactEntityTable/>`） | AC-332 要求「草稿数 0 与 > 0 时空态文案不同」——但原条件下实体为空时表格**根本不渲染**，两条文案都没有落点。改成「面板非空态即渲染」，表的 `locale.emptyText` 才可能被看到；真正的「无资产 / 无种子」情形仍由面板级 `impact-empty` 提示接管，不会重复 | 2026-12-06 |
+| 21 | T210 的「去处理」**只发事件**（`onGoToDrafts`），抽屉侧接线留到 T211 | 切 Tab 需要 `Tabs` 由 `defaultActiveKey` 改为受控 `activeKey`，这是 T211 的产出；在 T210 里先改会造成同一处改动拆两半、后一个 Task 反复覆盖。T210 的验收点只要求「计数条可点 + 数量真实」，**不含「已切到草稿面板」** | 2026-12-06 |
+| 22 | AC-335 的章节树提示条**未在本 Task 改动** | T206 建树时就已落地 `impact-chapter-tree-hint`，文案与 AC-335 逐字一致；T210 只做核对，不重复实现 | 2026-12-06 |
