@@ -201,9 +201,10 @@ def test_ac_301_check_constraints_exist(engine: Engine):
     } <= set(checks)
 
 
-def test_migration_head_is_0034(db: Session):
-    """迁移 head 是 `0034`（0029 表结构层 + 0030 推导模板层 + 0031 增量「部分成功」状态层
-    + 0032 大模型配置思维链/上界层 + 0033 草稿表层 + 0034 结论归档层）。"""
+def test_migration_head_is_0035(db: Session):
+    """迁移 head 是 `0035`（0029 表结构层 + 0030 推导模板层 + 0031 增量「部分成功」状态层
+    + 0032 大模型配置思维链/上界层 + 0033 草稿表层 + 0034 结论归档层
+    + 0035 引用图软作废层）。"""
     row = db.execute(text("SELECT version_num FROM alembic_version")).first()
     assert row is not None
-    assert row[0] == "0034"
+    assert row[0] == "0035"
