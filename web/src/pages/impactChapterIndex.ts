@@ -20,6 +20,7 @@
  */
 
 import type {
+  Chapter,
   ImpactPath,
   ImpactSeedSource,
   ImpactStrength,
@@ -172,6 +173,46 @@ export function traceChain(
     current = path.from_chapter_id
   }
   return null
+}
+
+/**
+ * 章节树在当前筛选下**哪些节点可见**。
+ *
+ * **筛选口径（AND 关系）**：章节**自身**的标签集合必须**包含全部**选中的标签。
+ * 「这个章节有变更，也有受影响」→ 选中「变更」+「受影响」时它才留下。
+ *
+ * **父节点的处理**：父节点自己没有实体标签（标签是**基线实体**的），
+ * 所以父节点的「命中」= **子树里有没有命中的后代**——否则筛「变更」时
+ * 所有中间层章节都被隐藏，用户看不到层级结构。
+ *
+ * **纯函数**：不碰 antd、不碰 DOM。放在这里而不是组件里，
+ * 是为了让筛选口径**可被 node 直跑验证**（13.5 期 T206）。
+ */
+export function computeVisibleChapters(
+  chapters: Chapter[],
+  aggregateMap: Map<number, ChapterAggregate>,
+  activeLabels: string[],
+): Map<number, boolean> {
+  const visible = new Map<number, boolean>()
+
+  const walk = (nodes: Chapter[]): boolean => {
+    let anyVisible = false
+    for (const node of nodes) {
+      const childVisible = walk(node.children ?? [])
+      const aggregate = aggregateMap.get(node.id)
+      const labels = aggregate?.labels ?? []
+      const selfHit =
+        activeLabels.length === 0 ||
+        activeLabels.every((label) => labels.includes(label))
+      const hit = selfHit || childVisible
+      visible.set(node.id, hit)
+      if (hit) anyVisible = true
+    }
+    return anyVisible
+  }
+
+  walk(chapters)
+  return visible
 }
 
 /**

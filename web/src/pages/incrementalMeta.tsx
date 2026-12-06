@@ -101,9 +101,24 @@ export function statusTag(status: IncrementalAnalysis['status'] | string) {
   return <Tag color={meta.color}>{meta.label}</Tag>
 }
 
-export function labelTag(labelType: string) {
+/**
+ * 实体标签的 Tag。
+ *
+ * **13.5 期 T206 加了可选 `tagProps`**：章节树节点要在标签上挂
+ * `data-testid` 与 `aria-label`，但**不能**在调用处再套一层 `<Tag>`
+ * ——那会渲染成「Tag 套 Tag」，样式与 DOM 都多一层。
+ * 可选参数保证既有 5 处调用点**零改动**。
+ */
+export function labelTag(
+  labelType: string,
+  tagProps?: { 'data-testid'?: string; 'aria-label'?: string },
+) {
   const meta = LABEL_META[labelType] ?? { label: labelType, color: 'default' }
-  return <Tag color={meta.color}>{meta.label}</Tag>
+  return (
+    <Tag color={meta.color} {...tagProps}>
+      {meta.label}
+    </Tag>
+  )
 }
 
 export function secondPassStatusTag(status: string | null | undefined) {
@@ -152,6 +167,23 @@ export function linkStatusTag(status: string) {
  */
 export const IMPACT_SEED_SOURCE_META: Record<string, { label: string; color: string }> = {
   analysis: { label: '变更源', color: 'orange' },
+  draft: { label: '新增草稿', color: 'green' },
+  manual: { label: '手动补充', color: 'purple' },
+  history: { label: '历史合并', color: 'default' },
+}
+
+/**
+ * 种子来源角标（13.5 期 T206，章节树节点用）。
+ *
+ * **与 `IMPACT_SEED_SOURCE_META` 的区别**：那套是「通道名」（变更源 / 新增草稿），
+ * 给标签墙用；这套是「**人工干预 vs 自动分析**」的角标，给章节树节点用——
+ * 用户在树上要一眼分出「这一章是我手动勾的」还是「AI 认出来的」。
+ *
+ * **配色口径**：`manual` 给紫色（最醒目，人工干预要突出）；`analysis` 给默认色
+ * （AI 识别是常态，不该抢戏）；`draft` 绿色；`history` 灰色。
+ */
+export const IMPACT_SEED_BADGE_META: Record<string, { label: string; color: string }> = {
+  analysis: { label: 'AI 识别', color: 'default' },
   draft: { label: '新增草稿', color: 'green' },
   manual: { label: '手动补充', color: 'purple' },
   history: { label: '历史合并', color: 'default' },
@@ -209,6 +241,17 @@ export function strengthTag(strength: string) {
 /** 种子来源标签（变更源 / 新增草稿 / 手动补充 / 历史合并）。 */
 export function impactSeedSourceTag(source: string) {
   const meta = IMPACT_SEED_SOURCE_META[source] ?? { label: source, color: 'default' }
+  return <Tag color={meta.color}>{meta.label}</Tag>
+}
+
+/**
+ * 种子来源角标（13.5 期 T206）：「手动补充 / AI 识别 / 新增草稿 / 历史合并」。
+ *
+ * **与 `impactSeedSourceTag` 的区别**：那套给标签墙（通道名），
+ * 这套给章节树节点（人工干预 vs 自动分析的区分）。
+ */
+export function impactSeedBadgeTag(source: string) {
+  const meta = IMPACT_SEED_BADGE_META[source] ?? { label: source, color: 'default' }
   return <Tag color={meta.color}>{meta.label}</Tag>
 }
 

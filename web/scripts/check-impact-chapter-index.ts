@@ -23,9 +23,11 @@ import assert from 'node:assert/strict'
 import {
   buildChapterIndex,
   buildTitleMap,
+  computeVisibleChapters,
   traceChain,
 } from '../src/pages/impactChapterIndex.ts'
 import type {
+  Chapter,
   ImpactEntity,
   ImpactPath,
   ImpactSeed,
@@ -33,7 +35,7 @@ import type {
 } from '../src/api/index.ts'
 
 /** 期望执行的用例条数（少一条即报错，防「解析出 0 条 = 通过」）。 */
-const EXPECTED_CASES = 22
+const EXPECTED_CASES = 31
 
 let passed = 0
 
@@ -305,6 +307,106 @@ check('索引里的 chain 与 traceChain 一致', () => {
   const data = threeHopChain()
   const index = buildChapterIndex(data)
   assert.deepEqual(index.get(4)?.chain, traceChain(4, data.paths, new Set([1]), 3))
+})
+
+// ----------------------------------------------------------------- 筛选可见性
+
+/** 一棵三层树：1（无标签，父） → 2（有变更，子） → 3（有受影响，孙）。 */
+function filterTree(): Chapter[] {
+  return [
+    {
+      id: 1,
+      seq: 1,
+      level: 1,
+      title: '1 概述',
+      content: '',
+      char_count: 0,
+      children: [
+        {
+          id: 2,
+          seq: 1,
+          level: 2,
+          title: '1.1 登录',
+          content: '',
+          char_count: 0,
+          children: [
+            {
+              id: 3,
+              seq: 1,
+              level: 3,
+              title: '1.1.1 验证码',
+              content: '',
+              char_count: 0,
+              children: [],
+            },
+          ],
+        },
+      ],
+    },
+  ]
+}
+
+console.log('--- computeVisibleChapters ---')
+
+check('无筛选时全部可见', () => {
+  const visible = computeVisibleChapters(filterTree(), new Map(), [])
+  assert.equal(visible.get(1), true)
+  assert.equal(visible.get(2), true)
+  assert.equal(visible.get(3), true)
+})
+
+check('按标签筛选：命中节点与祖先可见', () => {
+  // 真实数据形态：实体所在的章节必须**是种子或路径终点**（后端只映射这些章节）
+  const index = buildChapterIndex(
+    result(
+      [seed(1, '1 概述')],
+      [path(1, '1 概述', 2, '1.1 登录', 1, 0.9)],
+      [entity(2, 'changed', 1)],
+    ),
+  )
+  const visible = computeVisibleChapters(filterTree(), index, ['changed'])
+  // 第 2 章有变更标签 → 自己 + 祖先（1）都可见
+  assert.equal(visible.get(2), true)
+  assert.equal(visible.get(1), true)
+})
+
+check('按标签筛选：不命中的分支隐藏', () => {
+  const index = buildChapterIndex(
+    result(
+      [seed(1, '1 概述')],
+      [path(1, '1 概述', 2, '1.1 登录', 1, 0.9)],
+      [entity(2, 'affected', 1)],
+    ),
+  )
+  const visible = computeVisibleChapters(filterTree(), index, ['changed'])
+  // 第 2 章只有 affected → 筛 changed 时它不可见，祖先也不可见
+  assert.equal(visible.get(2), false)
+  assert.equal(visible.get(1), false)
+})
+
+check('多选标签是 AND 关系', () => {
+  const index = buildChapterIndex(
+    result(
+      [seed(1, '1 概述')],
+      [
+        path(1, '1 概述', 2, '1.1 登录', 1, 0.9),
+        path(1, '1 概述', 3, '1.1.1 验证码', 1, 0.8),
+      ],
+      [entity(2, 'changed', 1), entity(3, 'affected', 2)],
+    ),
+  )
+  const both = computeVisibleChapters(filterTree(), index, ['changed', 'affected'])
+  // 第 2 章只有 changed、第 3 章只有 affected → AND 下都不命中
+  assert.equal(both.get(2), false)
+  assert.equal(both.get(3), false)
+
+  const single = computeVisibleChapters(filterTree(), index, ['changed'])
+  assert.equal(single.get(2), true)
+  assert.equal(single.get(3), false)
+})
+
+check('空章节树返回空 Map', () => {
+  assert.equal(computeVisibleChapters([], new Map(), []).size, 0)
 })
 
 // ----------------------------------------------------------------- 收尾
