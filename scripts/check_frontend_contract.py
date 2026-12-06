@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # **本期新增端点 / 类型时必须同步改这两个常量。**
 EXPECTED_ENDPOINTS = 8  # 13 期 T197~T199：impact / review / changed-entities
 #                        / new-drafts / patch / adopt / skip / settle
-EXPECTED_PAIRS = 12  # 10 个实体 schema + 2 个分页信封
+EXPECTED_PAIRS = 13  # 11 个实体 schema + 2 个分页信封（13.5 期 T204 加 BaselineContentOut）
 
 # 端点 → (后端 schema 名, 前端 TS 接口名)
 PAIRS = [
@@ -66,8 +66,20 @@ PAIRS = [
         "path_confidence",
         "strength",
         "via_chapters",
+        # 13.5 期 T204：只读的判定理由 + 基线原有内容
+        "rationale",
+        "baseline_content",
     ),
     ("ImpactStatsOut", "ImpactStats", "seed_count", "path_count", "entity_count", "max_hops"),
+    # 13.5 期 T204：基线原有内容四段（嵌套 schema）
+    (
+        "BaselineContentOut",
+        "BaselineContent",
+        "description",
+        "ui_elements",
+        "constraints",
+        "expected_results",
+    ),
     (
         "ChangedEntityOut",
         "ChangedEntity",

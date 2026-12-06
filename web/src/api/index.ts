@@ -1666,6 +1666,19 @@ export interface ImpactPath {
   chain: ImpactEdge[]
 }
 
+/**
+ * 基线实体**原有内容**四段（13.5 期 T204 / AC-331）。
+ *
+ * **只读联表**、不落库、**不含章节正文**（D1 拍板）。
+ * 四段全空 / 目标查不到时外层 `baseline_content` 给 `null`。
+ */
+export interface BaselineContent {
+  description: string | null
+  ui_elements: string | null
+  constraints: string | null
+  expected_results: string | null
+}
+
 /** 受影响实体清单里的一行。 */
 export interface ImpactEntity {
   target_type: 'function' | 'feature_point'
@@ -1680,6 +1693,12 @@ export interface ImpactEntity {
   strength: ImpactStrength
   /** 溯源章节路径（含种子与命中章节）。 */
   via_chapters: number[]
+  /**
+   * 判定依据（13.5 期 T204）：通道 A 是模型原文，通道 B 是引擎生成的扩散说明。
+   */
+  rationale: string | null
+  /** 基线实体原有内容四段；查不到 / 全空时为 `null`。 */
+  baseline_content: BaselineContent | null
 }
 
 /** 扫描统计。 */
