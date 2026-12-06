@@ -290,12 +290,12 @@ cd web; npm run build; npm run lint
 
 **实跑核对点**：
 
-- [ ] 溯源路径显示**章节名**（如 `2.1 概述 → 2.2 支付流程`），**不是** `#123→#456`；
-- [ ] 章节标题查不到时降级为 `章节 #id`，且 `title` 属性里有裸 ID；
-- [ ] 「判定理由」Popover 三段齐全；
-- [ ] `baseline_content` 为 `null` 时**不显示**空的「基线原有内容」段；
-- [ ] Popover 内容**不撑爆表格**（长文本有省略号 + 限高）；
-- [ ] `grep 'impact-entity-row-' web/src/pages/ImpactEntityTable.tsx` 命中（既有 testid 保留）。
+- [x] 溯源路径显示**章节名**（如 `2.1 概述 → 2.2 支付流程`），**不是** `#123→#456`；
+- [x] 章节标题查不到时降级为 `章节 #id`，且裸 ID 在悬浮层里可见（**改为 antd `Tooltip` 内容行，不用原生 `title` 属性**，见 §6 偏差 18）；
+- [x] 「判定理由」Popover 三段齐全（判定依据 / 基线原有内容 / 传导来源）；
+- [x] `baseline_content` 为 `null` 时**不显示**空的「基线原有内容」段（空段也不显示）；
+- [x] Popover 内容**不撑爆表格**（列内省略号 + `maxWidth 420 / maxHeight 280` 滚动）；
+- [x] `grep 'impact-entity-row-' web/src/pages/ImpactEntityTable.tsx` 命中（既有 testid 保留）。
 
 ---
 
@@ -465,7 +465,7 @@ T210 ──→ T211
 | T206 | `npm run build && npm run lint` | **build 通过**（2.49s）/ **lint 36 warnings 0 errors**（零新增）/ 验证脚本 **ALL 31 CASES PASS**（新增 5 条筛选用例）/ 变异测试：祖先不再随命中后代可见 → 抓红 | 2026-12-05 |
 | T207 | `npm run build && npm run lint` | **build 通过**（2.49s）/ **lint 36 warnings 0 errors**（零新增）/ 验证脚本 **ALL 41 CASES PASS**（新增 10 条：来源筛选 / 父链 / 实体过滤）/ 变异测试：实体过滤 AND 改 OR → 抓红；浏览器实测项留到 T211 | 2026-12-05 |
 | T208 | `npm run build && npm run lint` + `node scripts\check-impact-chapter-index.ts` + `scripts\run_e2e.py -k test_ac_313_...` | **build 通过**（2.37s）/ **lint 36 warnings 0 errors**（零新增）/ 验证脚本 **ALL 41 CASES PASS**（未改索引纯函数，回归确认）/ e2e **1 passed, 104 deselected in 9.79s**（链路 Popover 交互在真实浏览器里跑通） | 2026-12-06 |
-| T209 | `npm run build && npm run lint` | 待填 | |
+| T209 | `npm run build && npm run lint` | **build 通过**（2.48s）/ **lint 36 warnings 0 errors**（零新增）/ 验证脚本 **ALL 41 CASES PASS**（回归）/ e2e `test_ac_313` **1 passed, 104 deselected in 8.26s**（实体表新增列后渲染与交互未回归） | 2026-12-06 |
 | T210 | `npm run build && npm run lint` | 待填 | |
 | T211 | 全量 pytest + e2e + build + lint + alembic heads | 待填 | |
 
@@ -498,3 +498,6 @@ T210 ──→ T211
 | 14 | T208 的 e2e 交互步骤从「点 `button` 展开 Collapse」改为「点 `[data-testid^="impact-path-detail-"]` + 断言 `.ant-popover:visible`」 | Collapse 换表格后，逐跳明细进 Popover；**断言文本 `引用` / `0.85` 一字未改**（红线 #15）：改的只是「让明细进 DOM」的交互方式，与改造前「先展开再断言」语义一致。末尾补 `Escape` 关浮层，避免挡住后续断言 | 2026-12-06 |
 | 15 | T208 的 `chainMap` **复用索引里的 `chain`**（`traceChain` 的结果），不在实体表里重算 | 索引里的 `chain` 已是「回溯成功 = 章节链 / 断链 = `null`」，重算一遍既多一次回溯，又可能和后端口径漂移。`titleMap` 同样复用 `buildTitleMap`（paths 后 seeds 覆盖） | 2026-12-06 |
 | 16 | T208 的链路行高亮**复用** T207 写在 `web/src/index.css` 的 `.impact-entity-row-focused`，未新增样式 | 链路行与实体行的高亮语义相同（「我在看这条」，不写库），复用同一个类名可保证两处视觉一致，也守住本 Task 的 5 文件上限 | 2026-12-06 |
+| 17 | T209 **只改 1 个文件**（`web/src/pages/ImpactEntityTable.tsx`），tasks 原列的 `web/src/api/index.ts` 未再改 | `ImpactEntity` 的 `rationale` / `baseline_content` 与 `BaselineContent` 类型已在 T205 顺带补好（见偏差 5），本 Task 只剩消费侧改动 | 2026-12-06 |
+| 18 | T209 把溯源路径的裸 ID 放进 **antd `Tooltip` 内容**（第二行），没有写进原生 `title` 属性 | 原生 `title` 与 antd `Tooltip` 会叠成**双层浮层**（先弹 antd 浮层、悬停久了再弹浏览器原生提示），体验更糟；信息本身完全一致，排障仍能拿到 `#12→#30` | 2026-12-06 |
+| 19 | T209 「判定理由」列的触发器是**带省略号的文本**（`Typography.Text ellipsis` + `Popover trigger="click"`），不是独立的【查看】链接 | tasks 明确要求「列宽固定 + 省略号」——240 宽再切一个按钮，可见文本只剩几个字；整格可点既满足省略号要求，也让点击热区更大。`trigger="click"` 对齐 AC-331 的「点击」动词（长文本要滚动，点击比悬浮稳） | 2026-12-06 |
