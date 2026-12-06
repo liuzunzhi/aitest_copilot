@@ -168,11 +168,11 @@ cd web; npm run build; npm run lint
 
 **实跑核对点**：
 
-- [ ] `grep 'impact-chapter-tree' web/src/pages/ImpactChapterTree.tsx` 命中（testid 保留）；
-- [ ] 「手动补充」与「AI 识别」两个角标的**颜色不同**且文案不同（AC-325）；
-- [ ] 标签徽标有 `aria-label` 说明「这是派生展示」（spec §8 无障碍）；
-- [ ] `npm run lint` warnings 不超 36；
-- [ ] 筛选到空时显示 Empty 文案，不是空白。
+- [x] `grep 'impact-chapter-tree' web/src/pages/ImpactChapterTree.tsx` 命中（testid 保留）；
+- [x] 「手动补充」与「AI 识别」两个角标的**颜色不同**且文案不同（AC-325）；
+- [x] 标签徽标有 `aria-label` 说明「这是派生展示」（spec §8 无障碍）；
+- [x] `npm run lint` warnings 不超 36；
+- [x] 筛选到空时显示 Empty 文案，不是空白。
 
 ---
 
@@ -462,7 +462,7 @@ T210 ──→ T211
 |---|---|---|---|
 | T204 | `pytest tests\incremental\test_impact_reason.py ...` | **13 passed**（新增）/ `test_impact_api.py` + `test_impact_entities.py` **36 passed** / `tests\incremental` **全量 505 passed**；变异测试（跳数写死 → 2 跳用例转红）已做 | 2026-12-05 |
 | T205 | `npm run build && npm run lint` | **build 通过**（2.60s）/ **lint 36 warnings 0 errors**（零新增）/ node 直跑验证脚本 **ALL 26 CASES PASS** / 契约脚本全绿（同步了 T204 的两个新字段）/ 变异测试 2 项均抓红 | 2026-12-05 |
-| T206 | `npm run build && npm run lint` | 待填 | |
+| T206 | `npm run build && npm run lint` | **build 通过**（2.49s）/ **lint 36 warnings 0 errors**（零新增）/ 验证脚本 **ALL 31 CASES PASS**（新增 5 条筛选用例）/ 变异测试：祖先不再随命中后代可见 → 抓红 | 2026-12-05 |
 | T207 | `npm run build && npm run lint` | 待填 | |
 | T208 | `npm run build && npm run lint` | 待填 | |
 | T209 | `npm run build && npm run lint` | 待填 | |
@@ -489,3 +489,5 @@ T210 ──→ T211
 | 5 | **T205 顺带同步了 T204 遗留的前端类型与契约脚本**（`api/index.ts` 加 2 字段 + 新增 `BaselineContent` 类型；`check_frontend_contract.py` 的 `PAIRS` 加 1 组、`EXPECTED_PAIRS` 12 → 13） | T204 只改了后端，**契约脚本当场变红**（后端多出 `rationale` / `baseline_content`）。原计划把这步放 T209 / T211，但那样会**提交一个红状态**（违反「每个 Task 独立可运行」红线）。T205 顺手补齐，改动文件数 4 ≤ 5 | 2026-12-05 |
 | 6 | T205 的「测试」用 **node 直跑脚本**（`web/scripts/check-impact-chapter-index.ts`）而不是单测框架 | 本项目前端**无测试框架**（`web/package.json` 无 vitest / jest）。历期做法一致：12.8 期 `parseStructuredPoints` 18 条、`buildSourceTooltip` 12 条都是 node 直跑（见 `specs/12.8-baseline-ui-polish/tasks.md` §5）。脚本自带 `EXPECTED_CASES` 断言（26 条），满足「解析型校验脚本铁律」 | 2026-12-05 |
 | 7 | T205 的 `traceChain` **断链返回 `null`**、**非种子且未被扩散到的章节不进索引** | 两处都是「**不骗用户**」的取舍：断链时硬拼短链会让用户以为该实体是从某个种子扩散来的；收进索引的章节没有标签 / 跳数 / 强度，只会多判一次 `undefined`。口径已写进 AC-336 并由脚本锁定 | 2026-12-05 |
+| 8 | T206 的**筛选逻辑抽到 `impactChapterIndex.ts`**（`computeVisibleChapters`），组件只负责渲染 | 筛选口径是**纯逻辑**，放组件里就无法用 node 直跑验证（前端无测试框架）。放索引模块后由 T205 的验证脚本覆盖（新增 5 条：AND 关系 / 祖先可见 / 不命中隐藏 / 空树）。**T206 改了 T205 的文件**，已在红线内（5 文件） | 2026-12-05 |
+| 9 | T206 给 `labelTag` 加了**可选** `tagProps` 参数（`data-testid` / `aria-label`） | 章节树节点要在标签上挂 testid 与 aria-label，但**不能**在调用处再套一层 `<Tag>`（会渲染成「Tag 套 Tag」）。可选参数保证既有 **5 处** `labelTag` 调用点**零改动** | 2026-12-05 |
