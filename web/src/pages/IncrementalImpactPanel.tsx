@@ -15,6 +15,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import {
   fetchIncrementalImpact,
+  fetchNewDrafts,
   listBaselineFunctions,
   listChapters,
   reviewImpactEntities,
@@ -48,6 +49,12 @@ interface Props {
   analysis: IncrementalAnalysis
   /** 评审回写（普通成员及以上可用；访客看不到本面板）。 */
   canWrite: boolean
+  /**
+   * 「去处理」跳转（13.5 期 T210 / AC-332）：切到【结论总览 · 新增草稿】。
+   *
+   * Tab 是抽屉管的——面板只发事件，不自己改路由。
+   */
+  onGoToDrafts?: () => void
 }
 
 /** 跳数上限下拉：后端只接受 1~3（越界会钳制，前端不给越界选项）。 */
@@ -86,7 +93,11 @@ const FILTER_LABEL_COLOR: Record<string, string> = {
  * **空态按固定顺序判定**（spec §7.4 备注）：
  * 先判基线资产（没有可映射的实体，谈种子没有意义）→ 再判种子 → 最后判扩散结果。
  */
-export default function IncrementalImpactPanel({ analysis, canWrite }: Props) {
+export default function IncrementalImpactPanel({
+  analysis,
+  canWrite,
+  onGoToDrafts,
+}: Props) {
   const { message } = AntdApp.useApp()
   const projectId = analysis.project_id
   const analysisId = analysis.id
@@ -122,6 +133,14 @@ export default function IncrementalImpactPanel({ analysis, canWrite }: Props) {
    */
   const [focusPathKey, setFocusPathKey] = useState<string | null>(null)
 
+  /**
+   * 待处理草稿数（13.5 期 T210 / AC-332 / AC-334）。
+   *
+   * **复用既有端点** `GET /new-drafts?status=pending` 的 `total`：
+   * 只取 1 条（`page_size: 1`）就够拿总数，零新增端点。
+   */
+  const [draftCount, setDraftCount] = useState(0)
+
   /** 一次扫描（评审通过后也要重扫，所以抽出来）。 */
   const loadScan = useCallback(async () => {
     const scan = await fetchIncrementalImpact(projectId, analysisId, {
@@ -136,15 +155,18 @@ export default function IncrementalImpactPanel({ analysis, canWrite }: Props) {
     let cancelled = false
     void (async () => {
       try {
-        const [, functions, chapterTree] = await Promise.all([
+        const [, functions, chapterTree, drafts] = await Promise.all([
           loadScan(),
           listBaselineFunctions(projectId, { status: 'active', page_size: 1 }),
           // 章节树：13.5 期 T207 的树要显示标签与徽标，需要完整章节结构
           listChapters(projectId, analysis.document_id, analysis.document_version_id),
+          // T210：草稿计数复用既有端点，只取 1 条拿 total
+          fetchNewDrafts(projectId, analysisId, { status: 'pending', page_size: 1 }),
         ])
         if (cancelled) return
         setHasAssets(functions.total > 0)
         setChapters(chapterTree)
+        setDraftCount(drafts.total)
       } catch (error) {
         if (!cancelled) message.error(errorMessage(error))
       } finally {
@@ -154,7 +176,7 @@ export default function IncrementalImpactPanel({ analysis, canWrite }: Props) {
     return () => {
       cancelled = true
     }
-  }, [loadScan, projectId, message, analysis.document_id, analysis.document_version_id])
+  }, [loadScan, projectId, analysisId, message, analysis.document_id, analysis.document_version_id])
 
   // 用户改条件 → 重新扫描。loading 在事件里置位（effect 体内不同步 setState）
   function changeHops(value: number) {
@@ -561,7 +583,10 @@ export default function IncrementalImpactPanel({ analysis, canWrite }: Props) {
             </div>
           ) : null}
 
-          {filteredEntities.length || entities.length ? (
+          {/* T210：即使实体为空也要渲染实体表——空态文案要区分
+              「都没有」与「只是基线外新实体，见草稿面板」，
+              而这两种情形只能由表内的说明条 + 计数条说清楚。 */}
+          {emptyText ? null : (
             <ImpactEntityTable
               entities={filteredEntities}
               loading={loading}
@@ -572,8 +597,10 @@ export default function IncrementalImpactPanel({ analysis, canWrite }: Props) {
               onRowFocus={focusRow}
               titleMap={titleMap}
               chainMap={chainMap}
+              draftCount={draftCount}
+              onGoToDrafts={onGoToDrafts}
             />
-          ) : null}
+          )}
         </>
       )}
     </Space>

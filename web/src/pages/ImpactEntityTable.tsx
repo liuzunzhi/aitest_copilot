@@ -1,4 +1,4 @@
-import { Button, Popover, Space, Table, Tooltip, Typography } from 'antd'
+import { Alert, Button, Popover, Space, Table, Tooltip, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import type { TableRowSelection } from 'antd/es/table/interface'
 import type { HTMLAttributes } from 'react'
@@ -55,6 +55,20 @@ interface Props {
    * `via_chapters` 的原始两段 id，并把裸 id 放进 `title` 属性供排障。
    */
   chainMap?: Map<number, number[] | null>
+  /**
+   * 待处理的「基线外新实体」草稿数（13.5 期 T210 / AC-332）。
+   *
+   * 数据来自**既有** `GET /new-drafts?status=pending` 的 `total`，
+   * 本组件只负责展示，不自己拉——面板已经有一份扫描数据，
+   * 再拉一次会让「哪个数才是准的」说不清。
+   */
+  draftCount?: number
+  /**
+   * 「去处理」：把跳转请求上抛（切到【结论总览 · 新增草稿】）。
+   *
+   * **跳转本身在抽屉里**（Tab 受控后由 T211 接入）；本组件只发事件。
+   */
+  onGoToDrafts?: () => void
 }
 
 /**
@@ -118,6 +132,8 @@ export default function ImpactEntityTable({
   onRowFocus,
   titleMap,
   chainMap,
+  draftCount = 0,
+  onGoToDrafts,
 }: Props) {
   const [selectedKeys, setSelectedKeys] = useState<string[]>([])
   // 忽略集合只在前端生效：`Set` 放 state 里必须换新实例才会触发渲染
@@ -390,8 +406,43 @@ export default function ImpactEntityTable({
     },
   ]
 
+  /**
+   * 空态文案（13.5 期 T210 / AC-332）。
+   *
+   * **三种情形分开说**：
+   * - 有实体但被筛掉了 → 这是筛选结果，不是「没识别出」；
+   * - 真没有实体、但有草稿 → 指路到草稿面板；
+   * - 两者都没有 → 明确说「都没识别出」。
+   */
+  const emptyText = useMemo(() => {
+    if (entities.length > 0) return '当前筛选条件下没有匹配的受影响实体'
+    return draftCount > 0
+      ? '基线外新实体见新增草稿面板'
+      : '本次未识别出变更实体，也未识别出基线外新实体'
+  }, [entities.length, draftCount])
+
   return (
     <div data-testid="impact-entities-section">
+      {/* AC-332：先解释「这张表为什么没有 new」，再给出路（可点计数条） */}
+      <Alert
+        type="info"
+        showIcon
+        style={{ marginBottom: 8 }}
+        data-testid="impact-entity-scope-hint"
+        message="本表只含基线内实体（变更 / 受影响 / 未变更）。基线外新实体在【结论总览 · 新增草稿】面板，需人工采纳后才进入基线。"
+      />
+      <Typography.Link
+        data-testid="impact-draft-count"
+        disabled={draftCount === 0}
+        style={{ display: 'inline-block', marginBottom: 8 }}
+        onClick={() => {
+          if (draftCount > 0) onGoToDrafts?.()
+        }}
+      >
+        {draftCount > 0
+          ? `本次识别出 ${draftCount} 个基线外新实体 → 去处理`
+          : '本次未识别出基线外新实体'}
+      </Typography.Link>
       <Space wrap style={{ marginBottom: 8 }}>
         <Typography.Text strong>受影响实体（{rows.length}）</Typography.Text>
         <Typography.Text type="secondary">已选 {activeKeys.length} 条</Typography.Text>
@@ -452,7 +503,7 @@ export default function ImpactEntityTable({
             style: { cursor: onRowFocus ? 'pointer' : undefined },
           }) as HTMLAttributes<HTMLElement>
         }
-        locale={{ emptyText: '没有受影响实体' }}
+        locale={{ emptyText }}
       />
     </div>
   )
