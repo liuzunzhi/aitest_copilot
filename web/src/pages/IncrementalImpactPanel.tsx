@@ -41,6 +41,7 @@ import {
 import {
   buildChapterIndex,
   buildTitleMap,
+  filterAutoSeedIds,
   filterEntitiesByLabels,
   findChapterParentChain,
 } from './impactChapterIndex'
@@ -510,7 +511,13 @@ export default function IncrementalImpactPanel({
       </div>
 
       <Space wrap size={12}>
-        <Typography.Text strong>手动补充种子章节</Typography.Text>
+        <Space direction="vertical" size={2}>
+          <Typography.Text strong>章节与派生标签</Typography.Text>
+          {/* 勾选语义必须在**动手之前**讲清：勾选不是「打标签」，是「补种子」 */}
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            勾选章节 = 把它加入本次扫描的种子（优先于自动识别）；取消勾选即恢复自动结果。
+          </Typography.Text>
+        </Space>
         <div style={{ minWidth: 320, maxHeight: 260, overflow: 'auto' }}>
           <ImpactChapterTree
             chapters={chapters}
@@ -520,7 +527,8 @@ export default function IncrementalImpactPanel({
             onSelect={focusChapter}
             checkable
             checkedKeys={manualChapterIds}
-            onCheck={(ids) => changeManualChapters(ids)}
+            // 自动种子不能被手动补充覆盖；勾父级时的**级联**也在这里兜住。
+            onCheck={(ids) => changeManualChapters(filterAutoSeedIds(ids, aggregateMap))}
             activeLabels={activeLabels}
           />
         </div>

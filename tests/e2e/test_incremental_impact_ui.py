@@ -219,6 +219,10 @@ def test_ac_313_impact_tabs_and_entity_list_ui(
     admin_page.get_by_test_id("incremental-tab-impact").click()
     expect(admin_page.get_by_test_id("impact-panel")).to_be_visible()
     expect(admin_page.get_by_test_id("impact-chapter-tree")).to_be_visible()
+    # 13.5.1 修复：节点标题必须用章节树自带标题，不能退化成「章节 #id」
+    expect(admin_page.get_by_test_id("impact-chapter-tree")).not_to_contain_text(
+        "章节 #"
+    )
     expect(admin_page.get_by_test_id("impact-seed-summary")).to_contain_text(
         "结论 1 个"
     )

@@ -24,10 +24,12 @@ import {
   buildChapterIndex,
   buildTitleMap,
   computeVisibleChapters,
+  filterAutoSeedIds,
   filterEntitiesByLabels,
   findChapterParentChain,
   traceChain,
 } from '../src/pages/impactChapterIndex.ts'
+import type { ChapterAggregate } from '../src/pages/impactChapterIndex.ts'
 import type {
   Chapter,
   ImpactEntity,
@@ -37,7 +39,7 @@ import type {
 } from '../src/api/index.ts'
 
 /** 期望执行的用例条数（少一条即报错，防「解析出 0 条 = 通过」）。 */
-const EXPECTED_CASES = 41
+const EXPECTED_CASES = 43
 
 let passed = 0
 
@@ -494,6 +496,44 @@ check('多标签是 AND 关系（同一实体要同时满足）', () => {
 check('不匹配的标签过滤掉全部', () => {
   const rows = [entity(1, 'changed', 1)]
   assert.equal(filterEntitiesByLabels(rows, ['new']).length, 0)
+})
+
+// ------------------------------------------------------- filterAutoSeedIds
+
+function aggregateOf(
+  chapterId: number,
+  seedSource: ChapterAggregate['seedSource'],
+): ChapterAggregate {
+  return {
+    chapterId,
+    title: `章节 ${chapterId}`,
+    labels: [],
+    seedSource,
+    hops: seedSource ? 0 : 1,
+    strength: null,
+    chain: null,
+  }
+}
+
+console.log('--- filterAutoSeedIds ---')
+
+check('自动种子（analysis / draft）被过滤掉', () => {
+  const map = new Map<number, ChapterAggregate>([
+    [1, aggregateOf(1, 'analysis')],
+    [2, aggregateOf(2, 'draft')],
+  ])
+  assert.deepEqual(filterAutoSeedIds([1, 2], map), [])
+})
+
+check('manual / history / 非种子章节保留', () => {
+  const map = new Map<number, ChapterAggregate>([
+    [1, aggregateOf(1, 'analysis')],
+    [2, aggregateOf(2, 'manual')],
+    [3, aggregateOf(3, 'history')],
+    [4, aggregateOf(4, null)],
+  ])
+  // 99 不在索引里（极端输入）也不能被误删
+  assert.deepEqual(filterAutoSeedIds([1, 2, 3, 4, 99], map), [2, 3, 4, 99])
 })
 
 // ----------------------------------------------------------------- 收尾

@@ -346,3 +346,23 @@ export function buildChapterIndex(
 
   return index
 }
+
+/**
+ * 过滤掉「已被自动识别为种子」的章节 id（13.5.1）。
+ *
+ * **为什么需要这一步**：`analysis` / `draft` 通道进来的种子，用户再手动勾选
+ * 只会让后端按 `manual > analysis` 把来源角标覆盖成「手动补充」——没有功能收益。
+ * 树节点虽然加了 `disableCheckbox`，但 antd 勾父级时仍可能**级联**带上子节点，
+ * 所以在提交给后端之前再兜一层。
+ *
+ * `history` 种子**不拦**：它只在打开「含历史分析」时出现，用户可能想把它固定下来。
+ */
+export function filterAutoSeedIds(
+  chapterIds: number[],
+  aggregateMap: Map<number, ChapterAggregate>,
+): number[] {
+  return chapterIds.filter((chapterId) => {
+    const source = aggregateMap.get(chapterId)?.seedSource
+    return source !== 'analysis' && source !== 'draft'
+  })
+}

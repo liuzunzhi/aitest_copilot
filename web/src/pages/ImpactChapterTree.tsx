@@ -41,6 +41,7 @@ function toTreeData(
   chapters: Chapter[],
   aggregateMap: Map<number, ChapterAggregate>,
   visible: Map<number, boolean>,
+  checkedSet: Set<number>,
 ): DataNode[] {
   const build = (nodes: Chapter[]): DataNode[] =>
     nodes
@@ -48,11 +49,23 @@ function toTreeData(
       .map((node) => {
         const aggregate = aggregateMap.get(node.id)
         const children = build(node.children ?? [])
+        // 自动种子（analysis / draft）**不允许再手动勾选**：
+        // manual 的优先级只会把来源角标覆盖成「手动补充」，没有功能收益。
+        // 例外：已经被勾上的（理论只在切换代码前存在）仍可取消，避免勾不回来。
+        const autoSeed =
+          aggregate?.seedSource === 'analysis' || aggregate?.seedSource === 'draft'
+        const locked = autoSeed && !checkedSet.has(node.id)
         return {
           key: node.id,
           title: (
-            <NodeTitle chapterId={node.id} aggregate={aggregate} />
+            <NodeTitle
+              chapterId={node.id}
+              chapterTitle={node.title}
+              aggregate={aggregate}
+              locked={locked}
+            />
           ),
+          disableCheckbox: locked,
           children: children.length ? children : undefined,
         }
       })
@@ -62,24 +75,33 @@ function toTreeData(
 /**
  * 节点标题：`[标题] [实体标签组] [波及徽标] [种子来源角标]`。
  *
+ * **标题优先用章节树自带的 `chapterTitle`**（13.5.1 修复）：
+ * 聚合索引里的 `title` 只收录种子与路径终点，其他章节会是空串——
+ * 之前优先读索引，导致大量章节退化成 `章节 #id`。
+ *
  * **写成返回 JSX 的普通函数，不是组件**：本文件只导出默认组件，
  * 不导出其他组件——`react/only-export-components` 才不会报 warning
  * （12.8 期 `baselineTreeNodes.tsx` 踩过这个坑）。
  */
 function NodeTitle({
   chapterId,
+  chapterTitle,
   aggregate,
+  locked,
 }: {
   chapterId: number
+  chapterTitle: string
   aggregate: ChapterAggregate | undefined
+  locked: boolean
 }) {
   const labels = aggregate?.labels ?? []
   const isSeed = aggregate?.seedSource != null
   const hops = aggregate?.hops ?? 0
+  const title = chapterTitle?.trim() || aggregate?.title || `章节 #${chapterId}`
 
-  return (
+  const content = (
     <Space size={4} wrap data-testid={`impact-chapter-tree-node-${chapterId}`}>
-      <Typography.Text>{aggregate?.title || `章节 #${chapterId}`}</Typography.Text>
+      <Typography.Text>{title}</Typography.Text>
 
       {/* 实体标签组：该章节下命中实体的标签（派生展示，不可改） */}
       {labels.map((label) => (
@@ -120,6 +142,15 @@ function NodeTitle({
       ) : null}
     </Space>
   )
+
+  // 自动种子被锁勾选：悬停标题说明原因，否则用户只会看到「灰掉的框」
+  return locked ? (
+    <Tooltip title="该章节已自动识别为种子，无需手动补充">
+      {content}
+    </Tooltip>
+  ) : (
+    content
+  )
 }
 
 /**
@@ -150,8 +181,14 @@ export default function ImpactChapterTree({
   )
 
   const treeData = useMemo(
-    () => toTreeData(chapters, aggregateMap, visible),
-    [chapters, aggregateMap, visible],
+    () =>
+      toTreeData(
+        chapters,
+        aggregateMap,
+        visible,
+        new Set(checkedKeys),
+      ),
+    [chapters, aggregateMap, visible, checkedKeys],
   )
 
   if (!treeData.length) {
