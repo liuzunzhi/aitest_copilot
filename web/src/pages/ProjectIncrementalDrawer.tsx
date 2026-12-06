@@ -9,7 +9,7 @@ import {
   Typography,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 
 import { fetchChangedEntities } from '../api'
 import type {
@@ -149,6 +149,9 @@ function ChangedEntitySection({
   )
 }
 
+/** 抽屉内的两个 Tab（13.5 期 T211：物理顺序与默认落点解耦）。 */
+type DrawerTabKey = 'overview' | 'impact'
+
 /** 一次分析的详情抽屉：结论总览 + 变更波及分析两个 Tab。 */
 export default function ProjectIncrementalDrawer({
   open,
@@ -160,6 +163,59 @@ export default function ProjectIncrementalDrawer({
   onClose,
   onRefresh,
 }: Props) {
+  const analysisId = analysis?.id ?? null
+
+  /**
+   * Tab 受控状态（13.5 期 T211）。
+   *
+   * **带上 analysisId**：换一条分析记录时不需要 effect 复位——
+   * 记录变了就视为没选过，自动落回「结论总览」（spec §3.7 默认落点不变）。
+   */
+  const [tabState, setTabState] = useState<{
+    analysisId: number | null
+    key: DrawerTabKey
+  }>({ analysisId: null, key: 'overview' })
+  const activeTab: DrawerTabKey =
+    analysisId !== null && tabState.analysisId === analysisId
+      ? tabState.key
+      : 'overview'
+
+  /**
+   * 波及分析的统计（**只承载引导条要的波及实体数 + 草稿数**）。
+   *
+   * 同 Tab 的「待裁决冲突数」走独立状态（评审 P1-4），不混进这里。
+   */
+  const [impactStats, setImpactStats] = useState<{
+    analysisId: number
+    entityCount: number
+    draftCount: number
+  } | null>(null)
+  const [pendingConflictCount, setPendingConflictCount] = useState(0)
+
+  const currentImpactStats =
+    analysisId !== null && impactStats?.analysisId === analysisId
+      ? impactStats
+      : null
+
+  const switchTab = useCallback((key: DrawerTabKey) => {
+    setTabState((current) => ({
+      analysisId: analysisId ?? current.analysisId,
+      key,
+    }))
+  }, [analysisId])
+
+  const handleStatsChange = useCallback(
+    (stats: { entityCount: number; draftCount: number }) => {
+      if (analysisId === null) return
+      setImpactStats({ analysisId, ...stats })
+    },
+    [analysisId],
+  )
+
+  const handlePendingCountChange = useCallback((count: number) => {
+    setPendingConflictCount(count)
+  }, [])
+
   const conclusionColumns: ColumnsType<IncrementalConclusion> = [
     { title: '章节', dataIndex: 'chapter_title' },
     {
@@ -220,6 +276,30 @@ export default function ProjectIncrementalDrawer({
 
   const overviewTab = analysis ? (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
+      {/* 引导条（13.5 期 T211 / D2 拍板）：放在【结论总览】Tab 顶部，
+          不做抽屉全局横幅——它是「这一页该怎么看」的提示。 */}
+      <Alert
+        type="info"
+        showIcon
+        data-testid="impact-overview-guide"
+        message="建议先确认波及范围，再看产出"
+        description={
+          <Space direction="vertical" size={2}>
+            <span data-testid="impact-overview-guide-numbers">
+              波及实体 {currentImpactStats ? `${currentImpactStats.entityCount} 个` : '—'} ·
+              待处理草稿 {currentImpactStats ? `${currentImpactStats.draftCount} 个` : '—'} ·
+              待裁决冲突 {pendingConflictCount} 条
+              {currentImpactStats || isGuest
+                ? null
+                : '（打开 ① 变更波及分析后自动更新）'}
+            </span>
+            <span>
+              变更实体清单 / 新增草稿 / 局部结论由第一遍分析<Typography.Text strong>自动产出</Typography.Text>
+              ；第二遍裁决与「应用产出」需要你<Typography.Text strong>点按钮触发</Typography.Text>。
+            </span>
+          </Space>
+        }
+      />
       <Descriptions size="small" column={2} bordered>
         <Descriptions.Item label="状态">{statusTag(analysis.status)}</Descriptions.Item>
         <Descriptions.Item label="切分粒度">
@@ -366,6 +446,7 @@ export default function ProjectIncrementalDrawer({
         analysis={analysis}
         canWrite={canWrite}
         onChanged={onRefresh}
+        onPendingCountChange={handlePendingCountChange}
       />
 
       <IncrementalApply
@@ -377,25 +458,43 @@ export default function ProjectIncrementalDrawer({
     </Space>
   ) : null
 
+  /**
+   * Tab 物理顺序：**变更波及分析在前**（13.5 期 T211 / AC-333）。
+   *
+   * **默认落点仍是「结论总览」**（`activeTab` 初值 + 记录切换复位规则），
+   * 顺序只表达「建议先看哪一步」，不改用户落点——5 个既有 e2e 都盯着
+   * `incremental-conclusion-table`，换落点会让它们全部失效。
+   */
   const tabItems = analysis
     ? [
-        {
-          key: 'overview',
-          label: <span data-testid="incremental-tab-overview">结论总览</span>,
-          children: overviewTab,
-        },
         // 访客不渲染波及分析：这些端点对访客一律 403（spec §3.6）
         ...(isGuest
           ? []
           : [
               {
                 key: 'impact',
-                label: <span data-testid="incremental-tab-impact">变更波及分析</span>,
+                label: (
+                  <span data-testid="incremental-tab-impact">① 变更波及分析</span>
+                ),
                 children: (
-                  <IncrementalImpactPanel analysis={analysis} canWrite />
+                  <IncrementalImpactPanel
+                    analysis={analysis}
+                    canWrite
+                    onStatsChange={handleStatsChange}
+                    onGoToDrafts={() => switchTab('overview')}
+                  />
                 ),
               },
             ]),
+        {
+          key: 'overview',
+          label: (
+            <span data-testid="incremental-tab-overview">
+              {isGuest ? '结论总览与产出' : '② 结论总览与产出'}
+            </span>
+          ),
+          children: overviewTab,
+        },
       ]
     : []
 
@@ -409,7 +508,8 @@ export default function ProjectIncrementalDrawer({
     >
       {analysis ? (
         <Tabs
-          defaultActiveKey="overview"
+          activeKey={activeTab}
+          onChange={(key) => switchTab(key as DrawerTabKey)}
           items={tabItems}
           data-testid="incremental-drawer-tabs"
         />

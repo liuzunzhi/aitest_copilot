@@ -31,7 +31,7 @@ function applyStatusTag(status: ApplyResult['apply_status']) {
 
 /** 产出区块：状态 + 触发 + 产出标签表 + 「结论已全部撤销」提示。 */
 export default function IncrementalApply({ projectId, analysis, canWrite, onChanged }: Props) {
-  const { message } = AntdApp.useApp()
+  const { message, modal } = AntdApp.useApp()
   const [result, setResult] = useState<ApplyResult | null>(null)
   const [loading, setLoading] = useState(false)
   const [applying, setApplying] = useState(false)
@@ -54,6 +54,29 @@ export default function IncrementalApply({ projectId, analysis, canWrite, onChan
 
   const stats = result?.apply_stats
   const canTrigger = canWrite && analysis.second_pass_status === 'succeeded'
+
+  /**
+   * 二次确认（13.5 期 T211 / AC-333 / plan §2.8）。
+   *
+   * **恒显、只提醒、不阻断**：本期没有任何载体记录「本轮是否已评审过」，
+   * 所以文案写成「无论评审与否都成立」的形态，不做状态判断。
+   */
+  function confirmThenTrigger() {
+    modal.confirm({
+      title: '确认应用产出？',
+      content: (
+        <div data-testid="impact-apply-confirm">
+          直接产出将只应用第二遍的裁决结果（
+          <Typography.Text strong>不包含图谱扩散出的受影响实体</Typography.Text>
+          ）。若你已在【变更波及分析】确认过波及范围，可先执行评审回写。确定继续？
+        </div>
+      ),
+      okText: '继续产出',
+      cancelText: '取消',
+      // 返回 Promise：请求期间弹窗保持 loading，不会重复点
+      onOk: () => trigger(),
+    })
+  }
 
   async function trigger() {
     setApplying(true)
@@ -141,7 +164,7 @@ export default function IncrementalApply({ projectId, analysis, canWrite, onChan
               size="small"
               loading={applying}
               data-testid="incremental-apply-btn"
-              onClick={trigger}
+              onClick={confirmThenTrigger}
             >
               {result?.apply_status ? '重跑产出' : '应用产出'}
             </Button>

@@ -55,6 +55,13 @@ interface Props {
    * Tab 是抽屉管的——面板只发事件，不自己改路由。
    */
   onGoToDrafts?: () => void
+  /**
+   * 扫描统计上报（13.5 期 T211 / plan §2.7 决策 A）。
+   *
+   * 引导条在【结论总览】Tab，只有抽屉能同时看到两边；
+   * 实体数与草稿数都从这里交出去，**抽屉不再单独发扫描 / 草稿请求**。
+   */
+  onStatsChange?: (stats: { entityCount: number; draftCount: number }) => void
 }
 
 /** 跳数上限下拉：后端只接受 1~3（越界会钳制，前端不给越界选项）。 */
@@ -97,6 +104,7 @@ export default function IncrementalImpactPanel({
   analysis,
   canWrite,
   onGoToDrafts,
+  onStatsChange,
 }: Props) {
   const { message } = AntdApp.useApp()
   const projectId = analysis.project_id
@@ -336,6 +344,17 @@ export default function IncrementalImpactPanel({
     }
     return map
   }, [aggregateMap])
+
+  /**
+   * 把「波及实体数 + 待处理草稿数」上报给抽屉的引导条（13.5 期 T211）。
+   *
+   * **草稿数一并上报**：T210 已在这个面板里取过 `GET /new-drafts` 的 `total`，
+   * 让抽屉再发一次同样的请求既重复又可能两个数不一致。
+   */
+  useEffect(() => {
+    if (!data) return
+    onStatsChange?.({ entityCount: data.stats.entity_count, draftCount })
+  }, [data, draftCount, onStatsChange])
 
   /** 按标签筛选后的实体（**AND 关系**；未筛选时原样返回）。 */
   const filteredEntities = useMemo(

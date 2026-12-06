@@ -30,6 +30,13 @@ interface Props {
   canWrite: boolean
   /** 父组件刷新分析详情用。 */
   onChanged: () => void
+  /**
+   * 待裁决冲突数上报（13.5 期 T211 / 评审 P1-4）。
+   *
+   * 本组件与引导条**同在【结论总览】Tab**，数字经独立回调交给抽屉，
+   * **不混入跨 Tab 的 `impactStats`**。
+   */
+  onPendingCountChange?: (count: number) => void
 }
 
 const LABEL_OPTIONS = [
@@ -39,7 +46,13 @@ const LABEL_OPTIONS = [
 ]
 
 /** 第二遍区块：状态 + 触发 + 裁决表 + 冲突队列（确认 / 驳回）。 */
-export default function IncrementalSecondPass({ projectId, analysis, canWrite, onChanged }: Props) {
+export default function IncrementalSecondPass({
+  projectId,
+  analysis,
+  canWrite,
+  onChanged,
+  onPendingCountChange,
+}: Props) {
   const { message } = AntdApp.useApp()
   const [decisions, setDecisions] = useState<IncrementalDecision[]>([])
   const [conflicts, setConflicts] = useState<IncrementalConflict[]>([])
@@ -71,6 +84,11 @@ export default function IncrementalSecondPass({ projectId, analysis, canWrite, o
 
   const stats = analysis.second_pass_stats
   const pendingCount = conflicts.filter((item) => item.status === 'pending').length
+
+  // 待裁决冲突数交给抽屉的引导条（T211）：裁决 / 刷新后数字跟着变
+  useEffect(() => {
+    onPendingCountChange?.(pendingCount)
+  }, [pendingCount, onPendingCountChange])
   // 有待裁决冲突时禁止重跑（后端也会 409）
   const blocked = pendingCount > 0
   const canTrigger = canWrite && analysis.status === 'succeeded'
