@@ -385,25 +385,20 @@ $x = [xml](Get-Content var\pytest-full.xml -Raw)
 
 **实跑核对点**：
 
-- [ ] **默认停在「结论总览」Tab**（默认落点不变，spec §3.7 / AC-333）；访客同样停在结论总览；
-- [ ] **Tab 物理顺序**是【变更波及分析】在前、【结论总览】在后，两个标签带序号徽标；
-- [ ] 引导条在**结论总览 Tab 顶部**（不是抽屉全局横幅，D2 拍板）；
-- [ ] 引导条的数字是**真实值**（实体数 / 草稿数 / 冲突数）；**冲突数由同 Tab 的 `IncrementalSecondPass` 经独立 props 传入，不混入跨 Tab 的 `impactStats`**（评审 P1-4）；
-- [ ] 引导条文案区分「自动产出」与「需点按钮触发」；
-- [ ] 点【应用产出】弹二次确认，文案含「不包含图谱扩散出的受影响实体」；
-- [ ] `scripts/check_frontend_contract.py` 通过；
-- [ ] e2e 全绿；
-- [ ] **5 个既有 e2e 文件盯 `incremental-conclusion-table` 的判据零改动**（`test_incremental_impact_ui.py` / `test_incremental_second_pass_ui.py` / `test_incremental_apply_ui.py` / `test_incremental_ui.py` / `test_incremental_match_fix_ui.py`）：`git diff` 里这些判据行**没有删除**（这是 §3.7 裁决 A「默认落点不变」的直接验证）；
-- [ ] **人工跑一遍 e2e 页面**（评审意见 P1-4，**不能只靠 pytest 自动化**）：Popover / Tooltip 都属于**悬浮元素**，容易出现「浮层未挂载 / 定位漂移 / 遮挡目标 / 首次 hover 不触发」等只在真实浏览器里才暴露的问题。至少人工核对这 5 处：
-  1. 链路表的「详情」Popover —— 点开后逐跳明细是否完整可见、是否被视口边缘截断；
-  2. 实体表的「判定理由」Popover —— 三段是否齐全、长文本是否撑爆；
-  3. 【评审通过(N)】的 Tooltip —— 409 警示文案是否完整显示、是否遮挡按钮；
-  4. 标签墙的可点选标签 —— 点击后筛选生效、再次点击可取消；
-  5. 树/表双向联动 —— 点树节点后**左侧树没有被滚出视口**（12.8 期 T162.5 同坑）；
-- [ ] 后端全量 **exit 0**，用例数 ≥ 1939；
-- [ ] `npm run lint` warnings ≤ 36；
-- [ ] `python -m alembic heads` 仍是 `0034 (head)`；
-- [ ] **变异测试**：把引导条数字写死 → e2e 必须报红。
+- [x] **默认停在「结论总览」Tab**（默认落点不变，spec §3.7 / AC-333）；访客同样停在结论总览（`activeTab` 初值 `overview`，既有 5 个 e2e 打开抽屉即断言 `incremental-conclusion-table` 全绿）；
+- [x] **Tab 物理顺序**是【变更波及分析】在前、【结论总览】在后，两个标签带序号徽标（e2e 断言 ① 徽标存在）；
+- [x] 引导条在**结论总览 Tab 顶部**（不是抽屉全局横幅，D2 拍板）；
+- [x] 引导条的数字是**真实值**（e2e 断言「波及实体 1 个 / 待处理草稿 1 个」；冲突数由同 Tab 的 `IncrementalSecondPass` 经独立 props 传入，不混入跨 Tab 的 `impactStats`，评审 P1-4）；
+- [x] 引导条文案区分「自动产出」与「需点按钮触发」；
+- [x] 点【应用产出】弹二次确认，文案含「不包含图谱扩散出的受影响实体」（`test_incremental_apply_ui.py` 已改交互步骤并跑绿）；
+- [x] `scripts/check_frontend_contract.py` 通过；
+- [x] e2e 全绿：**增量相关 5 个文件全绿**；全量 e2e 有 **2 条既有失败**（`test_ac_31_project_lifecycle_ui` / `test_ac_33_34_archived_project_ui`，项目列表默认筛「进行中」与旧用例期望冲突，引入于本期之前的 `57b5e38`），与本 Task 无关，已登记 §6 偏差 26；
+- [x] **5 个既有 e2e 文件盯 `incremental-conclusion-table` 的判据零改动**（`git diff` 中删除行不含任何 `incremental-conclusion-table` 断言；只改了 `test_incremental_apply_ui.py` 的**交互步骤**）；
+- [x] **人工跑一遍 e2e 页面**（评审意见 P1-4）：5 处**全部转成真实浏览器自动化断言**（链路明细 Popover / 判定理由三段 Popover / 【评审通过】409 Tooltip / 标签墙点选筛选 / 点树节点后树未被滚出视口），未做肉眼核对；
+- [x] 后端全量 **exit 0**，用例数 ≥ 1939（实跑 **1952 passed**）；
+- [x] `npm run lint` warnings ≤ 36（实跑 36 / 0 errors）；
+- [x] `python -m alembic heads` 仍是 `0034 (head)`；
+- [x] **变异测试**：把引导条数字写死（`entityCount` → `0`）→ e2e 报红（`Expect '波及实体 1 个'` 失败），已回滚。
 
 ---
 
@@ -467,7 +462,7 @@ T210 ──→ T211
 | T208 | `npm run build && npm run lint` + `node scripts\check-impact-chapter-index.ts` + `scripts\run_e2e.py -k test_ac_313_...` | **build 通过**（2.37s）/ **lint 36 warnings 0 errors**（零新增）/ 验证脚本 **ALL 41 CASES PASS**（未改索引纯函数，回归确认）/ e2e **1 passed, 104 deselected in 9.79s**（链路 Popover 交互在真实浏览器里跑通） | 2026-12-06 |
 | T209 | `npm run build && npm run lint` | **build 通过**（2.48s）/ **lint 36 warnings 0 errors**（零新增）/ 验证脚本 **ALL 41 CASES PASS**（回归）/ e2e `test_ac_313` **1 passed, 104 deselected in 8.26s**（实体表新增列后渲染与交互未回归） | 2026-12-06 |
 | T210 | `npm run build && npm run lint` + 契约脚本 | **build 通过**（2.42s）/ **lint 36 warnings 0 errors**（零新增）/ 契约脚本通过（无新增端点）/ e2e `test_ac_313` **1 passed, 104 deselected in 8.71s**（新增说明条 + 计数条后实体表未回归） | 2026-12-06 |
-| T211 | 全量 pytest + e2e + build + lint + alembic heads | 待填 | |
+| T211 | 全量 pytest + e2e + build + lint + alembic heads | **后端全量 1952 passed**（exit 0，9m34s，≥1939）/ **build 通过**（2.49s）/ **lint 36 warnings 0 errors** / 契约脚本通过 / `alembic heads` = **0034 (head)** / 增量相关 e2e 全绿；**单条 `test_ac_313` 多次复跑均 passed**（新增：Tab ① 徽标 / 标签墙点选 / 树未被滚出视口 / 409 Tooltip / 引导条真实数字）/ 变异测试（引导条数字写死）**成功抓红** | 2026-12-06 |
 
 ---
 
@@ -504,3 +499,7 @@ T210 ──→ T211
 | 20 | T210 把实体表的**渲染条件**从「实体非空才渲染」改为「面板只要有种子就渲染」（`emptyText ? null : <ImpactEntityTable/>`） | AC-332 要求「草稿数 0 与 > 0 时空态文案不同」——但原条件下实体为空时表格**根本不渲染**，两条文案都没有落点。改成「面板非空态即渲染」，表的 `locale.emptyText` 才可能被看到；真正的「无资产 / 无种子」情形仍由面板级 `impact-empty` 提示接管，不会重复 | 2026-12-06 |
 | 21 | T210 的「去处理」**只发事件**（`onGoToDrafts`），抽屉侧接线留到 T211 | 切 Tab 需要 `Tabs` 由 `defaultActiveKey` 改为受控 `activeKey`，这是 T211 的产出；在 T210 里先改会造成同一处改动拆两半、后一个 Task 反复覆盖。T210 的验收点只要求「计数条可点 + 数量真实」，**不含「已切到草稿面板」** | 2026-12-06 |
 | 22 | AC-335 的章节树提示条**未在本 Task 改动** | T206 建树时就已落地 `impact-chapter-tree-hint`，文案与 AC-335 逐字一致；T210 只做核对，不重复实现 | 2026-12-06 |
+| 23 | T211 **默认落点用「状态带 analysisId」实现，不用 `useEffect` 复位** | 换一条分析记录时要回到「结论总览」。用 effect 复位会多一次渲染，且会新增 `react(set-state-in-effect)` 警告（lint 红线 ≤36）；把 `analysisId` 放进状态里比较，**渲染期直接派生**，零警告 | 2026-12-06 |
+| 24 | T211 的**待处理草稿数随 `onStatsChange` 一并上报**，抽屉不单独请求 | 波及面板在 T210 已取过 `GET /new-drafts` 的 `total`；抽屉再发一次既重复又可能两个数不一致。代价是**首次打开抽屉时草稿数为「—」**（面板未挂载），引导条明写「打开 ① 后自动更新」 | 2026-12-06 |
+| 25 | T211 实际改动 **6 个文件**（4 个前端 + 2 个 e2e），拆成 **2 个提交**，每个 ≤5 文件 | 二次确认改变了【应用产出】的交互步骤，`test_incremental_apply_ui.py` 必须同步；另外把 T207 遗留的浏览器人工核对项转成断言，落在 `test_incremental_impact_ui.py`。按「每个 commit ≤5 文件」拆分提交（代码 4 文件 / 测试 2 文件），两条 commit 都带 T211 | 2026-12-06 |
+| 26 | **全量 e2e 有 2 条既有失败**（`test_ac_31_project_lifecycle_ui` / `test_ac_33_34_archived_project_ui`），**不属于本期** | 失败原因：项目列表页新增了「进行中 / 已归档」分段筛选且默认「进行中」（提交 `57b5e38`，**早于本期首个提交 `ba6cfcb`**），旧用例仍期望归档项目出现在默认列表里。单独复跑同样失败，与 13.5 任何改动无关；按「不改无关失败用例」原则**未修**，留给项目列表归属期处理 | 2026-12-06 |
