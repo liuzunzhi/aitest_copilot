@@ -1,10 +1,10 @@
-import { Button, Space, Table, Tooltip, Typography } from 'antd'
+import { Button, Popover, Space, Table, Tooltip, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import type { TableRowSelection } from 'antd/es/table/interface'
 import type { HTMLAttributes } from 'react'
 import { useMemo, useState } from 'react'
 
-import type { ImpactEntity } from '../api'
+import type { BaselineContent, ImpactEntity } from '../api'
 import {
   impactEntitySourceTag,
   labelTag,
@@ -71,6 +71,31 @@ const DUPLICATE_LABEL_HINT =
 
 function rowKeyOf(row: ImpactEntity): string {
   return `${row.target_type}-${row.target_id}`
+}
+
+/**
+ * 「基线原有内容」四段的显示顺序与中文名（AC-331）。
+ *
+ * 顺序按用户理解实体的自然顺序排：先看是什么 → 看界面 → 看限制 → 看预期。
+ */
+const BASELINE_FIELD_LABELS: { key: keyof BaselineContent; label: string }[] = [
+  { key: 'description', label: '功能描述' },
+  { key: 'ui_elements', label: 'UI 元素' },
+  { key: 'constraints', label: '约束条件' },
+  { key: 'expected_results', label: '预期结果' },
+]
+
+/**
+ * 章节 id → 可读标题（AC-330）。
+ *
+ * **查不到才降级 `章节 #id`**——裸 id 不作主文案，但排障时要能拿到，
+ * 所以调用方仍会把原始 id 放进 tooltip。
+ */
+function chapterTitlesOf(ids: number[], titleMap?: Map<number, string>): string[] {
+  return ids.map((id) => {
+    const title = titleMap?.get(id)
+    return title && title.trim() ? title : `章节 #${id}`
+  })
 }
 
 /**
@@ -232,15 +257,115 @@ export default function ImpactEntityTable({
       title: '溯源章节路径',
       key: 'via',
       width: 210,
-      // 章节 id 只在 tooltip 里（12.10 期起的「不许显示裸 ID」口径）
-      render: (_, row) => (
-        <Tooltip title={`#${row.via_chapters.join('→')}`}>
-          <Typography.Text>
-            {row.hops === 0 ? '种子章节' : `第 ${row.hops} 跳`}
-            {row.chapter_title ? ` · ${row.chapter_title}` : ''}
-          </Typography.Text>
-        </Tooltip>
-      ),
+      /**
+       * **可读章节名链**（13.5 期 T209 / AC-330）。
+       *
+       * 裸 id 只留在 tooltip 里（12.10 期起的「不许显示裸 ID」口径）：
+       * 悬停看到的是同一份可读链 + 原始 id 行，排障仍能拿到。
+       */
+      render: (_, row) => {
+        const titles = chapterTitlesOf(row.via_chapters, titleMap)
+        const text =
+          row.hops === 0
+            ? `种子章节 · ${titles[0] ?? '—'}`
+            : `第 ${row.hops} 跳 · ${titles.join(' → ')}`
+        return (
+          <Tooltip
+            title={
+              <div>
+                <div>{text}</div>
+                <div>#{row.via_chapters.join('→')}</div>
+              </div>
+            }
+          >
+            <Typography.Text
+              ellipsis
+              style={{ maxWidth: 190, display: 'inline-block' }}
+            >
+              {text}
+            </Typography.Text>
+          </Tooltip>
+        )
+      },
+    },
+    {
+      title: '判定理由',
+      key: 'reason',
+      width: 240,
+      /**
+       * 判定依据 Popover（13.5 期 T209 / AC-331），**三段**：
+       *
+       * 1. 判定依据：`rationale`（通道 A 是模型原文，通道 B 是引擎生成句）；
+       * 2. 基线原有内容：`baseline_content` 四段，**空段不显示**，
+       *    整段为 `null` 时整个分段不显示；
+       * 3. 传导来源：章节路径 + 跳数 + 强度。
+       *
+       * 列里只放省略号文本（模型 rationale 可能上千字），
+       * 完整内容在 Popover 里限高滚动。
+       */
+      render: (_, row) => {
+        const titles = chapterTitlesOf(row.via_chapters, titleMap)
+        const segments = BASELINE_FIELD_LABELS.flatMap(({ key, label }) => {
+          const value = row.baseline_content?.[key]
+          return value && value.trim() ? [{ key, label, value }] : []
+        })
+        return (
+          <Popover
+            placement="topLeft"
+            title="判定理由"
+            // AC-331 的触发动词是「点击」；长文本要滚动，点击比悬浮更稳
+            trigger="click"
+            content={
+              <div style={{ maxWidth: 420, maxHeight: 280, overflow: 'auto' }}>
+                <Typography.Text strong>判定依据</Typography.Text>
+                <div style={{ whiteSpace: 'pre-wrap', margin: '4px 0 10px' }}>
+                  {row.rationale || '无'}
+                </div>
+
+                {segments.length ? (
+                  <>
+                    <Typography.Text strong>基线原有内容</Typography.Text>
+                    <div style={{ margin: '4px 0 10px' }}>
+                      {segments.map(({ key, label, value }) => (
+                        <div key={key} style={{ whiteSpace: 'pre-wrap' }}>
+                          <Typography.Text type="secondary">
+                            {label}：
+                          </Typography.Text>
+                          {value}
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                ) : null}
+
+                <Typography.Text strong>传导来源</Typography.Text>
+                <div style={{ marginTop: 4 }}>
+                  <div style={{ whiteSpace: 'pre-wrap' }}>
+                    <Typography.Text type="secondary">章节路径：</Typography.Text>
+                    {titles.join(' → ')}
+                  </div>
+                  <div>
+                    <Typography.Text type="secondary">跳数：</Typography.Text>
+                    {row.hops === 0 ? '种子章节' : `第 ${row.hops} 跳`}
+                  </div>
+                  <div>
+                    <Typography.Text type="secondary">强度：</Typography.Text>
+                    {strengthTag(row.strength)}
+                  </div>
+                </div>
+              </div>
+            }
+          >
+            <Typography.Text
+              ellipsis
+              style={{ maxWidth: 220, display: 'inline-block', cursor: 'pointer' }}
+              data-testid={`impact-entity-reason-${row.target_type}-${row.target_id}`}
+            >
+              {row.rationale || '无'}
+            </Typography.Text>
+          </Popover>
+        )
+      },
     },
     {
       title: '来源通道',
