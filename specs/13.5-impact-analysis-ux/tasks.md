@@ -402,6 +402,48 @@ $x = [xml](Get-Content var\pytest-full.xml -Raw)
 
 ---
 
+### T211.1 · 补丁：章节树标题回归 + 勾选语义（2026-12-06 收官后修复）
+
+**背景**（使用时发现的 4 个问题）：
+
+1. 树上方「手动补充种子章节」标题名不副实（树同时承担看标签 / 联动 / 补种子）；
+2. **章节名退化成 `章节 #id`**；
+3. 用户不知道「勾选 = 手动补充种子」；
+4. 已被 AI 识别为种子的章节仍可勾选，勾完来源角标变成「手动补充」。
+
+**根因**：
+
+- ② 是 **T206 引入的回归**：`ImpactChapterTree` 的节点标题原本取**聚合索引**的 `title`，而索引只收录
+  种子与路径终点（`buildChapterIndex`），其余章节是空串 → 降级 `章节 #id`。13 期的
+  `ChapterPicker` 是直接渲染 `listChapters` 的 `chapter.title`；
+- ④ 是**后端既定优先级**（`manual > draft > analysis > history`），手动勾选只会覆盖**展示来源**，
+  没有功能收益、且可逆，但用户会以为改坏了 AI 结果。
+
+**产出**（**5 个文件**）：
+
+- **改** `web/src/pages/ImpactChapterTree.tsx`
+  - 节点标题优先用章节树自带的 `chapterTitle`，索引标题只做兜底；
+  - 自动种子（`analysis` / `draft`）的复选框 `disableCheckbox` + 悬停 tooltip
+    「该章节已自动识别为种子，无需手动补充」（`history` 种子不锁，可用于固定）；
+  - 已勾上的节点不锁，避免「勾上了却取消不掉」。
+- **改** `web/src/pages/IncrementalImpactPanel.tsx`
+  - 标题改为「章节与派生标签」，下方补一行「勾选章节 = 加入本次扫描的种子（优先于自动识别）；取消勾选即恢复自动结果」；
+  - `onCheck` 出口再兜一层 `filterAutoSeedIds`（勾父级时 antd 会级联带上子节点）。
+- **改** `web/src/pages/impactChapterIndex.ts`：新增纯函数 `filterAutoSeedIds`。
+- **改** `web/scripts/check-impact-chapter-index.ts`：新增 2 条用例（41 → **43**）。
+- **改** `tests/e2e/test_incremental_impact_ui.py`：断言章节树**不出现** `章节 #`。
+
+**实跑核对点**：
+
+- [x] 节点标题显示章节名（e2e `not_to_contain_text("章节 #")`）；
+- [x] 勾选说明在动手之前可见；
+- [x] 自动种子复选框禁用 + tooltip；历史种子仍可勾选；
+- [x] 勾父级不会把手动补充带上自动种子（纯函数过滤，2 条用例锁定）；
+- [x] `npm run build` 通过（2.47s）/ `npm run lint` **36 warnings 0 errors**（零新增）；
+- [x] 校验脚本 **ALL 43 CASES PASS**；e2e `test_ac_313` **1 passed**。
+
+---
+
 ## 3. 任务依赖
 
 ```
@@ -463,6 +505,7 @@ T210 ──→ T211
 | T209 | `npm run build && npm run lint` | **build 通过**（2.48s）/ **lint 36 warnings 0 errors**（零新增）/ 验证脚本 **ALL 41 CASES PASS**（回归）/ e2e `test_ac_313` **1 passed, 104 deselected in 8.26s**（实体表新增列后渲染与交互未回归） | 2026-12-06 |
 | T210 | `npm run build && npm run lint` + 契约脚本 | **build 通过**（2.42s）/ **lint 36 warnings 0 errors**（零新增）/ 契约脚本通过（无新增端点）/ e2e `test_ac_313` **1 passed, 104 deselected in 8.71s**（新增说明条 + 计数条后实体表未回归） | 2026-12-06 |
 | T211 | 全量 pytest + e2e + build + lint + alembic heads | **后端全量 1952 passed**（exit 0，9m34s，≥1939）/ **build 通过**（2.49s）/ **lint 36 warnings 0 errors** / 契约脚本通过 / `alembic heads` = **0034 (head)** / 增量相关 e2e 全绿；**单条 `test_ac_313` 多次复跑均 passed**（新增：Tab ① 徽标 / 标签墙点选 / 树未被滚出视口 / 409 Tooltip / 引导条真实数字）/ 变异测试（引导条数字写死）**成功抓红** | 2026-12-06 |
+| T211.1 | `npm run build && npm run lint` + 校验脚本 + e2e | **build 通过**（2.47s）/ **lint 36 warnings 0 errors**（零新增）/ 校验脚本 **ALL 43 CASES PASS** / e2e `test_ac_313` **1 passed**（新增「章节树不出现 `章节 #`」断言） | 2026-12-06 |
 
 ---
 
@@ -503,3 +546,5 @@ T210 ──→ T211
 | 24 | T211 的**待处理草稿数随 `onStatsChange` 一并上报**，抽屉不单独请求 | 波及面板在 T210 已取过 `GET /new-drafts` 的 `total`；抽屉再发一次既重复又可能两个数不一致。代价是**首次打开抽屉时草稿数为「—」**（面板未挂载），引导条明写「打开 ① 后自动更新」 | 2026-12-06 |
 | 25 | T211 实际改动 **6 个文件**（4 个前端 + 2 个 e2e），拆成 **2 个提交**，每个 ≤5 文件 | 二次确认改变了【应用产出】的交互步骤，`test_incremental_apply_ui.py` 必须同步；另外把 T207 遗留的浏览器人工核对项转成断言，落在 `test_incremental_impact_ui.py`。按「每个 commit ≤5 文件」拆分提交（代码 4 文件 / 测试 2 文件），两条 commit 都带 T211 | 2026-12-06 |
 | 26 | **全量 e2e 有 2 条既有失败**（`test_ac_31_project_lifecycle_ui` / `test_ac_33_34_archived_project_ui`），**不属于本期** | 失败原因：项目列表页新增了「进行中 / 已归档」分段筛选且默认「进行中」（提交 `57b5e38`，**早于本期首个提交 `ba6cfcb`**），旧用例仍期望归档项目出现在默认列表里。单独复跑同样失败，与 13.5 任何改动无关；按「不改无关失败用例」原则**未修**，留给项目列表归属期处理 | 2026-12-06 |
+| 27 | T211.1 的**自动种子锁勾选放在树节点**（`disableCheckbox`），**过滤兜底放在面板 `onCheck`** | 树节点锁只挡「直接点复选框」，antd 勾父级时会**级联**带上子节点；把过滤做成纯函数 `filterAutoSeedIds` 放在 `onCheck` 出口，既补上这个洞，也能用 node 脚本验证（新增 2 条用例） | 2026-12-06 |
+| 28 | `filterAutoSeedIds` 在面板 `onCheck` 里**内联调用**，没有放进 `changeManualChapters` | 放进后者会让该函数捕获 `aggregateMap`（`useMemo` 结果），触发 `react(preserve-manual-memoization)` 警告（lint 37 > 36）。内联在 JSX 里属于渲染期引用，警告消失 | 2026-12-06 |
