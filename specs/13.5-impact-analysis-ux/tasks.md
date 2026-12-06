@@ -249,13 +249,13 @@ cd web; npm run build; npm run lint
 
 **实跑核对点**：
 
-- [ ] `grep 'impact-paths-collapse' web/src/pages/IncrementalImpactPanel.tsx` 命中；
-- [ ] 链路表**默认展开**（不需要点任何按钮就能看到「第 1 跳」）；
-- [ ] 点 Popover 触发 → 明细里可见「引用」与「0.85」（**这正是 13 期 e2e 断言的两处文案**）；
-- [ ] 「传导路径」列显示**章节名**而不是 ID；
-- [ ] **回溯成功与断链两种形态可区分**（AC-336）：成功是可读标题链，断链是 `via_chapters` 的两段 id 且 `title` 属性里有裸 id；
-- [ ] 点链路行 → 实体表对应行高亮；点实体行 → 链路表对应行高亮；
-- [ ] `npm run lint` warnings 不超 36。
+- [x] `grep 'impact-paths-collapse' web/src/pages/IncrementalImpactPanel.tsx` 命中（testid 迁到外层 `div`，名字不变）；
+- [x] 链路表**默认展开**（不需要点任何按钮就能看到「第 1 跳」）；
+- [x] 点 Popover 触发 → 明细里可见「引用」与「0.85」（**这正是 13 期 e2e 断言的两处文案**）；**已实跑 e2e 单条用例验证**（`1 passed, 104 deselected in 9.79s`）；
+- [x] 「传导路径」列显示**章节名**而不是 ID（`chainMap` + `titleMap`，查不到才降级 `章节 #id`）；
+- [x] **回溯成功与断链两种形态可区分**（AC-336）：成功是可读标题链，断链是 `via_chapters` 的两段 id 且 `title` 属性里有裸 id；
+- [x] 点链路行 → 实体表对应行高亮；点实体行 → 链路表对应行高亮（共用 `impact-entity-row-focused` 样式）；
+- [x] `npm run lint` warnings 不超 36（实跑 36 warnings / 0 errors，零新增）。
 
 ---
 
@@ -464,7 +464,7 @@ T210 ──→ T211
 | T205 | `npm run build && npm run lint` | **build 通过**（2.60s）/ **lint 36 warnings 0 errors**（零新增）/ node 直跑验证脚本 **ALL 26 CASES PASS** / 契约脚本全绿（同步了 T204 的两个新字段）/ 变异测试 2 项均抓红 | 2026-12-05 |
 | T206 | `npm run build && npm run lint` | **build 通过**（2.49s）/ **lint 36 warnings 0 errors**（零新增）/ 验证脚本 **ALL 31 CASES PASS**（新增 5 条筛选用例）/ 变异测试：祖先不再随命中后代可见 → 抓红 | 2026-12-05 |
 | T207 | `npm run build && npm run lint` | **build 通过**（2.49s）/ **lint 36 warnings 0 errors**（零新增）/ 验证脚本 **ALL 41 CASES PASS**（新增 10 条：来源筛选 / 父链 / 实体过滤）/ 变异测试：实体过滤 AND 改 OR → 抓红；浏览器实测项留到 T211 | 2026-12-05 |
-| T208 | `npm run build && npm run lint` | 待填 | |
+| T208 | `npm run build && npm run lint` + `node scripts\check-impact-chapter-index.ts` + `scripts\run_e2e.py -k test_ac_313_...` | **build 通过**（2.37s）/ **lint 36 warnings 0 errors**（零新增）/ 验证脚本 **ALL 41 CASES PASS**（未改索引纯函数，回归确认）/ e2e **1 passed, 104 deselected in 9.79s**（链路 Popover 交互在真实浏览器里跑通） | 2026-12-06 |
 | T209 | `npm run build && npm run lint` | 待填 | |
 | T210 | `npm run build && npm run lint` | 待填 | |
 | T211 | 全量 pytest + e2e + build + lint + alembic heads | 待填 | |
@@ -494,3 +494,7 @@ T210 ──→ T211
 | 10 | T207 的可点选标签用 antd v6 的 **`variant`（filled/outlined）**表达选中态，**不用 `CheckableTag`** | `CheckableTag` 没有 `color` 属性——选中态只有 `ant-tag-checkable-checked` 的主色样式，四个语义标签会**全变成主色**，「变更」和「未变更」就分不出来了。`variant` 能**保留语义色**，一眼看出哪些标签在生效 | 2026-12-05 |
 | 11 | T207 的行高亮样式写在 **`web/src/index.css`**（既有全局样式文件），**不新建 CSS 文件** | 高亮需要 `:hover` 伪类（内联 style 写不了），但新建 `impactTable.css` 会让本 Task 变成 **6 个文件**、超「单 Task ≤ 5」红线。放进既有的 `index.css` 恰好卡在 5 个 | 2026-12-05 |
 | 12 | T207 把 `ChapterPicker` 换成 `ImpactChapterTree`，**面板侧不再直接用 `ChapterPicker`** | `ChapterPicker` 的职责是「勾选章节当种子」，新组件接管了这件事并加上标签/徽标/联动。两处都用会重复；`ChapterPicker` 本身**零改动**（草稿面板仍在用） | 2026-12-05 |
+| 13 | T208 把 `impact-paths-collapse` 这个 testid 从 `<Collapse>` **迁到外层 `<div>`** | D3 要求「保留 testid」，但 `Collapse` 整体被紧凑表格替换，testid 只能挂在新的容器上。**名字、定位语义都不变**（`get_by_test_id` 仍能拿到），既有 e2e 一行未改这一句。**注意**：`git diff` 里会出现一行「删除 `data-testid="impact-paths-collapse"`」——这是**迁移**不是删除，红线 #10 的表述性例外，已用 `grep` 复核文件内仍命中 | 2026-12-06 |
+| 14 | T208 的 e2e 交互步骤从「点 `button` 展开 Collapse」改为「点 `[data-testid^="impact-path-detail-"]` + 断言 `.ant-popover:visible`」 | Collapse 换表格后，逐跳明细进 Popover；**断言文本 `引用` / `0.85` 一字未改**（红线 #15）：改的只是「让明细进 DOM」的交互方式，与改造前「先展开再断言」语义一致。末尾补 `Escape` 关浮层，避免挡住后续断言 | 2026-12-06 |
+| 15 | T208 的 `chainMap` **复用索引里的 `chain`**（`traceChain` 的结果），不在实体表里重算 | 索引里的 `chain` 已是「回溯成功 = 章节链 / 断链 = `null`」，重算一遍既多一次回溯，又可能和后端口径漂移。`titleMap` 同样复用 `buildTitleMap`（paths 后 seeds 覆盖） | 2026-12-06 |
+| 16 | T208 的链路行高亮**复用** T207 写在 `web/src/index.css` 的 `.impact-entity-row-focused`，未新增样式 | 链路行与实体行的高亮语义相同（「我在看这条」，不写库），复用同一个类名可保证两处视觉一致，也守住本 Task 的 5 文件上限 | 2026-12-06 |
