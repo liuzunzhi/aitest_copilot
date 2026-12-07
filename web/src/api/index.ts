@@ -1342,16 +1342,30 @@ export interface ChapterLink {
   /** `rule` = 正则抽取；`manual` = 人工补链；`ai` = AI 分析产出。 */
   source: 'rule' | 'manual' | 'ai'
   /**
-   * 生命周期：`pending` 待评审 / `approved` 已生效。
+   * 生命周期：`pending` 待评审 / `approved` 已生效 / `voided` 已作废。
    *
    * 只有 AI 产出的边会是 `pending`——人工边与规则边天然已生效。
    * **待评审的边不参与增量分析的图传播**，采纳后才生效。
+   *
+   * `voided`（14 期 T213）：软作废，**行仍在表里**（可追溯），
+   * 但不参与任何消费计算，列表默认也会返回它。
    */
-  status: 'pending' | 'approved'
+  status: 'pending' | 'approved' | 'voided'
   /** AI 给出的分析理由（详情弹窗展示）；其它来源为 null。 */
   rationale: string | null
   created_by: number
   created_at: string
+  // ---- 14 期 T213：编辑与作废留痕（存量行为 null）----
+  /** 最后一次编辑人；没被编辑过则 null。 */
+  updated_by: number | null
+  /** 最后一次编辑时间；没被编辑过则 null。 */
+  updated_at: string | null
+  /** 作废人；没被作废过则 null。 */
+  voided_by: number | null
+  /** 作废时间；没被作废过则 null。 */
+  voided_at: string | null
+  /** 作废原因（可选）；没被作废过则 null。 */
+  void_reason: string | null
 }
 
 /** AI 分析引用关系的结果。 */

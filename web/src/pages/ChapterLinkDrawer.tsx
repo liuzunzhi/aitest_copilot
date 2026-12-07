@@ -155,7 +155,20 @@ export default function ChapterLinkDrawer({
     () => links.filter((item) => item.status === 'approved'),
     [links],
   )
-  const hint = hintOf(pendingLinks.length, links.length)
+  /**
+   * **活跃边数**（不含已作废）——14 期 T213 起前端必须用它算「这个版本有没有引用关系」。
+   *
+   * 软作废后行**仍在表里**（历史痕迹要能追溯），但它**不是一条有效引用关系**。
+   * 若用 `links.length`（全部行）判断空态，作废一条后会显示
+   * 「还没有生效的引用关系」而不是「该版本还没有引用关系」——
+   * 用户看到的是「我明明有一条边，怎么说没有」。
+   */
+  const activeLinkCount = useMemo(
+    () => links.filter((item) => item.status !== 'voided').length,
+    [links],
+  )
+  // 计数与空态判断都用活跃数（**文案一字不改**，e2e 断言依赖它）
+  const hint = hintOf(pendingLinks.length, activeLinkCount)
   // 选中的 id 必须仍然在待评审区（重分析后旧 id 会消失）——
   // 在**渲染期**过滤而不是 useEffect 里 setState，避免多一轮渲染。
   const pendingIdSet = useMemo(
@@ -366,7 +379,7 @@ export default function ChapterLinkDrawer({
               deletingId={deletingId}
               approvingId={approvingId}
               emptyText={
-                links.length === 0
+                activeLinkCount === 0
                   ? '该版本还没有引用关系'
                   : '还没有生效的引用关系'
               }
