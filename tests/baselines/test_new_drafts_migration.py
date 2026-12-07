@@ -20,6 +20,7 @@ from app.common.db import get_engine
 from app.models.baseline_new_drafts import BaselineNewDraft
 from app.models.project import Project
 from app.models.user import User
+from tests.common.migration_head import assert_migration_at_least
 
 TABLE = "baseline_new_drafts"
 
@@ -101,6 +102,14 @@ def test_ac_301_table_has_exactly_23_columns(engine: Engine):
 
     用「列名集合相等」而不是「列数相等」——
     集合相等能同时锁住「不多不少」和「没有拼错名字」。
+
+    **这里保持严格相等是对的**（与「既有表加列」的情形不同）：
+    `baseline_new_drafts` 是 13 期**新建**的表，此后没有再加过列。
+    如果将来给它加列，这条断言转红正是**想要的效果**——
+    提醒人同步更新 spec §4.1 的字段表。
+    真正脆弱的是「既有表加列」场景（见
+    `tests/incremental/test_chapter_link_review_migration.py`，
+    那里已改成子集口径）。
     """
     columns = _columns(engine)
     assert set(columns) == EXPECTED_COLUMNS
@@ -202,9 +211,9 @@ def test_ac_301_check_constraints_exist(engine: Engine):
 
 
 def test_migration_head_is_0035(db: Session):
-    """迁移 head 是 `0035`（0029 表结构层 + 0030 推导模板层 + 0031 增量「部分成功」状态层
-    + 0032 大模型配置思维链/上界层 + 0033 草稿表层 + 0034 结论归档层
-    + 0035 引用图软作废层）。"""
-    row = db.execute(text("SELECT version_num FROM alembic_version")).first()
-    assert row is not None
-    assert row[0] == "0035"
+    """迁移 `0035`（引用图软作废层）**已应用**。
+
+    用「不低于」而不是「等于」——新增迁移后本断言依然成立。
+    详见 `tests/common/migration_head.py`。
+    """
+    assert_migration_at_least(db, "0035")

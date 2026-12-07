@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.common.db import get_engine
 from app.models.incremental import PromptTemplate
+from tests.common.migration_head import assert_migration_at_least
 
 
 @pytest.fixture(scope="module")
@@ -44,18 +45,26 @@ def test_ac_224_source_check_keeps_rule_and_manual(engine: Engine):
 
 
 def test_migration_head_is_0035(db: Session):
-    """迁移 head 是 `0035`（0026 数据层 + 0027 模板层 + 0028 评审状态层 + 0029 表结构层
-    + 0030 推导模板层 + 0031 增量「部分成功」状态层 + 0032 大模型配置思维链/上界层
-    + 0033 草稿表层 + 0034 结论归档层 + 0035 引用图软作废层）。"""
-    row = db.execute(text("SELECT version_num FROM alembic_version")).first()
-    assert row is not None
-    assert row[0] == "0035"
+    """迁移 `0035`（引用图软作废层）**已应用**。
+
+    用「不低于」而不是「等于」——新增迁移后本断言依然成立，
+    不会每加一期迁移就红一片。详见 `tests/common/migration_head.py`。
+    """
+    assert_migration_at_least(db, "0035")
 
 
 def test_chapter_links_table_has_two_new_columns(engine: Engine):
-    """12.5 期加两列：`status`（待评审/已生效）与 `rationale`（分析理由）。"""
+    """12.5 期加两列：`status`（待评审/已生效）与 `rationale`（分析理由）。
+
+    **用子集口径（`<=`）而不是集合相等**：`document_chapter_links` 是
+    **既有表**，14 期 T212 又给它加了 5 列（编辑与作废留痕）。
+    集合相等意味着「以后每加一列都要改这里」——14 期已经因此红过一次。
+
+    子集口径锁的是「**该有的列都在**」，这才是这条断言真正想说的；
+    「不该有多余列」由上面那条「本期新增列」的用例单独管。
+    """
     columns = {item["name"] for item in inspect(engine).get_columns("document_chapter_links")}
-    assert columns == {
+    assert {
         "id",
         "version_id",
         "from_chapter_id",
@@ -74,7 +83,7 @@ def test_chapter_links_table_has_two_new_columns(engine: Engine):
         "voided_by",
         "voided_at",
         "void_reason",
-    }
+    } <= columns
 
 
 def test_ac_338_status_check_extended_to_three_values(engine: Engine):

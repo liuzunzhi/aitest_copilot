@@ -39,6 +39,7 @@ from tests.baselines.helpers import (
     create_module,
     submit_review,
 )
+from tests.common.migration_head import assert_migration_at_least
 
 UI = "用户名输入框、密码输入框、登录按钮"
 CS = "仅支持手机号"
@@ -84,12 +85,12 @@ def test_ac_248_legacy_rows_have_null_structured(db, project, admin):
 
 
 def test_ac_248_migration_head_is_0035(db: Session):  # noqa: F821
-    """迁移 head 是 `0035`（0029 表结构层 + 0030 推导模板层 + 0031 增量「部分成功」状态层
-    + 0032 大模型配置思维链/上界层 + 0033 草稿表层 + 0034 结论归档层
-    + 0035 引用图软作废层）。"""
-    row = db.execute(text("SELECT version_num FROM alembic_version")).first()
-    assert row is not None
-    assert row[0] == "0035"
+    """迁移 `0035`（引用图软作废层）**已应用**。
+
+    用「不低于」而不是「等于」——新增迁移后本断言依然成立。
+    详见 `tests/common/migration_head.py`。
+    """
+    assert_migration_at_least(db, "0035")
 
 
 def test_ac_248_derive_template_was_upgraded(db):
