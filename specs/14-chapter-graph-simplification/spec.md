@@ -236,6 +236,16 @@
 索引：`(snapshot_id, from_chapter_id)`、`(snapshot_id, to_chapter_id)`。
 **刻意不含**：`status`（只复制 approved）、`rationale`、`created_at`。
 
+**外键口径（T216 落地时逐列定死）**：
+
+| 列 | 外键 | 理由 |
+|---|---|---|
+| `chapter_graph_snapshot_edges.snapshot_id` → `chapter_graph_snapshots.id` | **建，`ON DELETE CASCADE`** | 明细离开快照头就是孤儿；CASCADE 免去应用层「记得删两处」 |
+| `chapter_graph_snapshots.version_id` → `document_versions.id` | **建，RESTRICT（默认）** | 版本只归档不物理删，快照必须可追溯 |
+| `chapter_graph_snapshots.project_id` | **不建** | 与 `audit_logs` 同口径，避免删项目被快照阻塞 |
+| `chapter_graph_snapshot_edges.source_link_id` | **不建** | 边可能被系统幂等清理，快照要能独立留存 |
+| `chapter_graph_snapshot_edges.from_chapter_id` / `to_chapter_id` | **不建** | 快照是历史事实，章节被删不该让快照消失 |
+
 **绑定列**
 
 | 表 | 新列 |
@@ -377,6 +387,7 @@
 - 给定：迁移 `0036` 已执行
 - 当：检查表结构
 - 则：两表存在且字段与 §4.2 一致；`baseline_snapshots.graph_snapshot_id` 与 `incremental_analyses` 两个快照列存在且可空
+- 追加（T216 落地）：两表**无唯一键 / 无唯一索引**（D4）；明细 → 头的 FK 带 `ON DELETE CASCADE`（实跑：删头后明细 0 条）；三个绑定列**不建外键**；表头 → `document_versions` 的 FK 为 RESTRICT
 
 **AC-345 快照创建与复用**
 - 给定：某版本有 N 条 `approved` 边
