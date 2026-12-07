@@ -1,0 +1,645 @@
+# 14 期 · 章节引用图与增量扩散统一重构 · 任务拆分（tasks）
+
+> 配套：`spec.md`（AC-338 ~ AC-367）/ `plan.md`
+> 上游整体方案：`.trae/documents/14-chapter-graph-simplification.md`
+
+---
+
+## 0. 前置条件与基线
+
+| 项 | 值 |
+|---|---|
+| 后端全量 | **1952 passed / 105 deselected / exit 0**（干净库 `aitest_copilot_clean`，**串行**，9m34s） |
+| e2e | **105 passed / exit 0** |
+| 前端 | `npm run build` 通过；`npm run lint` **36 warnings / 0 errors** |
+| 契约脚本 | `EXPECTED_PAIRS = 13`、`EXPECTED_ENDPOINTS = 8` |
+| 迁移 head | **`0034`** |
+| 任务号区间 | **T212 ~ T228**（17 个） |
+| AC 区间 | **AC-338 ~ AC-367**（30 条） |
+| 迁移新增 | `0035` / `0036`（完成后 head = `0036`） |
+
+**开工前置**：
+
+1. 工作区干净，`git status` 无未提交业务改动；
+2. 本节基线数字必须在开工前实跑一次确认（数字不符先查环境，不允许带病开工）；
+3. 开发库 / 干净库 / e2e 库均已 `alembic upgrade head` 到 `0034`。
+
+---
+
+## 1. 执行约定
+
+- 全部引用 `specs/验证约定.md`，**不在此重复**。
+- 每条 Task **一个提交**，提交信息带 `T<号>`。
+- 单 Task 改动文件数 **≤ 5**（含测试）；超了先拆，不允许硬上。
+- 纯后端 Task 不碰前端；纯前端 Task 不碰迁移与后端逻辑。
+- 完成后向用户汇报并等待确认，**不连续做下一个 Task**。
+- 测试数字一律从 `--junitxml` 读取，命令行**不重复加 `-q`**。
+- 全量 pytest **必须串行**（禁用 `-n auto`）。
+
+---
+
+## 2. 任务拆分
+
+### T212 · 迁移 `0035`：引用图三态 + 新列 + 索引调整
+
+**前置**：无
+
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `migrations/versions/0035_chapter_link_voided.py` | 新建：加 5 列（带中文 comment）→ DROP + 重建 `ck_chlinks_status` 为三值 → DROP 两个唯一键并建同名普通索引 |
+| `app/models/chapter_link.py` | 改：`CHAPTER_LINK_STATUSES` 加 `voided`；加 5 个映射列；唯一索引声明改普通索引 |
+| `tests/incremental/test_chapter_link_models.py` | 改：三态常量断言 |
+| `tests/incremental/test_chapter_link_migration.py` | 改：head 断言、列集合断言 |
+
+**验证**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\incremental\test_chapter_link_models.py tests\incremental\test_chapter_link_migration.py -v
+.\.venv\Scripts\python.exe -m alembic heads
+.\.venv\Scripts\python.exe scripts\check_migration.py --skip-upgrade `
+  --column document_chapter_links.updated_by `
+  --column document_chapter_links.updated_at `
+  --column document_chapter_links.voided_by `
+  --column document_chapter_links.voided_at `
+  --column document_chapter_links.void_reason `
+  --name ck_chlinks_status
+```
+
+> `check_migration.py` **没有 `--revision` 参数**；删唯一键是否成功以 `SHOW CREATE TABLE` 为准（见下方核对点）。
+
+**实跑核对点**
+
+- [ ] `alembic heads` = `0035 (head)`
+- [ ] 双库 `downgrade 0034` → `upgrade 0035` 往返通过
+- [ ] `SHOW CREATE TABLE` 确认：`ck_chlinks_status` 为三值、两个旧唯一键不存在、同名普通索引存在
+- [ ] 新列注释非空
+
+---
+
+### T213 · 软作废 + 活跃集判重
+
+**前置**：T212
+
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `app/incremental/links.py` | 改：`delete_link` 改状态变更 + 三个 voided 字段 + 审计；新增活跃集判重函数 |
+| `app/incremental/links_router.py` | 改：DELETE 调用新逻辑（仍 204） |
+| `app/incremental/schemas.py` | 改：列表响应加 `updated_at` / `updated_by_name` / `void_reason` |
+| `tests/incremental/test_chapter_link_voided.py` | 新建：AC-339 / AC-340 |
+| `tests/incremental/test_chapter_link_delete.py` | 改：5 条 AC-225 断言改「行存在且 voided」 |
+
+**验证**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\incremental\test_chapter_link_voided.py tests\incremental\test_chapter_link_delete.py -v
+.\.venv\Scripts\python.exe -m pytest tests\incremental -v
+```
+
+**实跑核对点**
+
+- [ ] 删除后 DB 行仍在且 `status='voided'`
+- [ ] 同目标 `approved` 存在时新增返回 409 `DUPLICATE_CHAPTER_LINK`
+- [ ] 旧边已 `voided` 时同目标可重新新增
+- [ ] 判重维度不含 `source`
+
+---
+
+### T214 · `PATCH` 仅改类型 + `history` 接口 + 审计
+
+**前置**：T213
+
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `app/incremental/schemas.py` | 改：`ChapterLinkUpdate`、`ChapterLinkHistoryItem` |
+| `app/incremental/links.py` | 改：编辑逻辑（白名单 / 类型与目标形态校验 / 审计）、history 查询 |
+| `app/incremental/links_router.py` | 改：新增 `PATCH /{id}`、`GET /{id}/history` |
+| `tests/incremental/test_chapter_link_edit.py` | 新建：AC-341 / AC-342 / AC-343 |
+
+**验证**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\incremental\test_chapter_link_edit.py -v
+```
+
+**实跑核对点**
+
+- [ ] 只传 `link_type` → 200
+- [ ] 传 `from_chapter_id` / `to_chapter_id` / `entity` / `confidence` → 400 `CHAPTER_LINK_FIELD_NOT_EDITABLE`
+- [ ] `voided` 行编辑 → 409
+- [ ] `references → mentions_entity`（边有 `to_chapter_id`）→ 400
+- [ ] `mentions_entity → references`（边只有 `entity`）→ 400
+- [ ] 审计 `document.chapter_link.update` 的 before/after 含类型前后值
+- [ ] history 返回 ≥3 条且倒序
+
+---
+
+### T215 · 前端：编辑入口 + 修改记录
+
+**前置**：T214
+
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `web/src/api/index.ts` | 改：`updateChapterLink` / `getChapterLinkHistory` + 类型 |
+| `web/src/pages/ChapterLinkTable.tsx` | 改：操作列加「编辑」；voided 行置灰与原因展示 |
+| `web/src/pages/ChapterLinkDetailModal.tsx` | 改：新增「修改记录」区 |
+
+**验证**
+
+```powershell
+cd web; npm run build; npm run lint; cd ..
+```
+
+**实跑核对点**
+
+- [ ] 编辑弹窗只有「关系类型」一个可编辑项，底部有「源/目标错了请作废后重加」说明
+- [ ] `voided` 行不显示编辑按钮
+- [ ] 修改记录区展示时间 / 操作人 / 动作 / 前后值
+- [ ] lint 仍为 36 warnings
+
+---
+
+### T216 · 迁移 `0036`：快照两表 + 绑定列
+
+**前置**：T212
+
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `migrations/versions/0036_chapter_graph_snapshot.py` | 新建：两张表 + 三个绑定列 |
+| `app/models/chapter_graph.py` | 新建：两表 ORM |
+| `app/models/document.py` | 改：`BaselineSnapshot.graph_snapshot_id` |
+| `app/models/incremental.py` | 改：两个快照列 |
+
+**验证**
+
+```powershell
+.\.venv\Scripts\python.exe -m alembic heads
+.\.venv\Scripts\python.exe scripts\check_migration.py --skip-upgrade `
+  --table chapter_graph_snapshots --table chapter_graph_snapshot_edges `
+  --column baseline_snapshots.graph_snapshot_id `
+  --column incremental_analyses.baseline_graph_snapshot_id `
+  --column incremental_analyses.target_graph_snapshot_id
+.\.venv\Scripts\python.exe -m pytest tests\incremental\test_chapter_link_migration.py -v
+```
+
+**实跑核对点**
+
+- [ ] head = `0036`
+- [ ] 双库往返通过
+- [ ] 快照明细表 CASCADE 生效（删快照头 → 明细清空）
+- [ ] 快照表无唯一键
+- [ ] 三个绑定列可空
+
+---
+
+### T217 · 快照服务 + 回填脚本
+
+**前置**：T216
+
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `app/common/graph_snapshot.py` | 新建：`canonical_rows` / `content_hash` / `create_or_reuse` / `load_snapshot_edges`（中立模块，documents 与 incremental 共用） |
+| `scripts/backfill_graph_snapshots.py` | 新建：存量基线回填（幂等） |
+| `tests/incremental/test_graph_snapshot.py` | 新建：AC-345 / AC-346 |
+
+**验证**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\incremental\test_graph_snapshot.py -v
+```
+
+**实跑核对点**
+
+- [ ] 同图不同查询顺序 → 同 hash
+- [ ] 含 `NULL` 置信度 → hash 稳定
+- [ ] **`Decimal('0.8')` 与 `Decimal('0.80')` → 同 hash**（`f"{value:.2f}"` 生效）
+- [ ] `Decimal` 序列化不抛 `TypeError`
+- [ ] 连续两次创建复用同一快照 id
+- [ ] 回填脚本跑两次不新增行
+
+---
+
+### T218 · `graph_walk` 统一引擎 + 配置
+
+**前置**：T212
+
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `app/incremental/graph_walk.py` | 新建：`WalkEdge` / `WalkPath` / `WalkResult` / `build_adjacency` / `walk` |
+| `app/incremental/diffusion_config.py` | 新建：`DiffusionConfig` + 配置读取 + 兜底 |
+| `tests/incremental/test_graph_walk.py` | 新建：AC-347 / AC-348 |
+
+**验证**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\incremental\test_graph_walk.py -v
+```
+
+**实跑核对点**
+
+- [ ] 环路切断，`cycle_cut_count` 正确
+- [ ] 孤立节点无路径
+- [ ] NULL 置信度按 1.0 连乘
+- [ ] 跳数边界（`max_hops=3` 时第 4 跳不可达）
+- [ ] `min_path_confidence` 生效
+- [ ] 配置缺失 / 非法 → 默认 + warning，不抛错
+- [ ] 变异测试：删断环条件 → 环路用例转红
+
+---
+
+### T219 · 第二遍改接统一引擎（行为等价）
+
+**前置**：T218
+
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `app/incremental/second_pass.py` | 改：`propagate_impacts` 改用 `graph_walk`，显式 `max_hops=1`；删本地边查询 |
+| `tests/incremental/test_second_pass_equivalence.py` | 新建：AC-349 |
+
+**验证**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\incremental -v
+```
+
+**实跑核对点**
+
+- [ ] `possible_impact` 条数 / 实体集合 / 标签 / 冲突原因与改接前一致
+- [ ] 全局 `max_hops` 改为 2 时第二遍结果不变
+- [ ] `second_pass.py` 中不再 import `_PROPAGATION_LINK_TYPES`
+- [ ] 既有 505 条增量测试全绿
+
+---
+
+### T220 · 波及扫描改接 + 删除独立实现与手动种子
+
+**前置**：T219
+
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `app/incremental/impact.py` | 改：`scan_impact` 改用 `graph_walk`；删 `build_adjacency` / `traverse` / `_MAX_HOPS_LIMIT` / `manual_chapter_ids` 入参 |
+| `app/incremental/impact_router.py` | 改：删除查询参数 **`chapter_ids`**（保留 `include_history`） |
+| `tests/incremental/test_impact_equivalence.py` | 新建：AC-350 / AC-351 |
+| `tests/incremental/test_impact_seeds.py` | 改：删手动通道 3 条 |
+| `tests/incremental/test_impact_api.py` | 改：删 `chapter_ids` 参数用例 |
+
+**验证**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\incremental -v
+```
+
+**实跑核对点**
+
+- [ ] 实体集合 / 标签 / `path_confidence` / `hops` / `strength` 与改接前逐条一致
+- [ ] `impact.py` 内无本地 BFS、无 `_PROPAGATION_LINK_TYPES`
+- [ ] 传 `chapter_ids` 被忽略、返回 200、不产生手动种子
+- [ ] 扫描仍不写库（前后行数不变）
+
+---
+
+### T221 · 分析绑定快照 + 空图降级 + 自动打 affected
+
+**前置**：T217
+
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `app/incremental/service.py` | 改：启动时解析基线快照、建目标快照、写两个绑定列；空图重建；渠道 C 实体转 `LabelableTarget` 并调 `write_labels` |
+| `app/documents/service.py` | 改：`activate_version` **仅新增一次「建基线图快照」调用**，其余逻辑零改动 |
+| `app/incremental/router.py` | 改：响应透出快照相关字段 |
+| `app/incremental/schemas.py` | 改：分析详情响应 |
+| `tests/incremental/test_analysis_snapshot_bind.py` | 新建：AC-352 / AC-353 |
+
+> 本 Task 5 个文件，卡在红线内。`apply.py` 零改动（`write_labels` 本就接受 `affected`）。
+
+**验证**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\incremental\test_analysis_snapshot_bind.py -v
+.\.venv\Scripts\python.exe -m pytest tests\documents -v
+```
+
+**实跑核对点**
+
+- [ ] 新分析记录两个快照列非空
+- [ ] 基线为空 `graph_snapshot_id` → 补建并回填
+- [ ] `edge_count=0` 且活跃边非空 → 重建 + `graph_snapshot_rebuilt=true`
+- [ ] 建快照后删边 / 改边 / 作废边，重跑结论不变
+- [ ] `content_hash` 不一致 → `graph_changed_since_baseline=true`，不阻断
+- [ ] 快照头 `version_id` 外键存在且为 `RESTRICT`；三个绑定列**无外键**
+- [ ] 基线确认后 `baseline_snapshots.graph_snapshot_id` 非空
+- [ ] 产出阶段自动写 `affected` 标签且写审计；`auto_affected=false` 时不写
+
+---
+
+### T222 · 章节 diff + 未变章节跳过 AI
+
+**前置**：T221
+
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `app/incremental/chapter_diff.py` | 新建：`normalize` / `content_hash` / `diff_chapters` |
+| `app/incremental/engine.py` | 改：`run_first_pass` 接受 diff 过滤；未变章节不调模型 |
+| `app/incremental/service.py` | 改：接线 diff 与统计 |
+| `app/incremental/router.py` | 改：`force_full` 参数 |
+| `tests/incremental/test_chapter_diff.py` | 新建：AC-354 / AC-355 |
+
+**验证**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\incremental\test_chapter_diff.py -v
+.\.venv\Scripts\python.exe -m pytest tests\incremental -v
+```
+
+**实跑核对点**
+
+- [ ] 六类判定（新增 / 删除 / 修改 / 未变 / 移动未变 / 移动且变）正确
+- [ ] 未变章节零模型调用，`skipped_unchanged` 计数正确
+- [ ] `force_full=true` 时全部章节送 AI
+- [ ] 未变章节不沿用上轮 `changed` / `affected`
+- [ ] 既有第一遍用例全绿
+
+---
+
+### T223 · 1 跳上下文：R 集合 + 摘录 + prompt 追加
+
+**前置**：T221
+
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `app/incremental/context_builder.py` | 新建：`collect_context`（只读邻接一层）/ 首尾摘录 |
+| `app/incremental/context.py` | 改：`build_user_prompt` 追加 context block + `CONTEXT_CONSTRAINT` 常量 |
+| `app/incremental/engine.py` | 改：逐章组装上下文并传入 |
+| `tests/incremental/test_context_builder.py` | 新建：AC-356 / AC-357 / AC-358 |
+
+**验证**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\incremental\test_context_builder.py -v
+.\.venv\Scripts\python.exe -m pytest tests\incremental\test_baseline_brief.py tests\incremental\test_structured_prompt.py -v
+```
+
+**实跑核对点**
+
+- [ ] A→B→C 时 `R(A)` 只含 B
+- [ ] R 为空时 prompt 与改造前**逐字节一致**
+- [ ] 上下文块在正文之后，前缀顺序不变
+- [ ] `mentions_entity` 不产生上下文
+- [ ] 摘录 ≤1000 字，R ≤5 个；两个截断布尔分别正确
+- [ ] `incremental.context.enabled` 默认 `false`
+
+---
+
+### T224 · 串味校验 + 正文优先预算
+
+**前置**：T223
+
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `app/incremental/context_builder.py` | 改：`detect_leak` + 预算分配（正文优先） |
+| `app/incremental/engine.py` | 改：接入校验与统计 |
+| `tests/incremental/test_context_builder.py` | 改：AC-359 / AC-360 |
+
+**验证**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\incremental\test_context_builder.py -v
+```
+
+**实跑核对点**
+
+- [ ] 上下文标题被当结论 → 丢弃 + `context_leak` +1
+- [ ] 上下文独有实体名被当结论 → 丢弃
+- [ ] 同名但属于 S 基线目标 → **保留**（不误杀）
+- [ ] 同名且在 S 正文出现过 → **保留**
+- [ ] 超预算先砍上下文，`context_dropped=true`，正文完整
+- [ ] 变异测试：去掉「S 正文未出现」条件 → 合法目标用例转红
+
+---
+
+### T225 · 超长章节切分 + 块级合并
+
+**前置**：T224
+
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `app/incremental/chunking.py` | 新建：语义边界切分 / overlap / 不切表格 / 合并去重 |
+| `app/incremental/engine.py` | 改：超长章节走切分 |
+| `app/incremental/context.py` | 改：上下文只进第一块，后续块仅标题列表 |
+| `tests/incremental/test_chunking.py` | 新建：AC-361 |
+
+**验证**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\incremental\test_chunking.py -v
+```
+
+**实跑核对点**
+
+- [ ] 按标题 / 空行 / 句号优先级切分
+- [ ] overlap ≤10% 预算
+- [ ] 表格与代码块不被切断
+- [ ] 块数 >20 时标记 `skipped_oversize`
+- [ ] 块级结果合并去重后按 `(target_type,target_id)` 唯一
+- [ ] 统计 `truncated_chapters` / `boundary_noise` 正确
+
+---
+
+### T226 · 前端：单 Tab 结论清单 + 溯源详情 + 导出
+
+**前置**：T220、T225
+
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `ImpactTraceDrawer.tsx` | 新建：只读溯源详情，承接 `impact-paths-collapse` testid |
+| `ProjectIncrementalDrawer.tsx` | 改：双 Tab → 单 Tab |
+| `IncrementalImpactPanel.tsx` | 改：删手动种子 / 重扫 / 独立链路区；统计条加上下文截断统一文案 |
+| `ImpactEntityTable.tsx` | 改：行操作（确认 / 撤销）/ 溯源入口 / 导出 CSV（当前筛选全量） |
+| `web/src/api/index.ts` | 改：移除手动种子参数、加新字段 |
+
+**验证**
+
+```powershell
+cd web; npm run build; npm run lint; cd ..
+.\.venv\Scripts\python.exe scripts\check_frontend_contract.py
+.\.venv\Scripts\python.exe scripts\run_e2e.py -k "incremental_impact"
+```
+
+**实跑核对点**
+
+- [ ] 只有「分析结果」一个 Tab
+- [ ] 无手动选种子与独立链路区
+- [ ] 实体行可打开只读溯源
+- [ ] `impact-paths-collapse` 仍可定位
+- [ ] 导出 CSV 为当前筛选全量（不受分页影响）
+- [ ] 两个截断布尔任一为真 → **一条**统一文案
+- [ ] 产出确认弹窗展示「将写入 N 条受影响标签」且可取消（D7 / AC-367）
+- [ ] lint 仍为 36 warnings
+
+---
+
+### T227 · e2e 改造 + 契约脚本同步
+
+**前置**：T226
+
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `tests/e2e/test_incremental_impact_ui.py` | 改：单 Tab、溯源详情、撤销受影响；删手动种子步骤 |
+| `tests/e2e/test_incremental_impact_single_tab_ui.py` | 新建：AC-362 / AC-363 / AC-364 |
+| `scripts/check_frontend_contract.py` | 改：`EXPECTED_PAIRS` / `EXPECTED_ENDPOINTS` 与新端点清单 |
+
+**验证**
+
+```powershell
+.\.venv\Scripts\python.exe scripts\run_e2e.py -k "incremental_impact"
+.\.venv\Scripts\python.exe scripts\check_frontend_contract.py
+```
+
+**实跑核对点**
+
+- [ ] 手动种子用例已删除
+- [ ] 单 Tab / 溯源详情 / 撤销均有断言
+- [ ] 契约脚本计数与清单一致
+- [ ] 增量波及相关 e2e 全绿
+
+---
+
+### T228 · 收官：残留清理 + L6 载体 + 文档回填
+
+**前置**：T227
+
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `PROGRESS.md` | 改：14 期状态、收官数字、遗留处置 |
+| `specs/14-chapter-graph-simplification/tasks.md` | 改：验收记录、偏差登记 |
+| （代码残留） | 逐项核对删除清单与零改动清单 |
+
+**验证**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest --junitxml=var/pytest-full.xml
+.\.venv\Scripts\python.exe scripts\run_e2e.py
+cd web; npm run build; npm run lint; cd ..
+.\.venv\Scripts\python.exe scripts\check_frontend_contract.py
+.\.venv\Scripts\python.exe -m alembic heads
+```
+
+**实跑核对点**
+
+- [ ] 后端全量 ≥1952 passed 且 exit 0
+- [ ] e2e 全量 exit 0
+- [ ] build 通过、lint ≤36 warnings
+- [ ] head = `0036`
+- [ ] 21 条红线逐条有证据（见 §4）
+- [ ] L6「已评审」可由审计 + 标签状态回答
+- [ ] `PROGRESS.md` 已回填
+
+---
+
+## 3. 任务依赖
+
+```
+T212 ──┬── T213 ── T214 ── T215
+       │
+       ├── T216 ── T217 ── T221 ── T222 ── T223 ── T224 ── T225 ── T226 ── T227 ── T228
+       │
+       └── T218 ── T219 ── T220 ─────────────────────────────────────┘
+```
+
+- **可并行**：`T213→T215` 链 与 `T216→T217` 链 与 `T218→T220` 链三组互不阻塞；
+- **必须串行**：`T223 → T224`（先建两条路径再叠加校验）、`T226 → T227 → T228`（先定组件与 testid 再改用例再收官）；
+- `T221` 依赖 `T217`；`T226` 依赖 `T220` 与 `T225`。
+
+---
+
+## 4. 红线自检清单
+
+| # | 红线 | 怎么验 |
+|---|---|---|
+| 1 | 引用图模块零扩散语义 | `grep -rE "max_hops|weight|decay|propagation" app/incremental/links.py app/incremental/links_router.py app/models/chapter_link.py` 无命中 |
+| 2 | `graph_walk.py` 是唯一遍历实现 | `grep -rE "while frontier|deque|bfs" app/incremental/impact.py app/incremental/second_pass.py` 无命中 |
+| 3 | 配置默认值 = 旧行为 | `test_graph_walk` 默认配置断言：`depends_on,references` / 3 跳 / global_visited |
+| 4 | **用户触发**的删除不物理删行；系统幂等清理只允许两处 | `grep -n "session.delete\|delete(DocumentChapterLink)" app/incremental/links.py` → 改完后只允许命中 `extract_links` 与 `_persist_ai_links` 两处；`delete_link` 不得再出现物理删除 |
+| 4.1 | `app/documents/service.py` 只加一次快照调用 | `git diff -U0 app/documents/service.py` 只出现新增调用行，无既有逻辑改写 |
+| 5 | 快照只增不改 | `test_graph_snapshot` 断言建快照后无 UPDATE 路径 |
+| 6 | 分析只读快照 | `test_analysis_snapshot_bind` 断言改边后重跑结论不变 |
+| 7 | AI 不产出标签优先级 / 路径 / 跳数 | `test_context_builder` / `test_graph_walk` 换 Mock 后结果稳定 |
+| 8 | 单块失败不丢已成功块 | `test_partial_success` 全绿 + 新增切分失败用例 |
+| 9 | 迁移双库往返 + 结构复核 | `alembic heads` + `check_migration.py --column/--name/--table`（**无 `--revision`**）+ `SHOW CREATE TABLE` 人工核对 |
+| 10 | 每 Task 一个提交、≤5 文件 | `git log --oneline` + 每提交 `git diff --name-only` 计数 |
+| 11 | 既有 05 判定逻辑零变化 | `git diff -U0 app/incremental/engine.py` 删除行逐行确认为「插入过滤」而非「改判定」 |
+| 12 | `context.hops` 固定 1 | `grep -rn "context.hops" app/` 无配置读取；`test_context_builder` A→B→C 用例 |
+| 13 | R 为空 prompt 逐字节一致 | `test_context_builder` 冻结断言 |
+| 14 | 正文优先 | `test_context_builder` `context_dropped` 用例 |
+| 15 | 串味结构化拦截 | `test_context_builder` `context_leak` 用例 + 两个反例 |
+| 16 | 前端无手动选种子 | `grep -rn "manual_chapter_ids\|manualChapters" web/src/` 无命中 |
+| 17 | 撤销不物理删标签行 | `test_impact_review` 扩展断言行数不变 |
+| 18 | `content_hash` 确定性 | `test_graph_snapshot` 不同顺序同 hash 用例 |
+| 19 | 空快照单独判 | `test_analysis_snapshot_bind` `edge_count=0` 重建用例 |
+| 20 | `content_hash` 的 `Decimal` 格式统一 | `test_graph_snapshot`「`0.8` 与 `0.80` 同 hash」用例 |
+| 21 | 上下文默认关闭 | `incremental.context.enabled` 默认 `false`；AC-356~360 的用例显式开启后再断言 |
+
+---
+
+## 5. 验证记录
+
+| Task | 命令 | 真实数字 | 日期 |
+|---|---|---|---|
+| T212 | `pytest tests\incremental\test_chapter_link_models.py tests\incremental\test_chapter_link_migration.py -v` + `alembic upgrade head` / `downgrade 0034` / `upgrade head` + `check_migration.py` | **21 passed**（模型 10 + 迁移 11）；干净库 downgrade→upgrade 往返通过；`check_migration.py --column document_chapter_links.{status,updated_at,updated_by,voided_at,voided_by,void_reason} --name ck_chlinks_status --name uk_chlinks_to_chapter --name uk_chlinks_entity` → **本次目标零漂移**；三库 head = `0035`；后端全量 **1959 passed / 105 deselected / exit 0**（基线 1952 **+7**）；三模块 **900 passed**；前端 build 通过、lint **36 warnings / 0 errors**；契约脚本通过 | 2026-12-06 |
+| 基建 | `scripts/check_migrations.py` + 变异测试 + `pytest tests\common` + 后端全量 | 静态检查 35 个迁移文件 **0 ERROR / 17 WARN**（历史迁移真缺注释）；变异测试 4 项**全部抓红**（方言类型误用 / 缺 existing_type / 缺注释 / CHECK 不配对）；自测 `test_check_migrations.py` **11 passed**；`tests/common` **111 passed**；head 收口后后端全量 **1974 passed / 105 deselected / exit 0**（基线 1959 **+15**） | 2026-12-06 |
+
+---
+
+## 6. 实施中调整的地方
+
+> 与 spec / plan 的偏差写在此处，注明原因。收官总结的素材。
+
+| # | 偏差 | 原因 | 日期 |
+|---|---|---|---|
+| 1 | **T214 / T215 边界调整**：`GET /{id}/history` 接口（含 schemas + router）并入 T214；T215 只做前端 3 文件 | 按方案原拆分，T215 = `links.py` + `links_router.py` + `schemas.py` + 2 个前端文件 + `api/index.ts` = **6 文件**，超「单 Task ≤5」红线。接口与后端测试同批更内聚，前端独立一批 | 2026-12-06 |
+| 2 | **T226 / T227 边界调整**：清单导出并入 T226（`ImpactEntityTable` 内实现）；契约脚本同步移到 T227 | 方案原 T226 含 4 个前端组件 + `api/index.ts` + 契约脚本 = **6 文件**，超红线。导出逻辑本就在实体表内，无需单独文件 | 2026-12-06 |
+| 3 | **D7 自动打标签挂在产出阶段**（spec §3.5 明确） | 方案未写死落点；若放 `GET /impact` 会破坏 13 期「扫描只读不落库」红线 | 2026-12-06 |
+| 4 | **基线图快照的创建落点改为 `app/documents/service.py::activate_version`**，快照服务放 `app/common/graph_snapshot.py` | 原方案「documents 零改动」与「基线确认时建快照」互斥；补建方案会让历史在改图后漂移。中立模块避免反向依赖 | 2026-12-06 |
+| 5 | **迁移验证命令改为 `--column / --name / --table`** | `scripts/check_migration.py` 没有 `--revision` 参数，原命令不可执行；删除唯一键以 `SHOW CREATE TABLE` 为准 | 2026-12-06 |
+| 6 | **波及接口对外参数名订正为 `chapter_ids`** | 代码实际是 `chapter_ids`（内部参数才是 `manual_chapter_ids`），原写法会让 T220 改错位置 | 2026-12-06 |
+| 7 | **契约脚本本期不改计数** | `EXPECTED_PAIRS/ENDPOINTS` 只覆盖 impact 相关 schema 与端点，chapter-links 新增端点不在覆盖范围 | 2026-12-06 |
+| 8 | **内部幂等清理允许物理删**（`extract_links` / `_persist_ai_links`） | 全部软作废会让 AI 每次重跑堆积 voided 行；红线 4 改为「用户触发不物理删、系统清理只两处」 | 2026-12-06 |
+| 9 | **新增 AC-367（D7 自动打标签）** | 原 29 条 AC 未覆盖 D7 这一拍板决策，不可验收；AC 区间扩为 338~367（30 条） | 2026-12-06 |
+| 10 | **T212 实际改动 9 个文件，拆成 2 个提交**（`0094c4d` + `1eb5eec`） | 超「单 Task ≤5」红线。拆法：① 迁移 + ORM + 引用图测试（5 文件）；② 其余 4 个模块的 head 断言连带更新（4 文件）。② 依赖 ① 已在库中，单独可运行。**用户拍板同意拆法** | 2026-12-06 |
+| 11 | **迁移 `0035` 的 `status` 列注释分升级 / 降级两套文案** | 初始版本 downgrade 时仍写三值文案，导致库里留下「注释说三个状态、CHECK 只认两个」的错配。已加 `LEGACY_STATUS_COMMENT`，downgrade 用两值文案。**迁移与 ORM 两侧的注释必须逐字一致**（否则 `alembic check` 报 `modify_comment` 漂移） | 2026-12-06 |
+| 12 | **迁移里 `sa.BigInteger(unsigned=True)` 改为方言类型 `BIGINT(unsigned=True)`** | `sa.BigInteger()` 不接受参数，迁移直接 `TypeError`。从 `sqlalchemy.dialects.mysql` 导入 `BIGINT` / `DATETIME`（与 `app/models/chapter_link.py` 的写法一致）。**注意**：迁移第 ① 步已执行后才报错，MySQL DDL 非事务 → 库会处于半成品状态，需手工回滚后重跑 | 2026-12-06 |
+| 13 | **T212 之后插入 3 个「技术债偿还」基建提交**（`805f04a` / `88ddd67` / `df25b08`），不属 T212~T228 的任何一个 Task | 用户在 T212 收官后提出：「如何避免后续开发再碰到这 4 个坑」，并拍板**全做**（①②③④）。这 3 个提交是**跨 Task 的基建重构**，独立于 14 期业务任务：① 新增 `scripts/check_migrations.py`（AST 静态检查）+ 修 `check_migration.py` 子串误报；② `specs/验证约定.md` §3.6 补两条铁律；③ 7 处 head 断言收口 `tests/common/` + 既有表列断言改子集口径。**每个提交单独可运行** | 2026-12-06 |
+| 14 | **基建提交 ③ 涉及 9 个文件，破了一次「单 Task ≤5」红线**（用户拍板同意） | 10 个改动点里 7 个是「head 断言收口」，拆开会出现「一半收口一半没收口」的中间状态。已在提交 message 里显式备注 | 2026-12-06 |
