@@ -619,6 +619,7 @@ T212 ──┬── T213 ── T214 ── T215
 | Task | 命令 | 真实数字 | 日期 |
 |---|---|---|---|
 | T212 | `pytest tests\incremental\test_chapter_link_models.py tests\incremental\test_chapter_link_migration.py -v` + `alembic upgrade head` / `downgrade 0034` / `upgrade head` + `check_migration.py` | **21 passed**（模型 10 + 迁移 11）；干净库 downgrade→upgrade 往返通过；`check_migration.py --column document_chapter_links.{status,updated_at,updated_by,voided_at,voided_by,void_reason} --name ck_chlinks_status --name uk_chlinks_to_chapter --name uk_chlinks_entity` → **本次目标零漂移**；三库 head = `0035`；后端全量 **1959 passed / 105 deselected / exit 0**（基线 1952 **+7**）；三模块 **900 passed**；前端 build 通过、lint **36 warnings / 0 errors**；契约脚本通过 | 2026-12-06 |
+| T213 | `pytest tests\incremental\test_chapter_link_voided.py tests\incremental\test_chapter_link_delete.py -v` + `tests\incremental` 全量 + 后端全量 + e2e | 定向 **28 passed**（delete 12 + voided 16）；`tests\incremental` **528 passed**；后端全量 **1990 passed / 105 deselected / exit 0**（基线 1974 **+16**）；e2e `chapter_link` **14 passed**（原 1 failed，修复前端空态判断后转绿）；前端 build 通过、lint **36 warnings / 0 errors**；契约脚本通过；迁移静态检查 0 ERROR；红线 4 核对：物理删只剩 `extract_links` 与 `_persist_ai_links` 两处系统幂等清理 | 2026-12-06 |
 | 基建 | `scripts/check_migrations.py` + 变异测试 + `pytest tests\common` + 后端全量 | 静态检查 35 个迁移文件 **0 ERROR / 17 WARN**（历史迁移真缺注释）；变异测试 4 项**全部抓红**（方言类型误用 / 缺 existing_type / 缺注释 / CHECK 不配对）；自测 `test_check_migrations.py` **11 passed**；`tests/common` **111 passed**；head 收口后后端全量 **1974 passed / 105 deselected / exit 0**（基线 1959 **+15**） | 2026-12-06 |
 
 ---
@@ -643,3 +644,6 @@ T212 ──┬── T213 ── T214 ── T215
 | 12 | **迁移里 `sa.BigInteger(unsigned=True)` 改为方言类型 `BIGINT(unsigned=True)`** | `sa.BigInteger()` 不接受参数，迁移直接 `TypeError`。从 `sqlalchemy.dialects.mysql` 导入 `BIGINT` / `DATETIME`（与 `app/models/chapter_link.py` 的写法一致）。**注意**：迁移第 ① 步已执行后才报错，MySQL DDL 非事务 → 库会处于半成品状态，需手工回滚后重跑 | 2026-12-06 |
 | 13 | **T212 之后插入 3 个「技术债偿还」基建提交**（`805f04a` / `88ddd67` / `df25b08`），不属 T212~T228 的任何一个 Task | 用户在 T212 收官后提出：「如何避免后续开发再碰到这 4 个坑」，并拍板**全做**（①②③④）。这 3 个提交是**跨 Task 的基建重构**，独立于 14 期业务任务：① 新增 `scripts/check_migrations.py`（AST 静态检查）+ 修 `check_migration.py` 子串误报；② `specs/验证约定.md` §3.6 补两条铁律；③ 7 处 head 断言收口 `tests/common/` + 既有表列断言改子集口径。**每个提交单独可运行** | 2026-12-06 |
 | 14 | **基建提交 ③ 涉及 9 个文件，破了一次「单 Task ≤5」红线**（用户拍板同意） | 10 个改动点里 7 个是「head 断言收口」，拆开会出现「一半收口一半没收口」的中间状态。已在提交 message 里显式备注 | 2026-12-06 |
+| 15 | **T213 拆成 2 个提交**（`b0095a2` 后端 6 文件 + `29c3dda` 前端 2 文件） | T213 实际改动 8 文件，超「单 Task ≤5」红线。拆法：后端（errors / links / links_router / schemas + 2 测试）与前端（api 类型 / 抽屉空态）分开。**后端提交单独可运行**（前端类型未加 `voided` 时 TS 报错但不影响后端测试）；前端提交依赖后端已合入 | 2026-12-06 |
+| 16 | **新增错误码 `CHAPTER_LINK_ALREADY_VOIDED`（409）** | 方案只说「作废行不可编辑返回 409」，未定义「重复作废」的码。选 409 而非静默 200：用户点了「删除」却什么都没发生是困惑来源。方案 §5 的错误码清单需补这一条 | 2026-12-06 |
+| 17 | **前端空态判断改用「活跃边数」而非「全部行数」** | 软作废后行仍在表里，`links.length` 不再等于「有没有引用关系」。不改会导致 e2e 转红，且用户看到「我明明有一条边，怎么说没有」。**空态文案一字未改**（e2e 断言依赖） | 2026-12-06 |
