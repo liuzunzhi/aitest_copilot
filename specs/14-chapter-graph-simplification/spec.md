@@ -286,12 +286,20 @@
 |---|---|
 | `ChapterLinkTable.tsx` | 操作列新增「编辑」（仅 `link_type` 下拉）；作废行不可编辑；`voided` 行展示作废原因与置灰 |
 | `ChapterLinkDetailModal.tsx` | 新增「修改记录」区，消费 `GET /{id}/history` |
+| `ChapterLinkEditModal.tsx`（新增） | 编辑弹窗：**只有「关系类型」**一个可编辑项；类型下拉按目标形态过滤（章节型只给引用 / 依赖，实体型只给相关）；底部说明「源/目标错了请作废后重加」 |
+| `ChapterLinkDrawer.tsx` | 新增「已作废」区（`voided` 单独一区，不混进「已生效」）；接编辑弹窗 |
 | `ProjectIncrementalDrawer.tsx` | 双 Tab → **单 Tab「分析结果」** |
 | `IncrementalImpactPanel.tsx` | 删除手动种子 / 重扫按钮 / 独立链路表格；保留统计条与实体表 |
 | `ImpactEntityTable.tsx` | 行操作新增「确认为受影响 / 撤销受影响」；行点击打开溯源详情；新增「导出 CSV」 |
 | `ImpactTraceDrawer.tsx`（新增） | 只读溯源详情，承接原链路区内容与 `impact-paths-collapse` testid |
 
 **testid 契约**：`impact-paths-collapse` 迁到 `ImpactTraceDrawer` 容器；实体行 / 判定理由 / 章节树既有 testid 全部保留；新增 `impact-trace-open-{type}-{id}`、`impact-export-button`。
+
+**14 期 T215 落地时新增的 testid**：`chapter-link-edit-btn-{id}`（编辑按钮）、
+`chapter-link-edit-modal`（编辑弹窗）、`chapter-link-edit-type-select`（类型下拉）、
+`chapter-link-edit-confirm-btn`（保存按钮）、`chapter-link-edit-hint`（底部说明）、
+`chapter-link-history-table`（修改记录表）、`chapter-link-voided-section` /
+`chapter-link-voided-table`（已作废区）。既有 `chapter-link-detail-btn-{id}` 保留。
 
 ---
 
