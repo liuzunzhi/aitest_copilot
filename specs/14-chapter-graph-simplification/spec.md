@@ -274,9 +274,9 @@
 **新增错误码**：
 - `DUPLICATE_CHAPTER_LINK`（409）—— 活跃集判重冲突（**既有错误码，语义不变**：原先靠唯一键撞 1062，现改为服务层判重，HTTP 码与 code 均不变）
 - `CHAPTER_LINK_ALREADY_VOIDED`（409）—— 对已作废的边再次作废（**T213 落地时新增**，方案原只说「作废行不可编辑返回 409」，未定义重复作废的码）
-- `CHAPTER_LINK_FIELD_NOT_EDITABLE`（400）—— 编辑时试图改不可编辑字段
+- `CHAPTER_LINK_FIELD_NOT_EDITABLE`（400）—— 编辑时试图改不可编辑字段（**T214 落地时新增**）
 
-**不变错误码**：`CHAPTER_LINK_NOT_FOUND`（404）、`GUEST_NOT_ALLOWED`（403）、`NOT_PROJECT_ADMIN`（403）、`PROJECT_ARCHIVED`（409）。
+**不变错误码**：`CHAPTER_LINK_NOT_FOUND`（404）、`GUEST_NOT_ALLOWED`（403）、`NOT_PROJECT_ADMIN`（403）、`PROJECT_ARCHIVED`（409）、`INVALID_CHAPTER_LINK`（400，**T214 复用**：非法 `link_type` 与「类型与目标形态不匹配」均走这个既有码）。
 
 ---
 
@@ -349,16 +349,19 @@
 - 给定：一条 `pending` 或 `approved` 边
 - 当：`PATCH` 传 `link_type`
 - 则：200 且类型更新；请求体携带 `from_chapter_id` / `to_chapter_id` / `entity` / `confidence` 任一 → 400 `CHAPTER_LINK_FIELD_NOT_EDITABLE`；对 `voided` 行编辑 → 409
+- 追加（T214 落地）：`link_type` 非法 → 400 `INVALID_CHAPTER_LINK`；类型与目标形态不匹配（章节型 ↔ 实体型互改）→ 400 `INVALID_CHAPTER_LINK`（防脏边）；改成与既有活跃边重复 → 409 `DUPLICATE_CHAPTER_LINK`；编辑只改类型，**不改状态**（`pending` 仍是 `pending`）
 
 **AC-342 编辑审计**
 - 给定：一条边被编辑类型
 - 当：查询审计
 - 则：存在 `action='document.chapter_link.update'`，`before_data` 与 `after_data` 均含 `link_type` 的前后值
+- 追加（T214 落地）：`before_data` 与 `after_data` 的端点（`from_chapter_id` / `to_chapter_id` / `entity`）与 `status` **相同**——证明只改了类型
 
 **AC-343 修改记录可追溯**
 - 给定：一条边经历采纳、编辑、作废
 - 当：`GET /chapter-links/{id}/history`
 - 则：返回 ≥3 条记录，含时间、操作人、动作、字段前后值，按时间倒序
+- 追加（T214 落地）：**成员可读**（不限于管理员）；返回项含 `actor_name`（操作人用户名）；不存在的边 → 404 `CHAPTER_LINK_NOT_FOUND`；记录覆盖 `create` / `approve` / `update` / `delete` 四类动作
 
 #### 快照（T216 ~ T217）
 
