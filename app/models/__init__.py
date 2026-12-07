@@ -17,6 +17,7 @@ from app.models.baseline import (
 from app.models.baseline_derive import BaselineDerive, BaselineDeriveCandidate
 from app.models.baseline_new_drafts import BaselineNewDraft
 from app.models.baseline_review import BaselineReviewItem, BaselineReviewRound
+from app.models.chapter_graph import ChapterGraphSnapshot, ChapterGraphSnapshotEdge
 from app.models.chapter_link import DocumentChapterLink
 from app.models.document import BaselineSnapshot, Document, DocumentChapter, DocumentVersion
 from app.models.incremental import (
@@ -61,6 +62,8 @@ __all__ = [
     "BaselineReviewRound",
     "BaselineRevision",
     "BaselineSnapshot",
+    "ChapterGraphSnapshot",
+    "ChapterGraphSnapshotEdge",
     "Document",
     "DocumentChapter",
     "DocumentChapterLink",

@@ -148,6 +148,14 @@ class BaselineSnapshot(Base):
         INTEGER(unsigned=True), nullable=False, comment="项目内基线序号"
     )
     chapter_count: Mapped[int] = mapped_column(INTEGER(unsigned=True), nullable=False)
+    # 14 期 T216：绑定的章节引用图快照。
+    # **不建外键**——快照表只增不删，但基线记录要允许「快照被清理」后仍可读
+    # （读侧缺失走降级）。建外键会让快照清理阻塞基线记录。
+    graph_snapshot_id: Mapped[int | None] = mapped_column(
+        BIGINT(unsigned=True),
+        nullable=True,
+        comment="绑定的章节引用图快照（不建外键：快照被清理后基线记录仍要可读）",
+    )
     created_by: Mapped[int] = mapped_column(BIGINT(unsigned=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DATETIME(fsp=3), nullable=False, server_default=text("CURRENT_TIMESTAMP(3)")

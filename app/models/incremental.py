@@ -219,6 +219,19 @@ class IncrementalAnalysis(Base):
     apply_finished_at: Mapped[datetime | None] = mapped_column(
         DATETIME(fsp=3), nullable=True
     )
+    # ---- 14 期 T216：绑定两个章节引用图快照 ----
+    # **一律不建外键**——快照表只增不删，但分析记录要允许「快照被清理」后仍可读
+    # （读侧缺失走 `snapshot_missing` 降级）。建外键会让快照清理阻塞分析记录。
+    baseline_graph_snapshot_id: Mapped[int | None] = mapped_column(
+        BIGINT(unsigned=True),
+        nullable=True,
+        comment="分析时用的基线图快照（不建外键：快照被清理后分析记录仍要可读）",
+    )
+    target_graph_snapshot_id: Mapped[int | None] = mapped_column(
+        BIGINT(unsigned=True),
+        nullable=True,
+        comment="分析时用的目标版本图快照（不建外键：快照被清理后分析记录仍要可读）",
+    )
     created_by: Mapped[int] = mapped_column(BIGINT(unsigned=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DATETIME(fsp=3), nullable=False, server_default=text("CURRENT_TIMESTAMP(3)")
