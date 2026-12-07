@@ -2,6 +2,11 @@
 
 覆盖：删除成功（三种来源都可删）、跨版本删被拒、边不存在 404、
 权限矩阵、归档项目 409、审计。
+
+**14 期 T213 起「删除」改为软作废**（行不删，只改 `status='voided'`）：
+本文件里原先断言「边消失」的 4 处，已改成断言
+「**行仍在、状态是 voided、不在活跃集里**」。
+作废 / 判重的完整语义见 `test_chapter_link_voided.py`。
 """
 
 import pytest
@@ -59,11 +64,16 @@ def _rows(db: Session, version) -> list[DocumentChapterLink]:
     )
 
 
+def _active_rows(db: Session, version) -> list[DocumentChapterLink]:
+    """活跃集：`status != 'voided'`（消费侧看到的集合）。"""
+    return [row for row in _rows(db, version) if row.status != "voided"]
+
+
 # ------------------------------------------------------------ 删除成功
 
 
 def test_ac_225_delete_manual_link(client: TestClient, db: Session):
-    """删人工边 → 204，边消失。"""
+    """删人工边 → 204，**行仍在但已作废**（14 期软作废）。"""
     admin, project, document, version, rows = _chain(db)
     headers = helpers.login(client, admin)
     url = _url(project, document, version)
@@ -83,7 +93,11 @@ def test_ac_225_delete_manual_link(client: TestClient, db: Session):
     response = client.delete(f"{url}/{link_id}", headers=headers)
 
     assert response.status_code == 204, response.text
-    assert _rows(db, version) == []
+    # 14 期：软作废 —— 行仍在、状态是 voided、不在活跃集里
+    rows_now = _rows(db, version)
+    assert len(rows_now) == 1
+    assert rows_now[0].status == "voided"
+    assert _active_rows(db, version) == []
 
 
 def test_ac_225_delete_rule_link(client: TestClient, db: Session):
@@ -99,7 +113,13 @@ def test_ac_225_delete_rule_link(client: TestClient, db: Session):
     response = client.delete(f"{url}/{rule_rows[0].id}", headers=headers)
 
     assert response.status_code == 204, response.text
-    assert [row for row in _rows(db, version) if row.source == "rule"] == []
+    # 14 期：行仍在但已作废；活跃集里不再有规则边
+    assert [
+        row for row in _rows(db, version) if row.source == "rule" and row.status != "voided"
+    ] == []
+    assert any(
+        row.source == "rule" and row.status == "voided" for row in _rows(db, version)
+    )
 
 
 def test_ac_225_delete_ai_link(client: TestClient, db: Session, provider):
@@ -132,7 +152,13 @@ def test_ac_225_delete_ai_link(client: TestClient, db: Session, provider):
     response = client.delete(f"{url}/{ai_rows[0].id}", headers=headers)
 
     assert response.status_code == 204, response.text
-    assert [row for row in _rows(db, version) if row.source == "ai"] == []
+    # 14 期：行仍在但已作废
+    assert [
+        row for row in _rows(db, version) if row.source == "ai" and row.status != "voided"
+    ] == []
+    assert any(
+        row.source == "ai" and row.status == "voided" for row in _rows(db, version)
+    )
 
 
 def test_ac_225_delete_only_affects_target_link(client: TestClient, db: Session):
@@ -164,9 +190,12 @@ def test_ac_225_delete_only_affects_target_link(client: TestClient, db: Session)
     response = client.delete(f"{url}/{first.json()['id']}", headers=headers)
 
     assert response.status_code == 204, response.text
+    # 14 期：被作废的那条行仍在，另一条不受影响
     remaining = _rows(db, version)
-    assert len(remaining) == 1
-    assert remaining[0].entity == "登录失败"
+    assert len(remaining) == 2
+    active = _active_rows(db, version)
+    assert len(active) == 1
+    assert active[0].entity == "登录失败"
 
 
 # ------------------------------------------------------------ 不存在与越界

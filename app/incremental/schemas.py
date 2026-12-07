@@ -126,9 +126,16 @@ class ChapterLinkCreate(BaseModel):
 class ChapterLinkOut(BaseModel):
     """章节引用图的一条边，附带两端章节标题。
 
-    `status` 是**生命周期**（12.5 期）：`pending` 待评审 / `approved` 已生效。
+    `status` 是**生命周期**：`pending` 待评审 / `approved` 已生效 /
+    `voided` 已作废（14 期软作废，行仍在）。
+
     只有 AI 产出的边会是 `pending`——人工边与规则边天然已生效。
     `rationale` 是 AI 给出的分析理由（详情弹窗展示），其它来源为 null。
+
+    **14 期新增的五个留痕字段**（编辑与作废的追溯依据）：
+    `updated_by` / `updated_at` 是最后一次编辑的人与时间；
+    `voided_by` / `voided_at` / `void_reason` 是作废的人、时间与原因。
+    存量行（没被编辑过、没被作废过）这五个字段都是 null。
     """
 
     id: int
@@ -145,6 +152,12 @@ class ChapterLinkOut(BaseModel):
     rationale: str | None = None
     created_by: int
     created_at: datetime
+    # 14 期：编辑与作废留痕
+    updated_by: int | None = None
+    updated_at: datetime | None = None
+    voided_by: int | None = None
+    voided_at: datetime | None = None
+    void_reason: str | None = None
 
 
 class ChapterLinkApproveBatchIn(BaseModel):

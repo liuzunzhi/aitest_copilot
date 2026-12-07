@@ -592,6 +592,18 @@ class ChapterLinkNotFound(AppError):
     code = "CHAPTER_LINK_NOT_FOUND"
 
 
+class ChapterLinkAlreadyVoided(AppError):
+    """14 期 AC-339：引用边已被作废，再次作废。
+
+    **为什么不给 200**：用户点了「删除」却什么都没发生，是困惑的来源。
+    作废是**幂等**的语义，但幂等不等于「静默成功」——
+    明确告诉调用方「它已经是 voided 状态了」比假装成功更有用。
+    """
+
+    status_code = 409
+    code = "CHAPTER_LINK_ALREADY_VOIDED"
+
+
 class ChapterLinkAnalyzeFailed(AppError):
     """AI 分析引用关系失败（模型调不动或返回结构不合法）。"""
 
@@ -1161,6 +1173,7 @@ __all__ = [
     "CannotRemoveSelf",
     "ChapterLinkAnalyzeEmpty",
     "ChapterLinkAnalyzeFailed",
+    "ChapterLinkAlreadyVoided",
     "ChapterLinkNotFound",
     "ClearNoteRequired",
     "ClearReasonRequired",

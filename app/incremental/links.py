@@ -27,9 +27,11 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app.common.audit import write_audit
+from app.common.clock import utcnow_naive
 from app.common.config import get_settings
 from app.common.deps import SYSTEM_ADMIN
 from app.common.errors import (
+    ChapterLinkAlreadyVoided,
     ChapterLinkNotFound,
     DocumentNotFound,
     DocumentVersionNotFound,
@@ -651,10 +653,10 @@ def _record_link_analyze_run(
     )
 
 
-# ------------------------------------------------------------ 删除引用边
+# ------------------------------------------------------------ 作废引用边（软删除）
 
 
-def delete_link(
+def void_link(
     session: Session,
     *,
     project_id: int,
@@ -662,19 +664,29 @@ def delete_link(
     version_id: int,
     actor: User,
     link_id: int,
+    reason: str | None = None,
 ) -> None:
-    """删一条引用边（项目管理员）。
+    """作废一条引用边（项目管理员）——**软作废，行不删**。
 
-    **三种来源都可删**：`ai` / `manual` / `rule` 统一口径——
-    用户诉求是「可以修改或删除错误结果」，规则边也是「结果」，
-    限制它会让抽屉顶部的提示语变成半真。
+    **14 期起「删除」改为软作废**（spec §2.2 / AC-339）：
+    原来的 `session.delete(link)` 物理删行，会让「当初为什么这么判」无法解释——
+    引用边被删后，历史分析结果里的传播链路就断在那里，没人说得清
+    「这条边当时是 approved 还是 pending」。
 
-    `source='rule'` 的边删掉后，**下次「按规则重抽」会重新生成它**
-    （重抽是「按 `source='rule'` 先删后插」）。前端在删除确认框里
-    要把这一点告诉用户。
+    现在作废 = `status='voided'` + 写 `voided_by` / `voided_at` / `void_reason`，
+    行仍在表里，可查、可追溯。
+
+    **消费侧一律只读 `status='approved'`**（`second_pass.py` / `impact.py`），
+    作废即退出活跃图——**不需要改任何消费侧代码**。
+
+    **幂等**：对已作废的边再次调用 → 409 `CHAPTER_LINK_ALREADY_VOIDED`
+    （不是静默成功——用户点了「删除」却什么都没发生，是困惑的来源）。
+
+    `source='rule'` 的边作废后，**下次「按规则重抽」会重新生成它**
+    （重抽是「按 `source='rule'` 先删后插」）。前端在确认框里要告诉用户。
 
     **必须校验归属**：`id == link_id AND version_id == version_id`——
-    不校验就能跨版本删边。边不存在 / 不属于该版本 → 404
+    不校验就能跨版本作废边。边不存在 / 不属于该版本 → 404
     `CHAPTER_LINK_NOT_FOUND`。
     """
     ensure_writable_admin(session, project_id=project_id, actor=actor)
@@ -691,6 +703,9 @@ def delete_link(
     if link is None:
         raise ChapterLinkNotFound("引用关系不存在或不属于该文档版本")
 
+    if link.status == "voided":
+        raise ChapterLinkAlreadyVoided("该引用关系已被作废")
+
     before_data = {
         "document_id": document_id,
         "version_id": version_id,
@@ -699,12 +714,21 @@ def delete_link(
         "link_type": link.link_type,
         "entity": link.entity,
         "source": link.source,
+        "status": link.status,
     }
-    session.delete(link)
+
+    # **只改状态，不删行**（14 期 AC-339）。
+    link.status = "voided"
+    link.voided_by = actor.id
+    # `DATETIME(3)` 不存时区：必须用 `utcnow_naive()`（naive UTC），
+    # 带 tzinfo 的值写进去会被驱动静默丢掉时区，读回来再比较会抛 TypeError
+    link.voided_at = utcnow_naive()
+    link.void_reason = reason
     session.flush()
 
     write_audit(
         session,
+        # 沿用旧的 action 名：既有审计断言与统计口径零变化
         "document.chapter_link.delete",
         actor_id=actor.id,
         actor_role=actor.global_role,
@@ -712,6 +736,8 @@ def delete_link(
         target_type="document_chapter_link",
         target_id=link.id,
         before_data=before_data,
+        after_data={"status": "voided"},
+        reason=reason,
     )
     session.commit()
 
@@ -869,6 +895,51 @@ def _normalize_entity(entity: str | None) -> str | None:
     return cleaned or None
 
 
+def find_active_duplicate(
+    session: Session,
+    *,
+    version_id: int,
+    from_chapter_id: int,
+    link_type: str,
+    to_chapter_id: int | None,
+    entity: str | None,
+    exclude_link_id: int | None = None,
+) -> DocumentChapterLink | None:
+    """找「活跃集」里的重复边（14 期 D1：判重从 DB 层下沉到服务层）。
+
+    **判重维度**（与旧唯一键 `uk_chlinks_to_chapter` / `uk_chlinks_entity` 一致）：
+    `(version_id, from_chapter_id, link_type, 目标)`，**不含 `source`**。
+
+    不含 `source` 是刻意的：旧唯一键也不含它。若加上 `source`，
+    同源同类型同目标就能同时存在「规则边」与「人工边」——那是**放宽**既有约束。
+
+    **「活跃集」= `status != 'voided'`**（14 期 AC-340）：
+    作废的行仍在表里（可追溯），但**不占活跃名额**——
+    所以「作废后重新新增同一条」必须成功，否则用户永远加不回这条边。
+
+    `exclude_link_id` 用于**编辑**场景：编辑一条边时，
+    它自己不算重复（否则改不了任何字段）。
+    """
+    conditions = [
+        DocumentChapterLink.version_id == version_id,
+        DocumentChapterLink.from_chapter_id == from_chapter_id,
+        DocumentChapterLink.link_type == link_type,
+        # **排除已作废的行**——这是「作废后能重建」的关键
+        DocumentChapterLink.status != "voided",
+        (
+            DocumentChapterLink.to_chapter_id == to_chapter_id
+            if to_chapter_id is not None
+            else DocumentChapterLink.entity == entity
+        ),
+    ]
+    if exclude_link_id is not None:
+        conditions.append(DocumentChapterLink.id != exclude_link_id)
+
+    return session.scalar(
+        select(DocumentChapterLink).where(*conditions).limit(1)
+    )
+
+
 def create_link(
     session: Session,
     *,
@@ -905,17 +976,15 @@ def create_link(
         if entity_value is None:
             raise InvalidChapterLink("entity 不能为空")
 
-    existing = session.scalar(
-        select(DocumentChapterLink).where(
-            DocumentChapterLink.version_id == version_id,
-            DocumentChapterLink.from_chapter_id == from_chapter_id,
-            DocumentChapterLink.link_type == link_type,
-            (
-                DocumentChapterLink.to_chapter_id == to_chapter_id
-                if to_chapter_id is not None
-                else DocumentChapterLink.entity == entity_value
-            ),
-        )
+    # 14 期：判重只看**活跃集**（`status != 'voided'`）——
+    # 作废的行不占名额，所以「作废后重新加同一条」能成功（AC-340）
+    existing = find_active_duplicate(
+        session,
+        version_id=version_id,
+        from_chapter_id=from_chapter_id,
+        link_type=link_type,
+        to_chapter_id=to_chapter_id,
+        entity=entity_value,
     )
     if existing is not None:
         raise DuplicateChapterLink("相同源章节、类型与目标的引用已存在")
@@ -967,8 +1036,14 @@ def list_links(
     version_id: int,
     link_type: str | None = None,
     source: str | None = None,
+    status: str | None = None,
 ) -> list[dict]:
-    """引用图列表（不分页）。章节标题在服务层补齐，前端不用二次查询。"""
+    """引用图列表（不分页）。章节标题在服务层补齐，前端不用二次查询。
+
+    **`status` 筛选**（14 期）：支持 `pending` / `approved` / `voided`。
+    默认**不筛选**（返回全部，含作废行）——作废行是历史痕迹，
+    前端要能展示「这条曾被作废过」。
+    """
     _load_version(session, project_id=project_id, document_id=document_id, version_id=version_id)
 
     query = select(DocumentChapterLink).where(
@@ -978,6 +1053,8 @@ def list_links(
         query = query.where(DocumentChapterLink.link_type == link_type)
     if source is not None:
         query = query.where(DocumentChapterLink.source == source)
+    if status is not None:
+        query = query.where(DocumentChapterLink.status == status)
     rows = session.scalars(query.order_by(DocumentChapterLink.id)).all()
 
     titles = {
@@ -1002,6 +1079,12 @@ def list_links(
             "rationale": row.rationale,
             "created_by": row.created_by,
             "created_at": row.created_at,
+            # 14 期：编辑与作废留痕（前端展示「谁在什么时候作废的、为什么」）
+            "updated_by": row.updated_by,
+            "updated_at": row.updated_at,
+            "voided_by": row.voided_by,
+            "voided_at": row.voided_at,
+            "void_reason": row.void_reason,
         }
         for row in rows
     ]
@@ -1013,9 +1096,10 @@ __all__ = [
     "approve_link",
     "approve_links_batch",
     "create_link",
-    "delete_link",
     "ensure_member",
     "ensure_writable_admin",
     "extract_links",
+    "find_active_duplicate",
     "list_links",
+    "void_link",
 ]

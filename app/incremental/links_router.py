@@ -48,10 +48,17 @@ def list_links(
         default=None, pattern="^(references|depends_on|mentions_entity)$"
     ),
     source: str | None = Query(default=None, pattern="^(rule|manual|ai)$"),
+    status: str | None = Query(
+        default=None, pattern="^(pending|approved|voided)$"
+    ),
     session: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> list[ChapterLinkOut]:
-    """引用图列表。单版本量级小，不分页。"""
+    """引用图列表。单版本量级小，不分页。
+
+    **`status` 筛选**（14 期）：`pending` / `approved` / `voided`。
+    不传 = 返回全部（**含作废行**）——作废行是历史痕迹，要能看见。
+    """
     links.ensure_member(session, project_id=project_id, actor=user)
     return [
         ChapterLinkOut(**item)
@@ -62,6 +69,7 @@ def list_links(
             version_id=version_id,
             link_type=link_type,
             source=source,
+            status=status,
         )
     ]
 
@@ -230,21 +238,30 @@ def delete_link(
     document_id: int,
     version_id: int,
     link_id: int,
+    reason: str | None = None,
     session: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> Response:
-    """删一条引用边（项目管理员）。三种来源的边都可删。
+    """作废一条引用边（项目管理员）。三种来源的边都可作废。
 
-    删 `source='rule'` 的边后，再次「按规则重抽」会重新生成它——
+    **14 期起「删除」改为软作废**（AC-339）：行**仍在表里**，
+    只把 `status` 改成 `voided` 并写作废人 / 时间 / 原因——
+    历史分析结果里的传播链路不再因为删边而断掉。
+
+    **接口路径与 204 语义不变**（前端零改动）；对已作废的边再次调用
+    返回 409 `CHAPTER_LINK_ALREADY_VOIDED`。
+
+    作废 `source='rule'` 的边后，再次「按规则重抽」会重新生成它——
     前端在确认框里要提示这一点。
     """
-    links.delete_link(
+    links.void_link(
         session,
         project_id=project_id,
         document_id=document_id,
         version_id=version_id,
         actor=user,
         link_id=link_id,
+        reason=reason,
     )
     return Response(status_code=204)
 
