@@ -108,6 +108,10 @@ const CODE_TEXT: Record<string, string> = {
   INVALID_CHAPTER_LINK: '引用关系不合法：目标章节与实体名必须二选一',
   DUPLICATE_CHAPTER_LINK: '相同的引用关系已存在',
   CHAPTER_LINK_NOT_FOUND: '该引用关系不存在或已删除',
+  // 14 期 T213：软作废后再次作废
+  CHAPTER_LINK_ALREADY_VOIDED: '该引用关系已作废，不能重复作废',
+  // 14 期 T214：试图改不可编辑的字段（源章节 / 目标章节 / 置信度）
+  CHAPTER_LINK_FIELD_NOT_EDITABLE: '只有关系类型可以修改，源章节、目标章节与置信度不可修改',
   CHAPTER_LINK_ANALYZE_FAILED: 'AI 分析引用关系失败，请检查大模型配置后重试',
   CHAPTER_LINK_ANALYZE_EMPTY: '该文档版本没有可分析的章节内容',
   SECOND_PASS_NOT_READY: '第一遍分析尚未成功，不能执行第二遍',

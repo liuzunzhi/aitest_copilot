@@ -1368,6 +1368,32 @@ export interface ChapterLink {
   void_reason: string | null
 }
 
+/**
+ * 一条引用边的修改记录（14 期 T215）。
+ *
+ * 读的是后端审计表，字段与 `audit_logs` 对齐。
+ */
+export interface ChapterLinkHistory {
+  id: number
+  /**
+   * 审计动作：`document.chapter_link.create` / `.approve` / `.update` / `.delete`。
+   *
+   * `.delete` 是**旧 action 名**，14 期起删除语义变成「软作废」，
+   * 但审计 action 名沿用旧的（既有审计统计口径零变化）。
+   */
+  action: string
+  actor_id: number | null
+  /** 操作人用户名；后端一次查完，不做 N+1。 */
+  actor_name: string | null
+  /** 变更前的内容；`create` 时为 null（之前没有这条边）。 */
+  before_data: Record<string, unknown> | null
+  /** 变更后的内容。 */
+  after_data: Record<string, unknown> | null
+  /** 作废原因（只有作废动作有）。 */
+  reason: string | null
+  created_at: string
+}
+
 /** AI 分析引用关系的结果。 */
 export interface ChapterLinkAnalyzeResult {
   links: ChapterLink[]
@@ -1559,6 +1585,43 @@ export async function approveChapterLinksBatch(
   const { data } = await client.post<{ approved_count: number }>(
     `${CHAPTER_LINKS(projectId, documentId, versionId)}/approve-batch`,
     { link_ids: linkIds },
+  )
+  return data
+}
+
+/**
+ * 编辑一条引用边——**只允许改关系类型**（14 期 T215）。
+ *
+ * 源章节 / 目标章节 / 置信度**不可编辑**：两端章节错了请作废后重新新增。
+ * 后端对多传字段返 400 `CHAPTER_LINK_FIELD_NOT_EDITABLE`。
+ */
+export async function updateChapterLink(
+  projectId: number,
+  documentId: number,
+  versionId: number,
+  linkId: number,
+  body: { link_type: ChapterLink['link_type'] },
+): Promise<ChapterLink> {
+  const { data } = await client.patch<ChapterLink>(
+    `${CHAPTER_LINKS(projectId, documentId, versionId)}/${linkId}`,
+    body,
+  )
+  return data
+}
+
+/**
+ * 取一条边的修改记录（**时间倒序**，最新的在最上面）。
+ *
+ * 记录覆盖创建 / 采纳 / 编辑 / 作废四类动作，**成员可读**。
+ */
+export async function getChapterLinkHistory(
+  projectId: number,
+  documentId: number,
+  versionId: number,
+  linkId: number,
+): Promise<ChapterLinkHistory[]> {
+  const { data } = await client.get<ChapterLinkHistory[]>(
+    `${CHAPTER_LINKS(projectId, documentId, versionId)}/${linkId}/history`,
   )
   return data
 }

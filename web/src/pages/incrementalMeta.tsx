@@ -69,6 +69,25 @@ export const LINK_SOURCE_META: Record<string, { label: string; color: string }> 
 export const LINK_STATUS_META: Record<string, { label: string; color: string }> = {
   pending: { label: '待评审', color: 'orange' },
   approved: { label: '已生效', color: 'success' },
+  // 14 期 T213：软作废。行仍在表里（历史痕迹），但不再是有效引用关系。
+  // 用灰色——它不是错误，也不是待办，只是一条「已结束」的记录。
+  voided: { label: '已作废', color: 'default' },
+}
+
+/**
+ * 审计动作 → 中文（14 期 T215 修改记录区）。
+ *
+ * **`.delete` 是旧 action 名**：14 期起删除语义变成「软作废」，
+ * 但审计 action 名沿用旧的（既有审计统计口径零变化），
+ * 所以这里也照旧翻成「作废」，不能翻成「删除」——
+ * 用户看到「删除」会以为行没了，实际行还在。
+ */
+export const LINK_AUDIT_ACTION_META: Record<string, string> = {
+  'document.chapter_link.create': '创建',
+  'document.chapter_link.approve': '采纳',
+  'document.chapter_link.update': '编辑类型',
+  'document.chapter_link.delete': '作废',
+  'document.chapter_link.analyze': 'AI 分析',
 }
 
 /** 丢弃标识 → 中文（只出现在 stats.discarded，不会作为 HTTP 错误码）。 */
