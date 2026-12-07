@@ -220,6 +220,19 @@ def cleanup_e2e_data(name_prefix: str = "e2e-") -> dict[str, int]:
         ("baseline_revisions", f"DELETE FROM baseline_revisions WHERE project_id IN ({in_projects})"),
         ("baseline_snapshots", f"DELETE FROM baseline_snapshots WHERE project_id IN ({in_projects})"),
         (
+            # 14 期 0036 图快照：明细 → 头。
+            # 明细的 ON DELETE CASCADE 在 `FOREIGN_KEY_CHECKS=0` 时**不生效**
+            # （与上面 baseline_new_drafts 同理），必须显式先删，否则 e2e 库越跑越大。
+            "chapter_graph_snapshot_edges",
+            "DELETE FROM chapter_graph_snapshot_edges WHERE snapshot_id IN ("
+            "SELECT id FROM chapter_graph_snapshots WHERE project_id IN ("
+            f"{in_projects}))",
+        ),
+        (
+            "chapter_graph_snapshots",
+            f"DELETE FROM chapter_graph_snapshots WHERE project_id IN ({in_projects})",
+        ),
+        (
             "baseline_derive_candidates",
             f"DELETE FROM baseline_derive_candidates WHERE project_id IN ({in_projects})",
         ),
