@@ -26,6 +26,7 @@ import {
 import type { Chapter, ChapterLink } from '../api'
 import { errorMessage } from '../api/client'
 import ChapterLinkDetailModal from './ChapterLinkDetailModal'
+import ChapterLinkEditModal from './ChapterLinkEditModal'
 import ChapterLinkTable from './ChapterLinkTable'
 
 interface Props {
@@ -114,9 +115,11 @@ export default function ChapterLinkDrawer({
   const [submitting, setSubmitting] = useState(false)
   const [deletingId, setDeletingId] = useState<number | null>(null)
   const [approvingId, setApprovingId] = useState<number | null>(null)
+  const [editingId, setEditingId] = useState<number | null>(null)
   const [batchApproving, setBatchApproving] = useState(false)
   const [selectedIds, setSelectedIds] = useState<number[]>([])
   const [detail, setDetail] = useState<ChapterLink | null>(null)
+  const [editing, setEditing] = useState<ChapterLink | null>(null)
   const [targetKind, setTargetKind] = useState<'chapter' | 'entity'>('chapter')
   const [form] = Form.useForm<{
     from_chapter_id: number
@@ -153,6 +156,14 @@ export default function ChapterLinkDrawer({
   )
   const effectiveLinks = useMemo(
     () => links.filter((item) => item.status === 'approved'),
+    [links],
+  )
+  /**
+   * **已作废区**（14 期 T213 起）：软作废后行**仍在表里**，
+   * 但它不是一条有效引用关系——单独一个区展示，别混进「已生效」。
+   */
+  const voidedLinks = useMemo(
+    () => links.filter((item) => item.status === 'voided'),
     [links],
   )
   /**
@@ -358,11 +369,16 @@ export default function ChapterLinkDrawer({
                 loading={loading}
                 deletingId={deletingId}
                 approvingId={approvingId}
+                editingId={editingId}
                 rowSelection={canWrite ? rowSelection : undefined}
                 emptyText="没有待评审的引用关系"
                 onDetail={setDetail}
                 onDelete={(link) => void remove(link)}
                 onApprove={(link) => void approveOne(link)}
+                onEdit={(link) => {
+                  setEditing(link)
+                  setEditingId(link.id)
+                }}
               />
             </div>
           ) : null}
@@ -378,6 +394,7 @@ export default function ChapterLinkDrawer({
               loading={loading}
               deletingId={deletingId}
               approvingId={approvingId}
+              editingId={editingId}
               emptyText={
                 activeLinkCount === 0
                   ? '该版本还没有引用关系'
@@ -386,8 +403,34 @@ export default function ChapterLinkDrawer({
               onDetail={setDetail}
               onDelete={(link) => void remove(link)}
               onApprove={(link) => void approveOne(link)}
+              onEdit={(link) => {
+                setEditing(link)
+                setEditingId(link.id)
+              }}
             />
           </div>
+
+          {/* 已作废区（14 期 T213）：行仍在表里，可追溯但不可再操作。 */}
+          {voidedLinks.length > 0 ? (
+            <div data-testid="chapter-link-voided-section">
+              <Typography.Title level={5} style={{ marginTop: 0 }}>
+                已作废（{voidedLinks.length}）
+              </Typography.Title>
+              <ChapterLinkTable
+                links={voidedLinks}
+                mode="voided"
+                canWrite={canWrite}
+                loading={loading}
+                deletingId={deletingId}
+                approvingId={approvingId}
+                editingId={editingId}
+                emptyText="没有被作废的引用关系"
+                onDetail={setDetail}
+                onDelete={(link) => void remove(link)}
+                onApprove={(link) => void approveOne(link)}
+              />
+            </div>
+          ) : null}
 
           {canWrite ? (
             <div>
@@ -486,13 +529,30 @@ export default function ChapterLinkDrawer({
             </div>
           ) : (
             <Typography.Text type="secondary">
-              只有项目管理员可以分析、采纳、补链与删除引用图，你可以查看已有关系。
+              只有项目管理员可以分析、采纳、编辑、补链与删除引用图，你可以查看已有关系。
             </Typography.Text>
           )}
         </Space>
       </ConfigProvider>
 
-      <ChapterLinkDetailModal link={detail} onClose={() => setDetail(null)} />
+      <ChapterLinkDetailModal
+        projectId={projectId}
+        documentId={documentId}
+        versionId={versionId}
+        link={detail}
+        onClose={() => setDetail(null)}
+      />
+      <ChapterLinkEditModal
+        projectId={projectId}
+        documentId={documentId}
+        versionId={versionId}
+        link={editing}
+        onClose={() => {
+          setEditing(null)
+          setEditingId(null)
+        }}
+        onUpdated={() => void reload()}
+      />
     </Drawer>
   )
 }
