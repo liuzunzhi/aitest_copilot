@@ -32,6 +32,7 @@ from app.common.config import get_settings
 from app.common.deps import SYSTEM_ADMIN
 from app.common.errors import (
     ChapterLinkAlreadyVoided,
+    ChapterLinkFieldNotEditable,
     ChapterLinkNotFound,
     DocumentNotFound,
     DocumentVersionNotFound,
@@ -57,6 +58,7 @@ from app.models.chapter_link import CHAPTER_LINK_TYPES, DocumentChapterLink
 from app.models.document import Document, DocumentChapter, DocumentVersion
 from app.models.incremental import PromptTemplate
 from app.models.project import Project, ProjectMember
+from app.models.system import AuditLog
 from app.models.user import User
 
 # AI 分析用的提示词模板类型（独立成一个类型，理由见 spec §2.3）
@@ -742,6 +744,190 @@ def void_link(
     session.commit()
 
 
+# ------------------------------------------------------------ 编辑（仅改关系类型）
+
+# **不允许编辑的字段**（14 期 T214 / AC-341）。
+# 源 / 目标章节与置信度都不是「类型写错了」能修的——改了等于换了一条边。
+# 用户诉求是「类型写错了」，端点错了应该**作废后重新新增**。
+NOT_EDITABLE_FIELDS = ("from_chapter_id", "to_chapter_id", "entity", "confidence")
+
+
+def update_link(
+    session: Session,
+    *,
+    project_id: int,
+    document_id: int,
+    version_id: int,
+    actor: User,
+    link_id: int,
+    link_type: str,
+    extra_fields: dict[str, object] | None = None,
+) -> DocumentChapterLink:
+    """编辑一条引用边（项目管理员）——**只允许改关系类型**（14 期 T214）。
+
+    **四条硬约束**：
+
+    1. **只允许改 `link_type`**：请求里出现源章节 / 目标章节 / 实体 /
+       置信度任一 → 400 `CHAPTER_LINK_FIELD_NOT_EDITABLE`。
+    2. **不改状态**：待评审、已生效的行都可编辑（只改类型）。
+       已作废的行**不可编辑** → 409。
+    3. **类型必须与目标形态匹配**：章节型边（`references` / `depends_on`）
+       改不成实体型（`mentions_entity`），反之亦然 → 400。
+       不拦的话会落成**脏边**：`mentions_entity` 的边带着 `to_chapter_id`，
+       消费侧被 `to_chapter_id IS NOT NULL` 静默过滤掉。
+    4. **判重只看活跃集**：改成别的类型后若与既有活跃边重复 → 409。
+
+    **不校验置信度是否可编辑**——它根本不在请求体里（见约束 1）。
+    """
+    ensure_writable_admin(session, project_id=project_id, actor=actor)
+    _load_version(
+        session, project_id=project_id, document_id=document_id, version_id=version_id
+    )
+
+    # ① 字段白名单：多余字段一律拒绝（错误码可控，不靠 pydantic 的 422）
+    offending = [
+        name for name in NOT_EDITABLE_FIELDS if (extra_fields or {}).get(name) is not None
+    ]
+    if offending:
+        raise ChapterLinkFieldNotEditable(
+            f"只有关系类型可以编辑；{('、'.join(offending))} 不可编辑——"
+            f"两端章节错了请作废后重新新增"
+        )
+
+    link = _load_version_link(session, version_id=version_id, link_id=link_id)
+
+    # ② 已作废的行不可编辑
+    if link.status == "voided":
+        raise ChapterLinkAlreadyVoided("该引用关系已作废，不可编辑")
+
+    # ③ 类型合法性 + 与目标形态的匹配
+    if link_type not in CHAPTER_LINK_TYPES:
+        raise InvalidChapterLink(
+            "link_type 只支持 references / depends_on / mentions_entity"
+        )
+    has_chapter_target = link.to_chapter_id is not None
+    if link_type == "mentions_entity" and has_chapter_target:
+        raise InvalidChapterLink(
+            "这条边指向章节，不能改成 mentions_entity（实体型边不带章节目标）"
+        )
+    if link_type in ("references", "depends_on") and not has_chapter_target:
+        raise InvalidChapterLink(
+            "这条边指向实体，不能改成 references / depends_on（章节型边必须有章节目标）"
+        )
+
+    # ④ 判重：改成新类型后若与既有活跃边重复 → 409
+    duplicate = find_active_duplicate(
+        session,
+        version_id=version_id,
+        from_chapter_id=link.from_chapter_id,
+        link_type=link_type,
+        to_chapter_id=link.to_chapter_id,
+        entity=link.entity,
+        exclude_link_id=link.id,
+    )
+    if duplicate is not None:
+        raise DuplicateChapterLink("相同源章节、类型与目标的引用已存在")
+
+    before_link_type = link.link_type
+    link.link_type = link_type
+    link.updated_by = actor.id
+    link.updated_at = utcnow_naive()
+    session.flush()
+
+    write_audit(
+        session,
+        "document.chapter_link.update",
+        actor_id=actor.id,
+        actor_role=actor.global_role,
+        project_id=project_id,
+        target_type="document_chapter_link",
+        target_id=link.id,
+        before_data={
+            "document_id": document_id,
+            "version_id": version_id,
+            "from_chapter_id": link.from_chapter_id,
+            "to_chapter_id": link.to_chapter_id,
+            "entity": link.entity,
+            "link_type": before_link_type,
+            "status": link.status,
+        },
+        after_data={
+            "document_id": document_id,
+            "version_id": version_id,
+            "from_chapter_id": link.from_chapter_id,
+            "to_chapter_id": link.to_chapter_id,
+            "entity": link.entity,
+            "link_type": link_type,
+            "status": link.status,
+        },
+    )
+    session.commit()
+    return link
+
+
+def get_link_history(
+    session: Session,
+    *,
+    project_id: int,
+    document_id: int,
+    version_id: int,
+    actor: User,
+    link_id: int,
+) -> list[dict]:
+    """取一条边的修改记录（14 期 T214 / AC-343），**按时间倒序**。
+
+    读的是 `audit_logs` 里 `target_type='document_chapter_link'` 且
+    `target_id=link_id` 的记录——采纳 / 编辑 / 作废三类动作都在里面，
+    用户能一眼看清「这条边经历了什么」。
+
+    **为什么按 `created_at DESC`**：用户问的是「最近发生过什么」，
+    最新的在最上面。
+
+    **成员可读**（不是只有管理员）：这是「这条边是什么」的透明化，
+    读不改，普通成员也应该看得到。
+    """
+    ensure_member(session, project_id=project_id, actor=actor)
+    _load_version(
+        session, project_id=project_id, document_id=document_id, version_id=version_id
+    )
+    # 校验边归属（不存在 → 404，与其它边接口口径一致）
+    _load_version_link(session, version_id=version_id, link_id=link_id)
+
+    logs = list(
+        session.scalars(
+            select(AuditLog)
+            .where(
+                AuditLog.target_type == "document_chapter_link",
+                AuditLog.target_id == str(link_id),
+            )
+            .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+        ).all()
+    )
+
+    # 操作人 id → 用户名（一次查完，不做 N+1）
+    actor_ids = {log.actor_id for log in logs if log.actor_id is not None}
+    names: dict[int, str] = {}
+    if actor_ids:
+        for user_id, username in session.execute(
+            select(User.id, User.username).where(User.id.in_(actor_ids))
+        ).all():
+            names[int(user_id)] = str(username)
+
+    return [
+        {
+            "id": log.id,
+            "action": log.action,
+            "actor_id": log.actor_id,
+            "actor_name": names.get(log.actor_id) if log.actor_id is not None else None,
+            "before_data": log.before_data,
+            "after_data": log.after_data,
+            "reason": log.reason,
+            "created_at": log.created_at,
+        }
+        for log in logs
+    ]
+
+
 # ------------------------------------------------------------ 采纳（人工评审）
 
 
@@ -1091,6 +1277,7 @@ def list_links(
 
 
 __all__ = [
+    "NOT_EDITABLE_FIELDS",
     "RULE_CONFIDENCE",
     "analyze_links",
     "approve_link",
@@ -1100,6 +1287,8 @@ __all__ = [
     "ensure_writable_admin",
     "extract_links",
     "find_active_duplicate",
+    "get_link_history",
     "list_links",
+    "update_link",
     "void_link",
 ]

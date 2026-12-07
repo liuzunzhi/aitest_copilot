@@ -2,13 +2,15 @@
 
 前缀 `/api/projects/{project_id}/documents/{document_id}/versions/{version_id}/links`：
 
-- `GET  ""`             引用图列表（不分页，可按 link_type / source 筛选）
+- `GET  ""`             引用图列表（不分页，可按 link_type / source / status 筛选）
 - `POST ""`             手动补一条（项目管理员，落库即 `approved`）
 - `POST /extract`       按规则重抽取（幂等，项目管理员）
 - `POST /analyze`       AI 分析引用关系（项目管理员，产出的边落 `pending` 待评审）
 - `POST /approve-batch` 批量采纳待评审的边（项目管理员，整批原子）
 - `POST /{id}/approve`  采纳一条（项目管理员，幂等）
-- `DELETE /{id}`        删一条引用边（项目管理员）
+- `PATCH /{id}`         编辑一条（项目管理员，**仅关系类型**）
+- `GET  /{id}/history`  修改记录（成员可读，时间倒序）
+- `DELETE /{id}`        作废一条引用边（项目管理员，**软作废，行不删**）
 
 读权限随文档章节（成员含访客）；写权限单独校验，固定顺序是
 项目不存在 404 → 已归档 409 → 不是管理员 403。
@@ -25,7 +27,9 @@ from app.incremental.schemas import (
     ChapterLinkApproveBatchIn,
     ChapterLinkApproveBatchOut,
     ChapterLinkCreate,
+    ChapterLinkHistoryItem,
     ChapterLinkOut,
+    ChapterLinkUpdate,
 )
 from app.llm.provider import LLMProvider, get_provider
 from app.models.user import User
@@ -218,6 +222,78 @@ def approve_link(
         version_id=version_id,
         actor=user,
         link_id=link_id,
+    )
+    item = next(
+        row
+        for row in links.list_links(
+            session,
+            project_id=project_id,
+            document_id=document_id,
+            version_id=version_id,
+        )
+        if row["id"] == link.id
+    )
+    return ChapterLinkOut(**item)
+
+
+@router.get("/{link_id}/history", response_model=list[ChapterLinkHistoryItem])
+def get_link_history(
+    project_id: int,
+    document_id: int,
+    version_id: int,
+    link_id: int,
+    session: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> list[ChapterLinkHistoryItem]:
+    """取一条边的修改记录（**成员可读**，时间倒序）。
+
+    详情页的「修改记录」区用：让用户能回答「这条边什么时候被谁改过、
+    之前是什么类型」。
+
+    **读不改，所以普通成员也能看**——这是「这条边是什么」的透明化。
+    """
+    return [
+        ChapterLinkHistoryItem(**item)
+        for item in links.get_link_history(
+            session,
+            project_id=project_id,
+            document_id=document_id,
+            version_id=version_id,
+            actor=user,
+            link_id=link_id,
+        )
+    ]
+
+
+@router.patch("/{link_id}", response_model=ChapterLinkOut)
+def update_link(
+    project_id: int,
+    document_id: int,
+    version_id: int,
+    link_id: int,
+    payload: ChapterLinkUpdate,
+    session: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> ChapterLinkOut:
+    """编辑一条引用边（项目管理员）——**仅允许改关系类型**（14 期 T214）。
+
+    **源章节 / 目标章节 / 置信度不可编辑**：两端章节错了请**作废后重新新增**。
+    请求里带这些字段 → 400 `CHAPTER_LINK_FIELD_NOT_EDITABLE`。
+
+    **待评审、已生效的行都可编辑**（只改类型，不改状态）；
+    已作废的行 → 409。
+    """
+    link = links.update_link(
+        session,
+        project_id=project_id,
+        document_id=document_id,
+        version_id=version_id,
+        actor=user,
+        link_id=link_id,
+        link_type=payload.link_type,
+        # 多余字段原样传下去，由服务层识别并返 400（错误码可控，
+        # 不靠 pydantic 的 422）
+        extra_fields=payload.model_extra,
     )
     item = next(
         row

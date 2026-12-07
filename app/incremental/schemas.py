@@ -7,7 +7,7 @@
 
 from datetime import datetime
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from app.baselines.schemas import Page
 
@@ -121,6 +121,45 @@ class ChapterLinkCreate(BaseModel):
     link_type: str
     to_chapter_id: int | None = None
     entity: str | None = None
+
+
+class ChapterLinkUpdate(BaseModel):
+    """编辑一条引用边 —— **只允许改关系类型**（14 期 T214 / AC-341）。
+
+    **唯一可编辑字段是 `link_type`**。源章节 / 目标章节 / 置信度都**不允许**改：
+    改端点意味着这条边换了一条语义，用户的诉求是「类型写错了」，
+    不是「这条边连错了章节」——后者应该**作废后重新新增**。
+
+    **为什么用 `extra="allow"` 而不是 `forbid`**：
+    - `forbid` 会让 pydantic 直接返回 **422**（多传字段），与项目
+      「服务层校验返 400」的既有口径不一致；
+    - `allow` 让多余字段**原样进模型**，由服务层显式识别并抛
+      **400 `CHAPTER_LINK_FIELD_NOT_EDITABLE`**，错误码可控。
+
+    这里的 `extra="allow"` **只用于捕获多余字段**，不代表它们可写——
+    服务层会逐个拒绝。
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    link_type: str
+
+
+class ChapterLinkHistoryItem(BaseModel):
+    """一条引用边的修改记录（14 期 T214 / AC-343）。
+
+    详情页的「修改记录」区用：让用户能回答
+    「这条边什么时候被谁改过、之前是什么类型」。
+    """
+
+    id: int
+    action: str
+    actor_id: int | None = None
+    actor_name: str | None = None
+    before_data: dict | None = None
+    after_data: dict | None = None
+    reason: str | None = None
+    created_at: datetime
 
 
 class ChapterLinkOut(BaseModel):

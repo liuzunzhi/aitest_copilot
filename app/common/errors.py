@@ -604,6 +604,17 @@ class ChapterLinkAlreadyVoided(AppError):
     code = "CHAPTER_LINK_ALREADY_VOIDED"
 
 
+class ChapterLinkFieldNotEditable(AppError):
+    """14 期 AC-341：试图编辑不允许编辑的字段。
+
+    **只有关系类型可编辑**——源章节 / 目标章节 / 置信度都不可改。
+    两端章节错了应该**作废后重新新增**（那是另一条边，不是同一条边改了类型）。
+    """
+
+    status_code = 400
+    code = "CHAPTER_LINK_FIELD_NOT_EDITABLE"
+
+
 class ChapterLinkAnalyzeFailed(AppError):
     """AI 分析引用关系失败（模型调不动或返回结构不合法）。"""
 
@@ -1174,6 +1185,7 @@ __all__ = [
     "ChapterLinkAnalyzeEmpty",
     "ChapterLinkAnalyzeFailed",
     "ChapterLinkAlreadyVoided",
+    "ChapterLinkFieldNotEditable",
     "ChapterLinkNotFound",
     "ClearNoteRequired",
     "ClearReasonRequired",
