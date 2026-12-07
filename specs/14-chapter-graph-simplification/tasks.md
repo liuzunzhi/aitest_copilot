@@ -250,13 +250,27 @@ cd web; npm run build; npm run lint; cd ..
 
 **实跑核对点**
 
-- [ ] 环路切断，`cycle_cut_count` 正确
-- [ ] 孤立节点无路径
-- [ ] NULL 置信度按 1.0 连乘
-- [ ] 跳数边界（`max_hops=3` 时第 4 跳不可达）
-- [ ] `min_path_confidence` 生效
-- [ ] 配置缺失 / 非法 → 默认 + warning，不抛错
-- [ ] 变异测试：删断环条件 → 环路用例转红
+- [x] 环路切断，`cycle_cut_count` 正确
+- [x] 孤立节点无路径
+- [x] NULL 置信度按 1.0 连乘
+- [x] 跳数边界（`max_hops=3` 时第 4 跳不可达）
+- [x] `min_path_confidence` 生效
+- [x] 配置缺失 / 非法 → 默认 + warning，不抛错
+- [x] 变异测试：删断环条件 → 环路用例转红
+
+**补充核对点（T218 落地时追加）**
+
+- [x] `cycle_cut_count` **只数真环**（菱形图 = 0）
+- [x] 路径置信度是**连乘**不是相加
+- [x] 同起点同终点保留置信度最高的那条
+- [x] `source` 只作展示不做加权（rule / manual / ai 同等参与）
+- [x] `unreachable_seeds` 是纯图属性，与种子顺序无关
+- [x] `min_path_confidence` 只在产出时过滤，**不参与剪枝**
+- [x] `max_hops` 钳制在 1~5
+- [x] 配置**逐项独立判定**（一项坏的不影响其它项）
+- [x] `bool` 不当整数用；空 `edge_types` 判非法；阈值越界判非法
+- [x] 红线 1 核对：引用图三文件无 `max_hops|weight|decay|propagation` 命中
+- [x] 红线 3 核对：默认配置 = `('depends_on', 'references')` / 3 跳 / `global_visited`
 
 ---
 
@@ -625,6 +639,7 @@ T212 ──┬── T213 ── T214 ── T215
 | T215 | `npm run build` + `npm run lint` + `scripts\run_e2e.py` + 契约脚本 | 前端 build 通过；lint **36 warnings / 0 errors**（**与基线一致，零新增**）；契约脚本「前后端字段与路径全部一致」；新增 e2e **6 passed**；`chapter_link` 相关 e2e **20 passed**；e2e 全量 **109 passed / 2 failed**（2 条是已知遗留：项目列表归档相关 `test_ac_31_project_lifecycle_ui` / `test_ac_33_34_archived_project_ui`，不属 14 期）；提交 `25e7996`（4 文件）+ `f619a46`（4 文件） | 2026-12-07 |
 | T216 | `alembic upgrade head` / `downgrade 0035` / `upgrade head` + `check_migration.py --table --column` + `check_migrations.py` + `pytest tests\incremental\test_graph_snapshot_migration.py` + 后端全量 + e2e 抽样 | 干净库 head = **0036**，upgrade→downgrade→upgrade **往返通过**；`check_migration.py --table chapter_graph_snapshots --table chapter_graph_snapshot_edges --column baseline_snapshots.graph_snapshot_id --column incremental_analyses.baseline_graph_snapshot_id --column incremental_analyses.target_graph_snapshot_id` → **本次目标零漂移**（补了 ORM 侧 5 处漏写的列注释才达成）；静态检查 **0 ERROR / 17 WARN**；`SHOW CREATE TABLE` 实测：明细 FK 带 `ON DELETE CASCADE`、两表**无 UNIQUE KEY**；实跑 CASCADE（插 1 头 + 2 明细 → 删头 → 明细 0 条）；三个绑定列实测 `nullable=YES` 且注释为中文；三库（v2 / clean / e2e）均升到 0036；定向 **12 passed**；`tests/common` + `tests/incremental` **672 passed**；后端全量 **2023 passed / 111 deselected / exit 0**（基线 2011 **+12**）；e2e 抽样 6 passed + 清理摘要正常；提交 `9468e44`（5 文件）+ `35b02ef`（2 文件） | 2026-12-07 |
 | T217 | `pytest tests\incremental\test_graph_snapshot.py -v` + `tests\incremental` + `tests\common` + 后端全量 + 变异测试 + 真实库回填实跑 | 定向 **25 passed**；`tests/incremental` + `tests/common` **697 passed / 0 failed**；后端全量 **2048 passed / 111 deselected / exit 0**（干净库，基线 2023 **+25**）；变异测试 2 项**全部抓红**（去 Decimal 两位归一 → 1 条红；去排序归一 → 2 条红）；真实库幂等实跑（e2e 库 5 条基线）：第一次建 5 条快照、第二次处理 0 条、快照行数仍 5、5 条基线全部绑上；`--dry-run` 实跑确认不写库；提交 `00ba00e`（**3 文件**未破红线） | 2026-12-07 |
+| T218 | `pytest tests\incremental\test_graph_walk.py -v` + `tests\incremental` + `tests\common` + 后端全量 + 变异测试 | 定向 **40 passed**；`tests\incremental` + `tests\common` **737 passed / 0 failed**（基线 697 **+40**）；后端全量 **2088 passed / 111 deselected / exit 0**（干净库 `aitest_copilot_clean`，串行；基线 2048 **+40**）；变异测试 **7 项全部抓红**（去断环计数 → 2 条红；去 `path_visited` 断环 → 2 条红；连乘改相加 → 7 条红；去跳数上限 → 1 条红；去配置 warning → 1 条红；去边类型过滤 → 2 条红；去 `unreachable_seeds` 判定 → 2 条红）；红线 1 核对（引用图三文件零命中）；红线 3 核对（默认 = `('depends_on','references')` / 3 跳 / `global_visited`）；提交 `fb80ea1`（**3 文件**未破红线） | 2026-12-07 |
 
 ---
 
@@ -670,3 +685,10 @@ T212 ──┬── T213 ── T214 ── T215
 | 34 | **`--dry-run` 改为**不调 `create_or_reuse`**（T217 实跑发现并修复的真 bug） | 原实现里 dry-run 分支在 `create_or_reuse` **之后**才判断——`create_or_reuse` 会真的 INSERT 快照行，事务一提交数据就留下了，「预演」名不副实。实跑时确实在 e2e 库留下了 5 条污染快照（已清理）。改为 dry-run 时只算 hash + 查已有快照，不写任何行 | 2026-12-07 |
 | 35 | **回填的是「当前图」而不是「当时的图」（诚实的局限，已在脚本 docstring 写明） | 存量基线是「当时」建的，但边可能已被编辑 / 作废——我们无法知道**当时**的图长什么样。宁可让存量快照反映当前图，也不要凭空编造假的历史图：后者会让历史分析得出错误结论，而用户看不出它是假的。存量分析的降级行为由 T221 负责（`snapshot_missing` / `legacy` 提示） | 2026-12-07 |
 | 36 | **快照服务放在 `app/common/graph_snapshot.py`**，只依赖 `app/models/chapter_graph.py` | 与 plan §2.6 的架构裁决一致：`documents`（基线确认建快照）与 `incremental`（分析启动建/复用）都用它，避免形成 `documents → incremental` 的**反向依赖**。事务边界：只 add + flush、**绝不 commit**——与 `app/common/audit.py` 同一约定 | 2026-12-07 |
+| 37 | **`WalkEdge` 刻意不带 `rationale`**（方案 §4.4.1 的 `SnapshotEdge` 转换不含理由） | 快照表 `chapter_graph_snapshot_edges` **不存理由**——快照只复制「图的结构」，理由属于边的展示属性。需要展示理由的调用方（T220 的链路区）按 `source_link_id` 批量回查原边补上。引擎是**纯函数**，不碰库，回查不属于它 | 2026-12-07 |
+| 38 | **`DiffusionConfig` 不实现 `hop_decay`**（方案里标了 `P2`） | 方案自己把它标成 P2（本期不做）。且 `decay` 是**扩散语义**——放进来会让「连乘」这条已对齐的语义多一个可调维度，T219 / T220 的行为等价比对会多出一项差异来源。等真有需求时再加 | 2026-12-07 |
+| 39 | **`cycle_cut_count` 只数「真环」**（方案未定义计数口径） | 「目标章节在**当前路径上**」才是环；「被别的路径先到过」只是剪枝。若两者都计数，一张菱形图（A→B、A→C、B→D、C→D）就会误报 1 个环，断环计数完全失去参考价值 | 2026-12-07 |
+| 40 | **`min_path_confidence` 只在产出时过滤，**不参与剪枝 | 若阈值参与剪枝，「第一条路径置信度 0.3、第二条 0.9」的目标会彻底失联——全局访问下第二条根本走不到。方案只说「低于阈值的路径丢弃」，没说参与剪枝 | 2026-12-07 |
+| 41 | **`unreachable_seeds` 改为纯图属性**（种子在图里没有出边） | 原实现按「遍历中是否走到过目标」算，是**遍历产物**：全局访问下「谁先到」随种子顺序变，同一张图换个种子顺序就报不同的不可达种子。改成纯图属性后结果与顺序无关，且「有出边但被剪枝」不再被误报成不可达 | 2026-12-07 |
+| 42 | **配置空数组 / 越界阈值判为非法**（方案只说「JSON 非法 → 兜底」） | 空 `edge_types` 会让「没有任何边能传导」，波及面永远为空——那不是用户想要的结果。阈值 >1 说明配置写错了，钳到边界会变成「看起来生效了」的假象，判非法回落 `None`（不限）更诚实 | 2026-12-07 |
+| 43 | **配置读取**复用 `app/common/settings.py` 的 `get_setting`（自带 60s 进程内缓存） | 不另造读配置的通道——`system_settings` 的缓存语义已经被 `app/auth/service.py` 等既有模块依赖。测试里清缓存由 `cache_clear()` 统一处理 | 2026-12-07 |

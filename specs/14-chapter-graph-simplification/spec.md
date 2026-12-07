@@ -407,11 +407,13 @@
 - 给定：A→B→C→A 的环、D 为孤立节点、一条 `confidence=NULL` 的边
 - 当：`walk(max_hops=3)`
 - 则：环路被切断且 `cycle_cut_count≥1`；孤立节点不出路径；NULL 置信度按 1.0 参与连乘；第 4 跳不可达；`min_path_confidence` 生效
+- 追加（T218 落地）：`cycle_cut_count` **只数真环**（目标在当前路径上），「被别人先到过」的剪枝不算环（菱形图 A→B、A→C、B→D、C→D 的 `cycle_cut_count == 0`）；路径置信度是**连乘**不是相加（0.8 × 0.5 = 0.40）；同起点同终点**保留置信度最高**的那条；路径排序 `(hops, to_chapter_id, from_chapter_id)`；`source` **只作展示不做加权**（rule / manual / ai 同等参与）；`unreachable_seeds` 是**纯图属性**（种子在图里没有出边），与种子顺序无关；`min_path_confidence` 只在**产出时**过滤、**不参与剪枝**；`max_hops` 钳制在 1~5（越界取边界值）
 
 **AC-348 配置兜底**
 - 给定：`system_settings` 缺失或 JSON 非法
 - 当：读取扩散配置
 - 则：回落默认（`depends_on, references` / 3 跳 / `global_visited`）并记 warning；分析不失败
+- 追加（T218 落地）：**逐项独立判定**——一项坏的不影响其它项；`bool` 不当整数用（`True` 不等于 1 跳）；**空数组是非法值**（空 `edge_types` 会让波及面永远为空）；阈值越界（>1）判非法而非钳制；越界的 `max_hops` 钳制到 1~5 但仍记 warning；JSON 字符串形式（`"2"` / `'["depends_on"]'`）也认；显式存 `None` 的阈值 = 不限（不是非法）
 
 **AC-349 第二遍行为等价**
 - 给定：同一份分析数据
