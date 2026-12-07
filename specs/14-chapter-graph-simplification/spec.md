@@ -393,11 +393,13 @@
 - 给定：某版本有 N 条 `approved` 边
 - 当：连续两次请求创建该版本快照（中间不改图）
 - 则：第二次复用第一条快照（同 id），`edge_count=N`，`content_hash` 两次相同
+- 追加（T217 落地）：查复用按 **`(version_id, content_hash)`**（不是「该版本最新的快照」）；**只快照 `approved` 边**（`pending` / `voided` 不进快照）；明细**原样保留置信度**（NULL 不归一）；`load_snapshot_edges` **单条 SELECT**（禁 N+1）且按 `id` 排序；**图变了 → 建新快照**且旧快照明细不受影响（COW）
 
 **AC-346 hash 确定性与回填幂等**
 - 给定：同一份边集合以不同查询顺序读取、含 NULL 置信度
 - 当：计算 `content_hash`
 - 则：结果一致；回填脚本重复执行两次不新增快照行（复用同 hash）
+- 追加（T217 落地）：`Decimal('0.8')` 与 `Decimal('0.80')` → **同 hash**（固定 `f"{value:.2f}"`）；`Decimal` 序列化不抛 `TypeError`；**空图也有 hash**（空快照 ≠ 缺失快照）；hash **不含 id / 时间戳 / 标题**；回填只处理 `graph_snapshot_id IS NULL` 的行（已有绑定的跳过）
 
 #### 引擎（T218 ~ T220）
 
