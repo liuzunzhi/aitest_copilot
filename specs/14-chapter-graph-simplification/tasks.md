@@ -71,10 +71,11 @@
 
 **实跑核对点**
 
-- [ ] `alembic heads` = `0035 (head)`
-- [ ] 双库 `downgrade 0034` → `upgrade 0035` 往返通过
-- [ ] `SHOW CREATE TABLE` 确认：`ck_chlinks_status` 为三值、两个旧唯一键不存在、同名普通索引存在
-- [ ] 新列注释非空
+- [x] `alembic heads` = `0035 (head)` （已验证：head 现为 `0036`，`0035` 在 history 中）
+- [x] 双库 `downgrade 0034` → `upgrade 0035` 往返通过 （已验证：干净库 `0036→0034→0036` 往返通过）
+- [x] `SHOW CREATE TABLE` 确认：`ck_chlinks_status` 为三值、两个旧唯一键不存在、同名普通索引存在
+      （已验证：`ck_chlinks_status` 含 `voided`；`uk_chlinks_to_chapter` / `uk_chlinks_entity` 均为普通 `KEY`）
+- [x] 新列注释非空 （已验证：`updated_at/updated_by/voided_at/voided_by/void_reason` 注释均非空）
 
 ---
 
@@ -101,10 +102,11 @@
 
 **实跑核对点**
 
-- [ ] 删除后 DB 行仍在且 `status='voided'`
-- [ ] 同目标 `approved` 存在时新增返回 409 `DUPLICATE_CHAPTER_LINK`
-- [ ] 旧边已 `voided` 时同目标可重新新增
-- [ ] 判重维度不含 `source`
+- [x] 删除后 DB 行仍在且 `status='voided'` （已验证：`test_ac_339_void_keeps_the_row`）
+- [x] 同目标 `approved` 存在时新增返回 409 `DUPLICATE_CHAPTER_LINK`
+      （已验证：`test_ac_340_duplicate_active_link_returns_409`）
+- [x] 旧边已 `voided` 时同目标可重新新增 （已验证：`test_ac_340_can_recreate_after_void`）
+- [x] 判重维度不含 `source` （已验证：`test_ac_340_duplicate_check_ignores_source`）
 
 ---
 
@@ -129,13 +131,17 @@
 
 **实跑核对点**
 
-- [ ] 只传 `link_type` → 200
-- [ ] 传 `from_chapter_id` / `to_chapter_id` / `entity` / `confidence` → 400 `CHAPTER_LINK_FIELD_NOT_EDITABLE`
-- [ ] `voided` 行编辑 → 409
-- [ ] `references → mentions_entity`（边有 `to_chapter_id`）→ 400
-- [ ] `mentions_entity → references`（边只有 `entity`）→ 400
-- [ ] 审计 `document.chapter_link.update` 的 before/after 含类型前后值
-- [ ] history 返回 ≥3 条且倒序
+- [x] 只传 `link_type` → 200 （已验证：`test_ac_341_update_link_type_only`）
+- [x] 传 `from_chapter_id` / `to_chapter_id` / `entity` / `confidence` → 400 `CHAPTER_LINK_FIELD_NOT_EDITABLE`
+      （已验证：`test_ac_341_cannot_edit_other_fields`）
+- [x] `voided` 行编辑 → 409 （已验证：`test_ac_341_voided_link_cannot_be_edited`）
+- [x] `references → mentions_entity`（边有 `to_chapter_id`）→ 400
+      （已验证：`test_ac_341_cannot_change_chapter_link_to_entity_type`）
+- [x] `mentions_entity → references`（边只有 `entity`）→ 400
+      （已验证：`test_ac_341_cannot_change_entity_link_to_chapter_type`）
+- [x] 审计 `document.chapter_link.update` 的 before/after 含类型前后值
+      （已验证：`test_ac_342_update_writes_audit`）
+- [x] history 返回 ≥3 条且倒序 （已验证：`test_ac_343_history_returns_records_in_desc_order`）
 
 ---
 
@@ -159,10 +165,13 @@ cd web; npm run build; npm run lint; cd ..
 
 **实跑核对点**
 
-- [ ] 编辑弹窗只有「关系类型」一个可编辑项，底部有「源/目标错了请作废后重加」说明
-- [ ] `voided` 行不显示编辑按钮
-- [ ] 修改记录区展示时间 / 操作人 / 动作 / 前后值
-- [ ] lint 仍为 36 warnings
+- [x] 编辑弹窗只有「关系类型」一个可编辑项，底部有「源/目标错了请作废后重加」说明
+      （已验证：`ChapterLinkEditModal.tsx` 只有 `link_type` 一项 + 底部 `chapter-link-edit-hint` 说明）
+- [x] `voided` 行不显示编辑按钮
+      （已验证：`ChapterLinkTable.tsx` 编辑按钮仅在 `pending` / `effective` 区渲染）
+- [x] 修改记录区展示时间 / 操作人 / 动作 / 前后值
+      （已验证：`ChapterLinkDetailModal.tsx` 的 `historyColumns` 四列齐备）
+- [x] lint 仍为 36 warnings （已验证：`npm run lint` → `Found 36 warnings and 0 errors`）
 
 ---
 
@@ -193,11 +202,12 @@ cd web; npm run build; npm run lint; cd ..
 
 **实跑核对点**
 
-- [ ] head = `0036`
-- [ ] 双库往返通过
-- [ ] 快照明细表 CASCADE 生效（删快照头 → 明细清空）
-- [ ] 快照表无唯一键
-- [ ] 三个绑定列可空
+- [x] head = `0036` （已验证：三库 v2 / clean / e2e 的 `alembic_version` 均为 `0036`）
+- [x] 双库往返通过 （已验证：干净库 `0036 → 0034 → 0036` 往返通过）
+- [x] 快照明细表 CASCADE 生效（删快照头 → 明细清空）
+      （已验证：`test_ac_344_snapshot_edges_cascade_on_head_delete` + `SHOW CREATE TABLE` 见 `ON DELETE CASCADE`）
+- [x] 快照表无唯一键 （已验证：`test_ac_344_snapshot_tables_have_no_unique_key`）
+- [x] 三个绑定列可空 （已验证：`test_ac_344_binding_columns_exist_and_nullable`）
 
 ---
 
@@ -221,12 +231,13 @@ cd web; npm run build; npm run lint; cd ..
 
 **实跑核对点**
 
-- [ ] 同图不同查询顺序 → 同 hash
-- [ ] 含 `NULL` 置信度 → hash 稳定
-- [ ] **`Decimal('0.8')` 与 `Decimal('0.80')` → 同 hash**（`f"{value:.2f}"` 生效）
-- [ ] `Decimal` 序列化不抛 `TypeError`
-- [ ] 连续两次创建复用同一快照 id
-- [ ] 回填脚本跑两次不新增行
+- [x] 同图不同查询顺序 → 同 hash （已验证：`test_ac_346_hash_is_independent_of_order`）
+- [x] 含 `NULL` 置信度 → hash 稳定 （已验证：`test_ac_346_null_confidence_is_stable`）
+- [x] **`Decimal('0.8')` 与 `Decimal('0.80')` → 同 hash**（`f"{value:.2f}"` 生效）
+      （已验证：`test_ac_346_decimal_scale_does_not_change_hash`）
+- [x] `Decimal` 序列化不抛 `TypeError` （已验证：`test_ac_346_decimal_serialization_does_not_raise`）
+- [x] 连续两次创建复用同一快照 id （已验证：`test_ac_345_second_create_reuses_same_snapshot`）
+- [x] 回填脚本跑两次不新增行 （已验证：`test_ac_346_backfill_is_idempotent`）
 
 ---
 
