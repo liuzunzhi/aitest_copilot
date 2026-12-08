@@ -19,7 +19,7 @@
 - 同目标既有 `conflict` 又有 `possible_impact` → 合并为一条 `conflict`。
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Any
 
@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 
 from app.common.config import get_settings
 from app.common.errors import LLMCallFailed, LLMOutputInvalid
+from app.common.graph_snapshot import load_active_edges
 from app.incremental.context import (
     STRUCTURED_LABELS,
     BaselineTarget,
@@ -36,11 +37,17 @@ from app.incremental.context import (
     baseline_parents,
 )
 from app.incremental.context2b import TARGET_LABELS, build_system_prompt, build_user_prompt
+from app.incremental.diffusion_config import DiffusionConfig
+from app.incremental.graph_walk import (
+    WalkEdge,
+    WalkSeed,
+    build_adjacency,
+    walk,
+)
 from app.llm.json_utils import parse_llm_json
 from app.llm.provider import LLMProvider
 from app.llm.schemas import LLMRequest
 from app.models.baseline import BaselineFeaturePoint, BaselineFunction, BaselineModule
-from app.models.chapter_link import DocumentChapterLink
 from app.models.document import DocumentChapter
 from app.models.incremental import (
     DECISION_TYPES,
@@ -50,7 +57,6 @@ from app.models.incremental import (
 )
 
 POINT_PASS_SOURCE = "point_pass"
-_PROPAGATION_LINK_TYPES = ("references", "depends_on")
 _STRONG_LABELS = ("changed", "affected")
 
 
@@ -84,8 +90,11 @@ class PointIndex:
     # `targets` 的类型随之变宽——**`names` 仍是 `dict[key, str]`，不动**。
     targets: dict[tuple[str, int], BaselineTarget] = field(default_factory=dict)
     parents: dict[tuple[str, int], tuple[ParentContext, ...]] = field(
-        default_factory=dict
-    )
+        default_factory=dict)
+    # 14 期 T219：**章节引用图的邻接表**（`graph_walk.build_adjacency` 的产物）。
+    # 传播阶段（`propagate_impacts`）直接消费它，不再自己查边。
+    # 带默认值放末尾——按位置构造的调用不受影响。
+    adjacency: dict[int, list[WalkEdge]] = field(default_factory=dict)
 
 
 @dataclass
@@ -178,24 +187,39 @@ def build_point_index(session: Session, analysis: IncrementalAnalysis) -> PointI
         )
         conclusions.setdefault((row.target_type, row.target_id), []).append(item)
 
-    link_rows = session.execute(
-        select(DocumentChapterLink.from_chapter_id, DocumentChapterLink.to_chapter_id)
-        .where(
-            DocumentChapterLink.version_id == analysis.document_version_id,
-            DocumentChapterLink.link_type.in_(_PROPAGATION_LINK_TYPES),
-            DocumentChapterLink.to_chapter_id.is_not(None),
-            # 12.5 期：只有**已生效**的边参与图传播。
-            # AI 分析产出的边先落 `status='pending'`（待人工采纳），
-            # 采纳前不得影响增量分析的结论——否则「待评审」只是一个前端分区标签。
-            DocumentChapterLink.status == "approved",
-        )
-        .order_by(DocumentChapterLink.from_chapter_id, DocumentChapterLink.to_chapter_id)
-    ).all()
+    # 14 期 T219：边源改成 `load_active_edges`（活边）+ `build_adjacency`（统一引擎）。
+    #
+    # **过滤口径没变**，只是搬了家：
+    # - 只读 `status='approved'` 的边（`load_active_edges` 内部过滤）；
+    # - 只收 `to_chapter_id IS NOT NULL` 的**章节型**边
+    #   （`mentions_entity` 指向的是实体，不是章节的边）；
+    # - 只收 `link_type` 在扩散配置里的边（`build_adjacency` 内部过滤）。
+    #
+    # **为什么不再自己写 select**：「哪些边能传导」原来在这里硬编码一次、
+    # 在 `impact.py` 又硬编码一次——两处各改各的，结论对不上。
+    # 现在**唯一出处**是 `graph_walk.build_adjacency`。
+    #
+    # **边源是「活图」而不是快照**：T221 才做「分析绑定图快照」，
+    # 本期不提前。语义上也说得通——第二遍是**当次分析**的行为，
+    # 读当次的活图。
+    adjacency = build_adjacency(
+        load_active_edges(session, version_id=analysis.document_version_id),
+        DiffusionConfig(),
+    )
+
+    # `chapter_links` **保留**（既有 3 处断言 + `_chapter_pairs` 依赖它），
+    # 但内容改成**从邻接表派生**——不再是独立的一份查询结果。
+    # 「源章节 → 目标章节 id 列表」，去重且保持升序。
     chapter_links: dict[int, list[int]] = {}
-    for from_chapter_id, to_chapter_id in link_rows:
-        bucket = chapter_links.setdefault(from_chapter_id, [])
-        if to_chapter_id not in bucket:
-            bucket.append(to_chapter_id)
+    for from_chapter_id, edges in adjacency.items():
+        # **变量名不能叫 `targets`**——外层已经有一个 `targets`
+        # （基线目标索引），遮蔽它会让 `PointIndex.targets` 变成 list。
+        chapter_targets: list[int] = []
+        for edge in edges:
+            if edge.to_chapter_id not in chapter_targets:
+                chapter_targets.append(edge.to_chapter_id)
+        if chapter_targets:
+            chapter_links[from_chapter_id] = sorted(chapter_targets)
 
     return PointIndex(
         conclusions=conclusions,
@@ -205,6 +229,7 @@ def build_point_index(session: Session, analysis: IncrementalAnalysis) -> PointI
         chapters=chapters,
         targets=targets,
         parents=parents,
+        adjacency=adjacency,
     )
 
 
@@ -578,7 +603,27 @@ def propagate_impacts(
     - 传播结果一律进冲突队列（`possible_impact`），不直接改写标签；
     - 命中已有 `decisions` 的目标 → 删除该裁决，原标签并入候选；
     - 同目标既有 `conflict` 又有 `possible_impact` → 合并为 `conflict`。
+
+    **14 期 T219：遍历改走统一引擎 `graph_walk.walk`**，
+    不再自己写边循环。两个关键参数：
+
+    1. **`max_hops=1` 硬编码传入**，**不读** `incremental.diffusion.max_hops`
+       （spec §3.10）。第二遍原语义就是单层循环，
+       运营把全局跳数调大不该悄悄改掉这里的行为。
+    2. **`cycle_policy="path_visited"`**，**不是**默认的 `global_visited`。
+       旧实现是「逐边」的：B 章节既有强结论、又作为 A 的出边目标时，
+       A→B 这条边仍然会传播。`global_visited` 会把 B 当「已访问」直接剪掉，
+       导致 `possible_impact` 少一条 —— 那就不等价了。
+       `path_visited` 下「B 是否在**当前路径**上」才是断环依据，
+       与逐边的旧语义一致。
+
+    **遍历顺序会变**（旧按边创建顺序，新按 `(hops, to, from)` 排序）：
+    同一目标被多个源章节命中时，`candidates` 数组里各条 `chapter:<id>`
+    候选的**先后顺序**可能不同。这是**顺序差异，内容集合一致**——
+    `candidates` 本就是无序集合语义，落库与前端展示都不依赖数组顺序。
     """
+    # 强章节 = 「该章节里有带 changed / affected 标签的目标」。
+    # 只有这些章节才能作为扩散起点。
     strong_targets: dict[int, set[tuple[str, int]]] = {}
     for chapter_id in index.chapter_links:
         for key in _targets_of_chapter(index, chapter_id):
@@ -599,61 +644,73 @@ def propagate_impacts(
         if item.target_id is not None
     }
 
+    # 播种：只对有出边的强章节播种（与旧实现的遍历范围一致）。
+    seeds = [
+        WalkSeed(chapter_id=chapter_id)
+        for chapter_id in sorted(strong_targets)
+        if index.adjacency.get(chapter_id)
+    ]
+    walk_config = replace(
+        DiffusionConfig(), max_hops=1, cycle_policy="path_visited"
+    )
+    walk_result = walk(index.adjacency, seeds, walk_config)
+
     propagated: list[tuple[str, int]] = []
-    for from_chapter_id, to_chapter_ids in index.chapter_links.items():
+    for path in walk_result.paths:
+        from_chapter_id = path.from_chapter_id
+        to_chapter_id = path.to_chapter_id
         sources = strong_targets.get(from_chapter_id)
         if not sources:
             continue
-        for to_chapter_id in to_chapter_ids:
-            for key in _targets_of_chapter(index, to_chapter_id):
-                if key in sources:
-                    # 源章节自己就是这个目标，不算连带
-                    continue
-                if key not in propagated:
-                    propagated.append(key)
+        for key in _targets_of_chapter(index, to_chapter_id):
+            if key in sources:
+                # 源章节自己就是这个目标，不算连带
+                continue
+            if key not in propagated:
+                propagated.append(key)
 
-                candidates: list[dict[str, Any]] = [
+            candidates: list[dict[str, Any]] = [
+                {
+                    "label_type": "affected",
+                    "confidence": None,
+                    "rationale": f"章节 {from_chapter_id} 变更可能连带影响",
+                    "source": f"chapter:{from_chapter_id}",
+                }
+            ]
+
+            decision = decisions_by_target.get(key)
+            if decision is not None:
+                # 同一目标只出现在一张表：删除裁决，原标签并入候选
+                result.decisions.remove(decision)
+                decisions_by_target.pop(key, None)
+                candidates.append(
                     {
-                        "label_type": "affected",
-                        "confidence": None,
-                        "rationale": f"章节 {from_chapter_id} 变更可能连带影响",
-                        "source": f"chapter:{from_chapter_id}",
+                        "label_type": decision.decision,
+                        "confidence": (
+                            float(decision.confidence)
+                            if decision.confidence is not None
+                            else None
+                        ),
+                        "rationale": decision.rationale,
+                        "source": POINT_PASS_SOURCE,
                     }
-                ]
+                )
 
-                decision = decisions_by_target.get(key)
-                if decision is not None:
-                    # 同一目标只出现在一张表：删除裁决，原标签并入候选
-                    result.decisions.remove(decision)
-                    decisions_by_target.pop(key, None)
-                    candidates.append(
-                        {
-                            "label_type": decision.decision,
-                            "confidence": (
-                                float(decision.confidence)
-                                if decision.confidence is not None
-                                else None
-                            ),
-                            "rationale": decision.rationale,
-                            "source": POINT_PASS_SOURCE,
-                        }
-                    )
-
-                conflict = conflicts_by_target.get(key)
-                if conflict is None:
-                    conflict = PendingConflict(
-                        target_type=key[0],
-                        target_id=key[1],
-                        target_name=target_name(index, key[0], key[1]),
-                        conflict_type="possible_impact",
-                        candidates=candidates,
-                    )
-                    conflicts_by_target[key] = conflict
-                    result.conflicts.append(conflict)
-                else:
-                    conflict.candidates = _merge_candidates(conflict.candidates, candidates)
-                    # 类型保持：2b-2 产的 conflict 仍是 conflict（人工裁决优先级更高），
-                    # 两次传播命中仍是 possible_impact
+            conflict = conflicts_by_target.get(key)
+            if conflict is None:
+                conflict = PendingConflict(
+                    target_type=key[0],
+                    target_id=key[1],
+                    target_name=target_name(index, key[0], key[1]),
+                    conflict_type="possible_impact",
+                    candidates=candidates,
+                )
+                conflicts_by_target[key] = conflict
+                result.conflicts.append(conflict)
+            else:
+                conflict.candidates = _merge_candidates(conflict.candidates, candidates)
+                # 类型保持：2b-2 产的 conflict 仍是 conflict（人工裁决优先级更高），
+                # 两次传播命中仍是 possible_impact
 
     result.propagated_count = len(propagated)
     return result
