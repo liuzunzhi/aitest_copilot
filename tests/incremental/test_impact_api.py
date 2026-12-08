@@ -4,7 +4,7 @@
 
 | 端点 | 断言重点 |
 |---|---|
-| `GET /analyses/{id}/impact` | 契约字段齐全、`strength` 取值合法、`via_chapters` 顺序、`max_hops` 越界被钳制、`chapter_ids` 非法值被忽略、**不落库** |
+| `GET /analyses/{id}/impact` | 契约字段齐全、`strength` 取值合法、`via_chapters` 顺序、`max_hops` 越界被钳制、`chapter_ids` **已被忽略**、**不落库** |
 | `GET /analyses/{id}/changed-entities` | 分页生效、`total` 正确、只收变更类标签、归档结论不收 |
 | `GET /analyses/{id}/new-drafts` | 分页生效、`total` 正确、按状态筛 |
 | `PATCH /new-drafts/{id}` | 编辑契约、只处理出现的字段、409 约束 |
@@ -88,6 +88,27 @@ def _module(db: Session, chain: dict, name: str | None = None) -> BaselineModule
     return module
 
 
+def _seed_conclusion(db: Session, analysis, chapter, *, label_type: str = "changed"):
+    """造一条结论，让该章节成为**种子**（结论通道）。
+
+    **14 期 T220：手动种子通道删掉了**，所以要造种子只能走结论通道
+    （或草稿 / 历史通道）。
+    """
+    row = IncrementalConclusion(
+        analysis_id=analysis.id,
+        chapter_id=chapter.id,
+        chapter_title=chapter.title,
+        target_type="function",
+        target_id=999999,
+        label_type=label_type,
+        confidence=Decimal("0.9"),
+        rationale="正文有改动",
+    )
+    db.add(row)
+    db.flush()
+    return row
+
+
 def _draft(db: Session, analysis, chain: dict, chapter=None, **overrides):
     """一条待处理草稿。"""
     payload = {
@@ -135,19 +156,17 @@ def test_impact_contract(client: TestClient, db: Session):
         "max_hops": 3,
     }
 
-    # 手动种子让第一章进种子集
-    response = client.get(
-        f"{_url(chain, analysis)}/impact",
-        params={"chapter_ids": str(first.id)},
-        headers=headers,
-    )
+    # 结论通道让第一章进种子集（**手动种子通道 14 期已删**）
+    _seed_conclusion(db, analysis, first)
+    response = client.get(f"{_url(chain, analysis)}/impact", headers=headers)
+
     body = response.json()
     assert body["stats"]["seed_count"] == 1
     seed = body["seeds"][0]
     assert set(seed) == {"chapter_id", "chapter_title", "source", "labels"}
     assert seed["chapter_id"] == first.id
     assert seed["chapter_title"] == first.title
-    assert seed["source"] == "manual"
+    assert seed["source"] == "analysis"
 
     # 路径契约
     path = body["paths"][0]
@@ -193,12 +212,11 @@ def test_impact_entities_contract_and_via_chapters(client: TestClient, db: Sessi
     db.add(function)
     db.flush()
     _link(db, chain, first, second)
+    # **用草稿通道造种子**：结论通道的结论会让它对应的实体也进清单，
+    # 这条用例只想断言「兜底通道」的那一条实体。
+    _draft(db, analysis, chain, chapter=first)
 
-    response = client.get(
-        f"{_url(chain, analysis)}/impact",
-        params={"chapter_ids": str(first.id)},
-        headers=headers,
-    )
+    response = client.get(f"{_url(chain, analysis)}/impact", headers=headers)
 
     assert response.status_code == 200, response.text
     entities = response.json()["entities"]
@@ -247,8 +265,15 @@ def test_impact_max_hops_is_clamped_not_422(client: TestClient, db: Session):
         assert response.json()["stats"]["max_hops"] == expected
 
 
-def test_impact_ignores_illegal_chapter_ids(client: TestClient, db: Session):
-    """`chapter_ids` 里的非法值被**静默忽略**（不 422、不报错）。"""
+def test_impact_ignores_chapter_ids_query_param(client: TestClient, db: Session):
+    """**`chapter_ids` 查询参数已被移除**，传了也被忽略（AC-351）。
+
+    FastAPI **忽略未知查询参数**——前端在 T226 改造完成前若还带着这个参数，
+    请求照样返回 200，只是它不再有任何作用。
+
+    **断言的是「不产生手动种子」**：种子只来自结论 / 草稿 / 历史三通道，
+    传 `chapter_ids` 不会让任何章节变成种子。
+    """
     chain = _chain(db)
     analysis = _analysis(db, chain)
     first = chain["chapters"][0]
@@ -262,7 +287,11 @@ def test_impact_ignores_illegal_chapter_ids(client: TestClient, db: Session):
 
     assert response.status_code == 200, response.text
     body = response.json()
-    assert [seed["chapter_id"] for seed in body["seeds"]] == [first.id]
+    # 没有任何种子（没有结论 / 草稿 / 历史信号）
+    assert body["seeds"] == []
+    assert body["stats"]["seed_count"] == 0
+    # 也没有任何 `source='manual'` 的种子
+    assert "manual" not in {seed["source"] for seed in body["seeds"]}
 
 
 def test_impact_does_not_write_any_table(client: TestClient, db: Session):
@@ -272,6 +301,7 @@ def test_impact_does_not_write_any_table(client: TestClient, db: Session):
     first, second = chain["chapters"][0], chain["chapters"][1]
     headers = H.login(client, chain["admin"])
     _link(db, chain, first, second)
+    _seed_conclusion(db, analysis, first)
 
     def counts() -> dict:
         return {
@@ -288,11 +318,7 @@ def test_impact_does_not_write_any_table(client: TestClient, db: Session):
         }
 
     before = counts()
-    response = client.get(
-        f"{_url(chain, analysis)}/impact",
-        params={"chapter_ids": str(first.id)},
-        headers=headers,
-    )
+    response = client.get(f"{_url(chain, analysis)}/impact", headers=headers)
     assert response.status_code == 200, response.text
     db.expire_all()
     assert counts() == before

@@ -90,32 +90,11 @@ def _reject_guest(session: Session, *, project_id: int, actor: User) -> None:
         raise GuestNotAllowed("访客不能访问变更波及分析")
 
 
-def _parse_chapter_ids(raw: str | None) -> tuple[int, ...]:
-    """把 `chapter_ids=1,2,3` 解析成 id 元组。
-
-    **非法值静默忽略**（不报错）：前端多选树可能带着已删除章节的旧 id，
-    整个请求 422 会让用户什么都做不了。引擎侧再按「属于当前版本」过滤一次。
-    """
-    if not raw:
-        return ()
-    ids: list[int] = []
-    for part in raw.split(","):
-        part = part.strip()
-        if not part:
-            continue
-        try:
-            ids.append(int(part))
-        except ValueError:
-            continue
-    return tuple(ids)
-
-
 @router.get("/analyses/{analysis_id}/impact", response_model=ImpactScanOut)
 def scan_impact(
     project_id: int,
     analysis_id: int,
     max_hops: int = Query(default=3),
-    chapter_ids: str | None = Query(default=None),
     include_history: bool = Query(default=False),
     session: Session = Depends(get_db),
     user: User = Depends(current_user),
@@ -123,6 +102,10 @@ def scan_impact(
     """实时扫描波及面。**只读**——不写任何表，结果阅后即焚。
 
     `max_hops` 越界被**钳制**（不报错）：超出取边界值（1~3）。
+
+    **14 期 T220：删掉 `chapter_ids` 查询参数**（手动种子通道，AC-351）。
+    FastAPI **忽略未知查询参数**——前端在 T226 改造完成前若还带着这个参数，
+    请求照样返回 200，只是它不再有任何作用。
     """
     service.ensure_readable(session, project_id=project_id, actor=user)
     _reject_guest(session, project_id=project_id, actor=user)
@@ -133,7 +116,6 @@ def scan_impact(
     result = impact_engine.scan_impact(
         session,
         analysis=analysis,
-        manual_chapter_ids=_parse_chapter_ids(chapter_ids),
         include_history=include_history,
         max_hops=max_hops,
     )

@@ -4,13 +4,13 @@
 标签属于基线实体，章节本身没有标签。所以种子的判定依据是
 「该章节里有没有带 changed / affected 的实体（或待处理的 new 草稿）」。
 
-四个通道各自的边界：
+**14 期 T220：删掉「手动」通道**（D3 拍板「波及不再是可交互工作台」，AC-351）。
+现在只剩**三个通道**：
 
 | 通道 | 条件 | 不该进来的 |
 |---|---|---|
 | 结论 | 本分析 `status='active'` 且标签 changed / affected | `unchanged`、已归档结论 |
 | 草稿 | 本分析 `status='pending'`、有 `source_chapter_id`、标签非 unchanged | 无章节归属、`unchanged`、已采纳 / 已丢弃 |
-| 手动 | 章节属于当前文档版本 | 跨版本 / 不存在的 id（**静默忽略**，不抛异常） |
 | 历史 | 同版本、`succeeded` / `partial` 的其他分析的 active 结论 | `include_history=False` 时全部不进 |
 """
 
@@ -178,57 +178,47 @@ def test_adopted_or_skipped_draft_is_not_seed(db: Session):
     assert _seeds(db, analysis) == []
 
 
-# ------------------------------------------------------------------ 手动通道
+# ------------------------------------------------------------------ 手动通道已移除
 
 
-def test_manual_chapter_becomes_seed(db: Session):
-    """手动勾选的章节进种子，`source='manual'`，没有标签。"""
+def test_manual_channel_is_removed(db: Session):
+    """**手动通道整个移除**（14 期 T220 · AC-351）。
+
+    `_seed_chapters` 不再接受 `manual_chapter_ids`——
+    手动勾选种子会让「波及扫描」变成用户可干预的入口，
+    而波及分析应该是**系统算出来的结论**。
+    """
+    import inspect
+
+    params = inspect.signature(_seed_chapters).parameters
+
+    assert "manual_chapter_ids" not in params
+
+
+def test_no_seed_from_manual_looking_input(db: Session):
+    """**手动通道不再产生种子**。
+
+    即使有人（前端旧版本 / 脚本）还在传手动章节 id，
+    引擎也认不出来——`_seed_chapters` 根本不接受这个参数。
+    """
     chain = _chain(db)
     analysis = _analysis(db, chain)
     third = chain["chapters"][2]
 
-    seeds = _seeds(db, analysis, manual_chapter_ids=[third.id])
+    # 不传任何手动参数时，那个章节**不该**因为「被人勾选过」而成为种子
+    seeds = _seeds(db, analysis)
 
-    assert len(seeds) == 1
-    assert seeds[0].chapter_id == third.id
-    assert seeds[0].source == "manual"
-    assert seeds[0].labels == ()
-
-
-def test_manual_invalid_chapter_is_silently_ignored(db: Session):
-    """非法 chapter_id（不存在 / 跨版本 / 非数字）→ 静默忽略，不抛异常。"""
-    chain = _chain(db)
-    analysis = _analysis(db, chain)
-
-    # 不存在的 id、另一个版本的章节、非数字串
-    _, _, other_chapters = H.make_document_version(
-        db, chain["project"], chain["admin"], chapters=[("别的文档", "正文")]
-    )
-    seeds = _seeds(
-        db,
-        analysis,
-        manual_chapter_ids=[999_999, other_chapters[0].id, "abc", None],
-    )
-
-    assert seeds == []
+    assert [seed.chapter_id for seed in seeds] == []
+    assert "manual" not in {seed.source for seed in seeds}
 
 
-def test_manual_wins_over_analysis_and_labels_are_merged(db: Session):
-    """同章被手动 + 结论同时命中 → `source='manual'`，标签取并集。"""
-    chain = _chain(db)
-    analysis = _analysis(db, chain)
-    first = chain["chapters"][0]
-    _conclusion(db, analysis, first, label_type="changed")
+def test_draft_wins_over_analysis_and_labels_are_merged(db: Session):
+    """同章被草稿 + 结论同时命中 → `draft` 优先于 `analysis`，标签并集。
 
-    seeds = _seeds(db, analysis, manual_chapter_ids=[first.id])
-
-    assert len(seeds) == 1
-    assert seeds[0].source == "manual"
-    assert seeds[0].labels == ("changed",)  # 手动无标签，并集仍是结论的那个
-
-
-def test_draft_wins_over_analysis(db: Session):
-    """同章被草稿 + 结论同时命中 → `draft` 优先于 `analysis`，标签并集。"""
+    **14 期 T220**：原用例守的是「手动优先于结论」，
+    手动通道删掉后改成守「草稿优先于结论」——
+    **多通道合并的语义不变**，只是少了一路。
+    """
     chain = _chain(db)
     analysis = _analysis(db, chain)
     second = chain["chapters"][1]

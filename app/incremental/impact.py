@@ -33,7 +33,16 @@ from sqlalchemy.orm import Session
 from app.baselines import service as baseline_service
 from app.common.audit import write_audit
 from app.common.errors import InvalidImpactReview
+from app.common.graph_snapshot import load_active_edges
 from app.incremental import apply as apply_module
+from app.incremental.diffusion_config import DiffusionConfig
+from app.incremental.graph_walk import (
+    WalkEdge,
+    WalkPath,
+    WalkSeed,
+)
+from app.incremental.graph_walk import build_adjacency as build_walk_adjacency
+from app.incremental.graph_walk import walk
 from app.models.baseline import (
     BaselineFeaturePoint,
     BaselineFunction,
@@ -54,15 +63,15 @@ from app.models.user import User
 # 但比「import 别人的下划线变量」更不容易在重构时静默错位。
 SEED_LABELS = ("changed", "affected")
 
-# 传播型边类型：只这两种能连章节到章节。
-# `mentions_entity` 指向的是**实体**而不是章节（AC-306）。
-# 与 `second_pass._PROPAGATION_LINK_TYPES` 同口径。
-_PROPAGATION_LINK_TYPES = ("references", "depends_on")
-
 # 跳数上限（spec §5.2）：`max_hops` 钳制在 1~3，超出取边界值不报错。
+# **14 期 T220：保留 3 这个值**——它是 13 期已发布的产品行为
+# （接口契约里有「max_hops=99 → 3」的断言），本期不改变它。
+# 统一引擎 `graph_walk` 自己的上限是 5，本模块钳到 3 再传进去。
 _MAX_HOPS_LIMIT = 3
 
 # 强度分档阈值（spec §5.5）：强 ≥ 0.80 / 中 0.50~0.80 / 弱 < 0.50。
+# **14 期 T220：与 `graph_walk` 的阈值同口径**，但**各自声明一份**——
+# 与 `SEED_LABELS` 同理：不 import 别人的私有常量。
 _STRENGTH_STRONG = Decimal("0.80")
 _STRENGTH_MEDIUM = Decimal("0.50")
 
@@ -82,10 +91,10 @@ _REVIEW_LABEL_TYPES = ("changed", "affected")
 # `baseline_adjusted` 语义是「基线被调整了」——结清是「这轮需求做完了」。
 SETTLE_CLEAR_REASON = "requirement_done"
 
-# 四通道的优先级：数字越小越优先。
-# 同一章节被多个通道命中时，`source` 保留优先级最高的那个（spec §3.3
-# 「手动种子与自动种子同章时以 manual 优先展示」）。
-_SOURCE_PRIORITY = {"manual": 0, "draft": 1, "analysis": 2, "history": 3}
+# 三通道的优先级：数字越小越优先。
+# 同一章节被多个通道命中时，`source` 保留优先级最高的那个（spec §3.3）。
+# **14 期 T220：删掉 `manual`**——手动通道整个移除（AC-351）。
+_SOURCE_PRIORITY = {"draft": 0, "analysis": 1, "history": 2}
 
 # 历史通道只并入「跑出过结果」的分析（与 spec §3.7 一致）。
 _HISTORY_STATUSES = ("succeeded", "partial")
@@ -116,10 +125,14 @@ class ImpactSeed:
 
 @dataclass(frozen=True)
 class ImpactEdge:
-    """一条可传播的章节引用边（T195 填充）。
+    """一条可传播的章节引用边。
 
     `source` 保留边的来源（rule / manual / ai）**仅为展示**——
-    `traverse` 里**不按来源做任何加权、折减、惩罚**（spec §3.12.4）。
+    遍历里**不按来源做任何加权、折减、惩罚**（spec §3.12.4）。
+
+    **14 期 T220**：`rationale` 由 `impact.py` 从原边**批量回查**补上——
+    `graph_walk.WalkEdge` 刻意不带理由（快照表不存理由），
+    但前端链路区要展示「为什么这条边能传导」，所以这里补齐。
     """
 
     from_chapter_id: int
@@ -132,7 +145,7 @@ class ImpactEdge:
 
 @dataclass(frozen=True)
 class ImpactPath:
-    """一条从种子出发的扩散路径（T195 填充）。"""
+    """一条从种子出发的扩散路径。"""
 
     from_chapter_id: int
     from_chapter_title: str
@@ -189,20 +202,22 @@ def _seed_chapters(
     session: Session,
     *,
     analysis: IncrementalAnalysis,
-    manual_chapter_ids: tuple[int, ...] | list[int] = (),
     include_history: bool = False,
 ) -> list[ImpactSeed]:
-    """四通道合并出种子章节集合（spec §3.3）。
+    """**三通道**合并出种子章节集合（spec §3.3）。
 
-    通道与优先级：`manual` > `draft` > `analysis` > `history`。
+    通道与优先级：`draft` > `analysis` > `history`。
     **同章节多通道命中只留一条**，`source` 取优先级最高的，`labels` 取并集
-    ——这样前端看到的是「这一章有哪些变更信号」，而不是四条重复行。
+    ——这样前端看到的是「这一章有哪些变更信号」，而不是三条重复行。
+
+    **14 期 T220：删掉「手动」通道**（D3 拍板「波及不再是可交互工作台」）。
+    手动勾选种子会让「波及扫描」变成用户可干预的入口，
+    而波及分析应该是**系统算出来的结论**，不是用户挑出来的。
+    接口侧的 `chapter_ids` 查询参数一并删除（AC-351）。
 
     边界行为：
 
     - 章节必须是**当前分析那个文档版本**下的（跨版本一律不进种子）；
-    - 手动传入不存在的章节 id → **静默忽略**，不抛异常
-      （前端多选树可能带着已删除章节的旧 id）；
     - 草稿 `source_chapter_id IS NULL`（第二遍产出的草稿）→ 不进种子，
       用户手动指定归属章节后自动生效（spec §3.3）；
     - 已归档的结论（`status='archived'`）**不算本轮变更**，不进种子。
@@ -270,15 +285,7 @@ def _seed_chapters(
             continue
         add(int(chapter_id), "draft", (str(label_type),))
 
-    # ③ 手动通道：用户显式勾选，优先级最高；非法 id 静默忽略。
-    for raw in manual_chapter_ids:
-        try:
-            chapter_id = int(raw)
-        except (TypeError, ValueError):
-            continue
-        add(chapter_id, "manual", ())
-
-    # ④ 历史通道：同文档版本、跑出过结果的其他分析。
+    # ③ 历史通道：同文档版本、跑出过结果的其他分析。
     if include_history:
         history_ids = session.scalars(
             select(IncrementalAnalysis.id).where(
@@ -311,13 +318,13 @@ def _seed_chapters(
 def build_adjacency(
     session: Session, *, version_id: int
 ) -> dict[int, list[ImpactEdge]]:
-    """建章节引用邻接表。
+    """建章节引用邻接表（**14 期 T220：走统一引擎**）。
 
-    **过滤口径照抄 `second_pass.py` 的图传播查询**（照抄，不重新发明）：
+    **过滤口径没变，只是搬了家**：
 
     - `version_id` 相同；
-    - `link_type IN ('references','depends_on')`——`mentions_entity` 指向的是
-      **实体**而不是章节，不是传播型边（AC-306）；
+    - `link_type` 在扩散配置里（默认 `depends_on` / `references`）——
+      `mentions_entity` 指向的是**实体**而不是章节，不是传播型边（AC-306）；
     - `to_chapter_id IS NOT NULL`；
     - `status='approved'`——AI 分析产出的边先落 `status='pending'`（待人工采纳），
       采纳前不得影响波及分析（AC-305）。
@@ -328,44 +335,73 @@ def build_adjacency(
 
     **`confidence` 为 NULL 时存 `Decimal('1.0')`**：人工补链不填置信度，
     视 0 会让整条路径归零（等于「人工边不参与判定」），与「人工边天然已生效」
-    的既有语义冲突（spec §3.12.5）。
-    """
-    rows = session.execute(
-        select(
-            DocumentChapterLink.from_chapter_id,
-            DocumentChapterLink.to_chapter_id,
-            DocumentChapterLink.link_type,
-            DocumentChapterLink.confidence,
-            DocumentChapterLink.rationale,
-            DocumentChapterLink.source,
-        )
-        .where(
-            DocumentChapterLink.version_id == version_id,
-            DocumentChapterLink.link_type.in_(_PROPAGATION_LINK_TYPES),
-            DocumentChapterLink.to_chapter_id.is_not(None),
-            DocumentChapterLink.status == "approved",
-        )
-        .order_by(
-            DocumentChapterLink.from_chapter_id,
-            DocumentChapterLink.to_chapter_id,
-            DocumentChapterLink.id,
-        )
-    ).all()
+    的既有语义冲突（spec §3.12.5）。这个归一由统一引擎完成。
 
-    adjacency: dict[int, list[ImpactEdge]] = {}
-    for from_id, to_id, link_type, confidence, rationale, source in rows:
-        edge = ImpactEdge(
-            from_chapter_id=int(from_id),
-            to_chapter_id=int(to_id),
-            link_type=str(link_type),
-            confidence=(
-                confidence if confidence is not None else Decimal("1.0")
-            ),
-            rationale=rationale,
-            source=str(source),
-        )
-        adjacency.setdefault(edge.from_chapter_id, []).append(edge)
-    return adjacency
+    **`rationale` 的回查**：统一引擎的 `WalkEdge` 刻意不带理由
+    （快照表不存理由），所以这里**按 `source_link_id` 批量回查原边补上**。
+    一次 IN 查询取回所有理由，**禁止 N+1**。
+    """
+    edges = load_active_edges(session, version_id=version_id)
+
+    # **批量回查理由**（一次 IN 查询，禁止 N+1）
+    # 理由要从**原边**取——`SnapshotEdge` 里有 `source_link_id`，
+    # 而统一引擎的 `WalkEdge` 不带它（快照表不存理由）。
+    link_ids = [
+        edge.source_link_id for edge in edges if edge.source_link_id is not None
+    ]
+    rationales: dict[int, str | None] = {}
+    if link_ids:
+        rows = session.execute(
+            select(DocumentChapterLink.id, DocumentChapterLink.rationale).where(
+                DocumentChapterLink.id.in_(link_ids)
+            )
+        ).all()
+        rationales = {int(row[0]): row[1] for row in rows}
+
+    # 语义键 → 原边 id。**引擎的边丢了 `source_link_id`**，
+    # 只能靠 `(from, to, link_type, source)` 对齐回去。
+    # **键里必须带 `link_type` 与 `source`**：同一对章节之间可能有多条边
+    # （同时 `references` 又 `depends_on`），只按 (from, to) 会取错。
+    link_ids_by_key: dict[tuple[int, int, str, str], int] = {}
+    for edge in edges:
+        if edge.source_link_id is None:
+            continue
+        link_ids_by_key[
+            (
+                edge.from_chapter_id,
+                edge.to_chapter_id if edge.to_chapter_id is not None else -1,
+                edge.link_type,
+                edge.source,
+            )
+        ] = edge.source_link_id
+
+    adjacency = build_walk_adjacency(edges, DiffusionConfig())
+
+    result: dict[int, list[ImpactEdge]] = {}
+    for from_id, bucket in adjacency.items():
+        edges_out: list[ImpactEdge] = []
+        for edge in bucket:
+            key = (
+                edge.from_chapter_id,
+                edge.to_chapter_id,
+                edge.link_type,
+                edge.source,
+            )
+            link_id = link_ids_by_key.get(key)
+            edges_out.append(
+                ImpactEdge(
+                    from_chapter_id=edge.from_chapter_id,
+                    to_chapter_id=edge.to_chapter_id,
+                    link_type=edge.link_type,
+                    confidence=edge.confidence,
+                    rationale=(
+                        rationales.get(link_id) if link_id is not None else None
+                    ),
+                    source=edge.source,
+                )
+            )
+        result[from_id] = edges_out
+    return result
 
 
 def _strength(value: Decimal) -> str:
@@ -383,6 +419,20 @@ def _strength(value: Decimal) -> str:
     return "weak"
 
 
+def _clamp_hops(max_hops: int) -> int:
+    """`max_hops` 钳制到 1~3（**唯一的钳制口径**）。
+
+    13 期的产品行为是 1~3（接口契约里「max_hops=99 → 3」是已发布的行为），
+    统一引擎 `graph_walk` 自己的上限是 5。
+
+    **单独抽成函数**：`scan_impact`（要报告钳制后的值）与 `traverse`
+    （公开函数，外部测试直接调用）**两处都要用**。
+    写成两行内联的 `min(...)` 的话，改一处漏一处就会留下静默的上限——
+    变测实测过这个坑。
+    """
+    return max(1, min(int(max_hops), _MAX_HOPS_LIMIT))
+
+
 def traverse(
     adjacency: dict[int, list[ImpactEdge]],
     seeds: list[ImpactSeed],
@@ -390,71 +440,105 @@ def traverse(
     max_hops: int = 3,
     titles: dict[int, str] | None = None,
 ) -> list[ImpactPath]:
-    """从种子出发做 BFS 扩散。
+    """从种子出发做 BFS 扩散（**14 期 T220：走统一引擎 `graph_walk`**）。
 
-    **全局 visited**（按 `chapter_id`，spec plan §2.6 方案 A）：
-    首次到达即固定路径，后续不再展开。代价是可能错过一条置信度更高的次优路径——
-    这是「环路必须断开」的必然取舍（BFS 层序保证最先到达的路径跳数最少）。
+    **过滤与遍历语义全部由统一引擎负责**，本函数只做三件事：
 
-    `max_hops` **钳制在 1~3**（超出取边界值，不报错）。
+    1. 把 `ImpactEdge` 转成引擎的 `WalkEdge`；
+    2. 把种子转成 `WalkSeed`；
+    3. 把引擎的 `WalkPath` 转回 `ImpactPath`（**补标题**）。
 
-    **路径置信度 = 沿路连乘** `Π edge.confidence`（NULL 已在建表时视 1.0）。
+    `max_hops` **钳制在 1~3**（超出取边界值，不报错）——
+    13 期的产品行为，本期不变（统一引擎自己的上限是 5）。
+    **钳制放在这里**（而不是只在 `scan_impact` 里）：`traverse` 是**公开函数**，
+    外部测试直接调用它，钳制必须在这个入口就生效。
 
     `titles` 是「章节 id → 标题」映射，用于填 `from_chapter_title` /
-    `to_chapter_title`。**由调用方预先查好传入**——`traverse` 是纯函数
-    （不碰 session），标题查询是调用方的责任（T197 接口层查整个版本的章节，
-    一次查完传进来）。不传时标题为空串。
+    `to_chapter_title`。**由调用方预先查好传入**——本函数不碰 session。
+    不传时标题为空串。
     """
-    hops_limit = max(1, min(int(max_hops), _MAX_HOPS_LIMIT))
+    hops_limit = _clamp_hops(max_hops)
     known_titles: dict[int, str] = dict(titles or {})
     for seed in seeds:
         known_titles.setdefault(seed.chapter_id, seed.chapter_title)
 
-    # visited 从种子起算：种子自己算「已访问」，
-    # 否则 A→B→A 的环会把种子当新节点再展开一层。
-    visited: set[int] = {seed.chapter_id for seed in seeds}
-    # 同一章节被多条路径命中时保留置信度最高的那条（起点 → 终点）。
-    best: dict[tuple[int, int], ImpactPath] = {}
+    # 引擎的邻接表用 `WalkEdge`（没有 rationale）；理由在 `ImpactEdge` 上，
+    # 转换时按「(from, to, link_type, source)」对齐回去。
+    engine_adjacency: dict[int, list[WalkEdge]] = {}
+    for from_id, bucket in adjacency.items():
+        engine_adjacency[from_id] = [
+            WalkEdge(
+                from_chapter_id=edge.from_chapter_id,
+                to_chapter_id=edge.to_chapter_id,
+                link_type=edge.link_type,
+                confidence=edge.confidence,
+                source=edge.source,
+            )
+            for edge in bucket
+        ]
 
-    # 队列元素：(当前章节 id, 跳数, 路径置信度, 边链)
-    frontier: list[tuple[int, int, Decimal, tuple[ImpactEdge, ...]]] = [
-        (seed.chapter_id, 0, Decimal("1.0"), ()) for seed in seeds
-    ]
-
-    while frontier:
-        next_frontier: list[tuple[int, int, Decimal, tuple[ImpactEdge, ...]]] = []
-        for chapter_id, hops, confidence, chain in frontier:
-            if hops >= hops_limit:
-                continue
-            for edge in adjacency.get(chapter_id, ()):
-                target = edge.to_chapter_id
-                if target in visited:
-                    # 已访问 → 断环，不再展开（这是「不无限递归」的关键）。
-                    continue
-                visited.add(target)
-                new_confidence = confidence * edge.confidence
-                new_chain = chain + (edge,)
-                path = ImpactPath(
-                    from_chapter_id=chapter_id,
-                    from_chapter_title=known_titles.get(chapter_id, ""),
-                    to_chapter_id=target,
-                    to_chapter_title=known_titles.get(target, ""),
-                    hops=hops + 1,
-                    path_confidence=new_confidence,
-                    strength=_strength(new_confidence),
-                    chain=new_chain,
-                )
-                key = (chapter_id, target)
-                previous = best.get(key)
-                if previous is None or new_confidence > previous.path_confidence:
-                    best[key] = path
-                next_frontier.append((target, hops + 1, new_confidence, new_chain))
-        frontier = next_frontier
-
-    return sorted(
-        best.values(),
-        key=lambda item: (item.hops, item.to_chapter_id, item.from_chapter_id),
+    result = walk(
+        engine_adjacency,
+        [
+            WalkSeed(chapter_id=seed.chapter_id, chapter_title=seed.chapter_title)
+            for seed in seeds
+        ],
+        DiffusionConfig(max_hops=hops_limit),
     )
+
+    # 把引擎路径转回 `ImpactPath`，并**把理由补回链上**
+    rationale_index = _rationale_index(adjacency)
+    paths: list[ImpactPath] = []
+    for path in result.paths:
+        chain = tuple(
+            ImpactEdge(
+                from_chapter_id=edge.from_chapter_id,
+                to_chapter_id=edge.to_chapter_id,
+                link_type=edge.link_type,
+                confidence=edge.confidence,
+                rationale=rationale_index.get(
+                    (
+                        edge.from_chapter_id,
+                        edge.to_chapter_id,
+                        edge.link_type,
+                        edge.source,
+                    )
+                ),
+                source=edge.source,
+            )
+            for edge in path.chain
+        )
+        paths.append(
+            ImpactPath(
+                from_chapter_id=path.from_chapter_id,
+                from_chapter_title=known_titles.get(path.from_chapter_id, ""),
+                to_chapter_id=path.to_chapter_id,
+                to_chapter_title=known_titles.get(path.to_chapter_id, ""),
+                hops=path.hops,
+                path_confidence=path.path_confidence,
+                strength=path.strength,
+                chain=chain,
+            )
+        )
+    return paths
+
+
+def _rationale_index(
+    adjacency: dict[int, list[ImpactEdge]],
+) -> dict[tuple[int, int, str, str], str | None]:
+    """`(from, to, link_type, source)` → `rationale`。
+
+    引擎的 `WalkEdge` 不带理由，转回来时按这个键对齐。
+    **键里必须带 `link_type` 与 `source`**：同一对章节之间可能有多条边
+    （同时 `references` 又 `depends_on`），只按 (from, to) 会取错。
+    """
+    index: dict[tuple[int, int, str, str], str | None] = {}
+    for bucket in adjacency.values():
+        for edge in bucket:
+            index[
+                (edge.from_chapter_id, edge.to_chapter_id, edge.link_type, edge.source)
+            ] = edge.rationale
+    return index
 
 
 def resolve_entities(
@@ -715,21 +799,25 @@ def scan_impact(
     session: Session,
     *,
     analysis: IncrementalAnalysis,
-    manual_chapter_ids: tuple[int, ...] | list[int] = (),
     include_history: bool = False,
     max_hops: int = 3,
 ) -> ImpactResult:
-    """**主入口**：一次扫描串起三个阶段（T194 种子 → T195 扩散 → T196 映射）。
+    """**主入口**：一次扫描串起三个阶段（种子 → 扩散 → 映射）。
 
     **只读**：不写任何表，结果实时算、阅后即焚（spec §1.2）。
+
+    **`max_hops` 的钳制在 `_clamp_hops` 里**（唯一口径）：钳在 1~3，
+    超出取边界值不报错。13 期的产品行为，本期不变
+    （统一引擎 `graph_walk` 自己的上限是 5）。
+
+    **14 期 T220：删掉 `manual_chapter_ids` 入参**（AC-351）。
     """
     version_id = analysis.document_version_id
-    hops_limit = max(1, min(int(max_hops), _MAX_HOPS_LIMIT))
+    hops_limit = _clamp_hops(max_hops)
 
     seeds = _seed_chapters(
         session,
         analysis=analysis,
-        manual_chapter_ids=manual_chapter_ids,
         include_history=include_history,
     )
 
