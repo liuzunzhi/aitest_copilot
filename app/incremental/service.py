@@ -23,8 +23,10 @@
 """
 
 import copy
+import json
 import logging
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from sqlalchemy import delete, func, select
@@ -53,6 +55,11 @@ from app.common.errors import (
     TemplateNotFound,
 )
 from app.baselines import new_drafts as drafts_service
+from app.common.graph_snapshot import (
+    content_hash,
+    create_or_reuse,
+    load_active_edges,
+)
 from app.incremental import apply as apply_engine, engine, links, second_pass
 from app.incremental.context import baseline_index
 from app.incremental.engine import ChapterResult, PassResult
@@ -66,8 +73,9 @@ from app.models.baseline import (
     BaselineRevision,
 )
 from app.models.baseline_new_drafts import BaselineNewDraft
+from app.models.chapter_graph import ChapterGraphSnapshot
 from app.models.chapter_link import DocumentChapterLink
-from app.models.document import Document, DocumentVersion
+from app.models.document import BaselineSnapshot, Document, DocumentVersion
 from app.models.incremental import (
     SPLIT_GRANULARITIES,
     IncrementalAnalysis,
@@ -204,6 +212,7 @@ def _stats(
     discarded: list[dict],
     baseline_target_count: int | None = None,
     failed_chapters: list[dict] | None = None,
+    graph_flags: dict | None = None,
 ) -> dict:
     """第一遍的统计快照。
 
@@ -213,6 +222,10 @@ def _stats(
 
     `failed_chapters` / `failed_chapter_count` 是 T181.5 的单章容错留痕：
     哪些章节没跑成功、为什么。旧记录没有这两个键，前端按缺省处理。
+
+    `graph_flags` 是 14 期 T221 的图快照标记（见 `_GraphBinding.flags`）：
+    `graph_snapshot_rebuilt` / `graph_changed_since_baseline` /
+    `graph_snapshot_missing` / `degraded`。
     """
     stats = {
         "chapter_count": chapter_count,
@@ -230,7 +243,280 @@ def _stats(
     if failed_chapters is not None:
         stats["failed_chapters"] = failed_chapters
         stats["failed_chapter_count"] = len(failed_chapters)
+    if graph_flags is not None:
+        stats.update(graph_flags)
     return stats
+
+
+# ------------------------------------------- 14 期 T221：分析绑定图快照
+#
+# **基线版本怎么定位（方案 D）**
+#
+# `baseline_revisions` 里**没有** `document_version_id`，`structure_json` 也只是
+# 一棵三级结构树（不含任何文档 / 版本标识），两表之间没有任何关联列——
+# 所以「读基线快照的 graph_snapshot_id」无法从分析记录直接反推。
+#
+# 方案 D 的口径：**基线版本 = 这份基线里实体的溯源版本**。
+#
+#   1. 从 `structure_json` 解析出**冻结的实体 id 集合**（功能 / 功能点）；
+#   2. 查这些实体的 `source_version_id`（两张结构表，去重）；
+#   3. **恰好一个** → 那是「基线版本」；
+#   4. **零个或多个** → 降级（`baseline_graph_snapshot_id` 留空 +
+#      `graph_snapshot_missing=true` + `degraded=true`），**不阻断分析**。
+#
+# **为什么这么定**
+#
+# - 与 `impact.py` 通道 B 的既有口径**一致**（都用 `source_version_id`），
+#   不引入新的关联假设；
+# - spec §3.5 已有降级路径（缺快照 → 提示），不需要新造概念；
+# - 手工建的实体溯源为 NULL → 自然落到「零个」分支 → 降级而不是报错。
+#
+# **两个必须守住的细节**
+#
+# - 实体 id 集合**只从 `structure_json` 取**（冻结时刻的权威清单）；
+#   `structure_json` 为 NULL（存量 revision 没冻结结构）→ 直接降级，
+#   **绝不**回退成「查全项目实体」（那会把别的基线的实体也算进来）；
+# - 一个 revision 可能混多个版本的实体（部分手工建、部分推导建）→ 按「多个」
+#   降级，**不挑一个**（挑一个会得出错误的基线图）。
+#
+# **判定顺序**（方案 §3.6，顺序不能换）
+#
+#   ① 先判空图（基线快照 `edge_count == 0` 且基线版本活跃边非空）
+#      → 重建基线图快照 + 回填 + `graph_snapshot_rebuilt=true`；
+#   ② 再判 hash 不一致（基线快照 hash vs **基线版本**当前活跃边 hash）
+#      → `graph_changed_since_baseline=true`。
+#
+# 「先空图后 hash」是因为空图重建后 hash 自然会对上，先判 hash 会误报「图变更」。
+# **hash 比对是同版本内比**：基线 hash 与目标 hash 本来就不同（不同版本的图），
+# 那不是「图变更」。「图变更」的语义是「基线版本确认后，它的引用图被改过」。
+
+
+@dataclass(frozen=True)
+class _GraphBinding:
+    """分析启动时绑定的两个图快照 + 一致性标记。"""
+
+    baseline_graph_snapshot_id: int | None = None
+    target_graph_snapshot_id: int | None = None
+    rebuilt: bool = False
+    changed: bool = False
+    missing: bool = False
+
+    @property
+    def flags(self) -> dict:
+        """写进 `stats` 的四个标记。
+
+        `degraded` 只在「缺基线侧快照」时为真——
+        「重建」与「图变更」都是**正常事实**，不是降级。
+        """
+        return {
+            "graph_snapshot_rebuilt": self.rebuilt,
+            "graph_changed_since_baseline": self.changed,
+            "graph_snapshot_missing": self.missing,
+            "degraded": self.missing,
+        }
+
+
+def _structure_entity_ids(structure: object) -> tuple[set[int], set[int]]:
+    """从冻结的三级结构里解析出（功能 id 集合, 功能点 id 集合）。
+
+    结构形状（`app/baselines/service.py::_collect_structure`）：
+    `[{"id": 模块, "functions": [{"id": 功能, "feature_points": [{"id": 功能点}]}]}]`
+
+    **解析不出来就返回两个空集合**——调用方据此走降级分支，
+    绝不「猜」出实体清单。
+    """
+    function_ids: set[int] = set()
+    point_ids: set[int] = set()
+    if not isinstance(structure, list):
+        return function_ids, point_ids
+    for module in structure:
+        if not isinstance(module, dict):
+            continue
+        functions = module.get("functions")
+        if not isinstance(functions, list):
+            continue
+        for function in functions:
+            if not isinstance(function, dict):
+                continue
+            function_id = function.get("id")
+            if isinstance(function_id, int) and not isinstance(function_id, bool):
+                function_ids.add(function_id)
+            points = function.get("feature_points")
+            if not isinstance(points, list):
+                continue
+            for point in points:
+                if not isinstance(point, dict):
+                    continue
+                point_id = point.get("id")
+                if isinstance(point_id, int) and not isinstance(point_id, bool):
+                    point_ids.add(point_id)
+    return function_ids, point_ids
+
+
+def _resolve_baseline_version(
+    session: Session, *, project_id: int, revision: BaselineRevision
+) -> int | None:
+    """方案 D：定位这份基线对应的文档版本 id。定位不到返回 `None`。
+
+    **口径**：基线实体的 `source_version_id`（去重后**恰好一个**）。
+
+    三种返回 `None` 的情形（都走降级，不阻断分析）：
+
+    1. `structure_json` 为 NULL / 非法 JSON / 结构形状不对 → 冻结清单不可用；
+    2. 实体集合为空（基线里没有功能 / 功能点）→ 没有版本可言；
+    3. 溯源版本数为 0（实体全是手工建的）或 > 1（混了多个版本的实体）。
+    """
+    if not revision.structure_json:
+        return None
+    try:
+        structure = json.loads(revision.structure_json)
+    except (TypeError, ValueError):
+        return None
+
+    function_ids, point_ids = _structure_entity_ids(structure)
+    if not function_ids and not point_ids:
+        return None
+
+    version_ids: set[int] = set()
+    if function_ids:
+        for (version_id,) in session.execute(
+            select(BaselineFunction.source_version_id).where(
+                BaselineFunction.id.in_(function_ids)
+            )
+        ):
+            if version_id is not None:
+                version_ids.add(int(version_id))
+    if point_ids:
+        for (version_id,) in session.execute(
+            select(BaselineFeaturePoint.source_version_id).where(
+                BaselineFeaturePoint.id.in_(point_ids)
+            )
+        ):
+            if version_id is not None:
+                version_ids.add(int(version_id))
+
+    if len(version_ids) != 1:
+        return None
+    version_id = version_ids.pop()
+
+    # 版本必须属本项目：否则建出来的快照会挂到别的项目名下。
+    owned = session.execute(
+        select(DocumentVersion.id)
+        .join(Document, Document.id == DocumentVersion.document_id)
+        .where(
+            DocumentVersion.id == version_id,
+            Document.project_id == project_id,
+        )
+    ).first()
+    if owned is None:
+        return None
+    return version_id
+
+
+def _bind_graph_snapshots(
+    session: Session,
+    *,
+    project_id: int,
+    actor_id: int,
+    revision: BaselineRevision,
+    target_version_id: int,
+) -> _GraphBinding:
+    """分析启动时绑定两个图快照（AC-352 / AC-353）。
+
+    - **目标版本快照**：`create_or_reuse`（同版本同 hash 直接复用）→ 写
+      `target_graph_snapshot_id`；
+    - **基线版本快照**：按方案 D 定位基线版本 → 查该版本
+      `baseline_snapshots.graph_snapshot_id`；为空 → 补建并回填；
+      `edge_count == 0` 而该版本活跃边非空 → 重建并回填
+      （`graph_snapshot_rebuilt=true`）；hash 与该版本当前活跃边不一致 →
+      `graph_changed_since_baseline=true`（**不阻断**）。
+
+    **只 add + flush，绝不 commit**——事务由调用方控制，
+    快照绑定必须与「分析记录建行」同事务。
+    """
+    # ---- 目标版本快照 ----
+    target_snapshot = create_or_reuse(
+        session,
+        project_id=project_id,
+        version_id=target_version_id,
+        created_by=actor_id,
+    )
+
+    # ---- 基线版本快照（方案 D）----
+    baseline_version_id = _resolve_baseline_version(
+        session, project_id=project_id, revision=revision
+    )
+    if baseline_version_id is None:
+        logger.warning(
+            "增量分析定位不到基线版本，降级：project_id=%s revision_id=%s",
+            project_id,
+            revision.id,
+        )
+        return _GraphBinding(
+            target_graph_snapshot_id=target_snapshot.id,
+            missing=True,
+        )
+
+    baseline_row = session.scalar(
+        select(BaselineSnapshot).where(
+            BaselineSnapshot.project_id == project_id,
+            BaselineSnapshot.version_id == baseline_version_id,
+        )
+    )
+    baseline_snapshot_id = baseline_row.graph_snapshot_id if baseline_row else None
+    active_edges = load_active_edges(session, version_id=baseline_version_id)
+    rebuilt = False
+
+    if baseline_snapshot_id is None:
+        # 缺绑定：补建并回填（存量基线快照没有绑定列值）。
+        snapshot = create_or_reuse(
+            session,
+            project_id=project_id,
+            version_id=baseline_version_id,
+            created_by=actor_id,
+        )
+        if baseline_row is not None:
+            baseline_row.graph_snapshot_id = snapshot.id
+        baseline_snapshot_id = snapshot.id
+    else:
+        snapshot = session.get(ChapterGraphSnapshot, baseline_snapshot_id)
+        if snapshot is None:
+            # 快照被清理：补建并回填。
+            snapshot = create_or_reuse(
+                session,
+                project_id=project_id,
+                version_id=baseline_version_id,
+                created_by=actor_id,
+            )
+            if baseline_row is not None:
+                baseline_row.graph_snapshot_id = snapshot.id
+            baseline_snapshot_id = snapshot.id
+        elif snapshot.edge_count == 0 and active_edges:
+            # **先判空图**：基线确认时图还没抽边 → 重建并回填。
+            # 这一步**不计入**「图变更」——重建后 hash 自然会对上。
+            snapshot = create_or_reuse(
+                session,
+                project_id=project_id,
+                version_id=baseline_version_id,
+                created_by=actor_id,
+            )
+            if baseline_row is not None:
+                baseline_row.graph_snapshot_id = snapshot.id
+            baseline_snapshot_id = snapshot.id
+            rebuilt = True
+
+    # ---- 再判 hash 不一致（同版本内比：基线版本自己的活图）----
+    current = session.get(ChapterGraphSnapshot, baseline_snapshot_id)
+    changed = False
+    if current is not None and not rebuilt:
+        changed = current.content_hash != content_hash(active_edges)
+
+    return _GraphBinding(
+        baseline_graph_snapshot_id=baseline_snapshot_id,
+        target_graph_snapshot_id=target_snapshot.id,
+        rebuilt=rebuilt,
+        changed=changed,
+    )
 
 
 def _mark_failed(
@@ -244,6 +530,7 @@ def _mark_failed(
     extra: dict,
     baseline_target_count: int | None = None,
     failed_chapters: list[dict] | None = None,
+    graph_flags: dict | None = None,
 ) -> None:
     analysis.status = "failed"
     analysis.error_code = code[:64]
@@ -255,6 +542,7 @@ def _mark_failed(
         discarded=discarded,
         baseline_target_count=baseline_target_count,
         failed_chapters=failed_chapters,
+        graph_flags=graph_flags,
     )
     if extra.get("chapter_id") is not None:
         stats["failed_chapter_id"] = extra["chapter_id"]
@@ -306,6 +594,19 @@ def create_analysis(
     session.add(analysis)
     session.flush()
 
+    # 14 期 T221：绑定两个章节引用图快照（AC-352 / AC-353）。
+    # **必须在建行 flush 之后、commit 之前**——快照绑定与分析记录同事务，
+    # 否则会出现「分析记录已提交但快照列为空」的中间态。
+    binding = _bind_graph_snapshots(
+        session,
+        project_id=project_id,
+        actor_id=actor.id,
+        revision=revision,
+        target_version_id=version.id,
+    )
+    analysis.baseline_graph_snapshot_id = binding.baseline_graph_snapshot_id
+    analysis.target_graph_snapshot_id = binding.target_graph_snapshot_id
+    session.flush()
     write_audit(
         session,
         "incremental.analysis.create",
@@ -322,6 +623,9 @@ def create_analysis(
             "document_version_id": version.id,
             "split_granularity": granularity,
             "provider": provider.name,
+            "baseline_graph_snapshot_id": binding.baseline_graph_snapshot_id,
+            "target_graph_snapshot_id": binding.target_graph_snapshot_id,
+            **binding.flags,
         },
     )
     session.commit()
@@ -409,6 +713,7 @@ def create_analysis(
             extra=exc.extra,
             baseline_target_count=baseline_target_count,
             failed_chapters=failed_chapters,
+            graph_flags=binding.flags,
         )
         run_log.record_run(
             session,
@@ -437,6 +742,7 @@ def create_analysis(
             extra={},
             baseline_target_count=baseline_target_count,
             failed_chapters=failed_chapters,
+            graph_flags=binding.flags,
         )
         run_log.record_run(
             session,
@@ -470,6 +776,7 @@ def create_analysis(
             discarded=discarded,
             baseline_target_count=baseline_target_count,
             failed_chapters=result.failed_chapters,
+            graph_flags=binding.flags,
         )
         run_log.record_run(
             session,
@@ -508,6 +815,7 @@ def create_analysis(
         discarded=discarded,
         baseline_target_count=baseline_target_count,
         failed_chapters=result.failed_chapters,
+        graph_flags=binding.flags,
     )
     run_log.record_run(
         session,
