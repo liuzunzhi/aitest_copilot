@@ -4,11 +4,13 @@ import os
 from collections.abc import Iterator
 
 import pytest
+import sqlalchemy as sa
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.common.db import get_db, get_engine
+from app.common.settings import cache_clear
 from app.main import app as fastapi_app
 from app.models.llm import LLMProviderConfig
 
@@ -75,6 +77,73 @@ def _require_database() -> None:
         )
     else:
         connection.close()
+
+
+# 这些表存的是**迁移种子与运行期配置**，清空会让 `get_setting` 抛 KeyError。
+_PRESERVED_TABLES = frozenset(
+    {"alembic_version", "system_settings", "prompt_templates", "llm_providers"}
+)
+
+
+def _purge_residual_rows() -> None:
+    """删除业务表里的残留行，保留种子/配置表。"""
+    engine = get_engine()
+    table_names = [
+        name
+        for name in sa.inspect(engine).get_table_names()
+        if name not in _PRESERVED_TABLES
+    ]
+    if not table_names:
+        return
+
+    with engine.begin() as connection:
+        # 关掉外键检查，免去逐表推导删除顺序。
+        connection.execute(text("SET FOREIGN_KEY_CHECKS = 0"))
+        for name in table_names:
+            connection.execute(text(f"DELETE FROM `{name}`"))
+        connection.execute(text("SET FOREIGN_KEY_CHECKS = 1"))
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _purge_residual_test_data(_require_database) -> Iterator[None]:
+    """会话前后各清一次业务表，切断「真 commit 的用例」留下的跨轮脏数据。
+
+    `db` 夹具靠外层事务回滚隔离，但少数用例（并发、跨会话）必须走
+    `session_scope()` 建独立物理连接做**真 commit**——这类写入不受夹具
+    事务约束，清理不净就会累积到下一轮，表现为「断言 count == 0 却拿到
+    残留」的假红。
+
+    所以在这里补一道兜底：开跑前清一次（上一轮的遗留），收尾再清一次
+    （本轮留下的）。种子/配置表在 `_PRESERVED_TABLES` 白名单里，不动。
+
+    注意：本夹具假设测试库不承载人工数据——这与现有用例「断言空库」
+    的前提一致。`SKIP_DB_PRECHECK=1`（不连库的场景）时整体跳过。
+    """
+    if os.getenv("SKIP_DB_PRECHECK") == "1":
+        yield
+        return
+
+    _purge_residual_rows()
+    cache_clear()
+
+    leftover = get_engine().connect()
+    try:
+        settings_count = leftover.execute(
+            text("SELECT COUNT(*) FROM system_settings")
+        ).scalar()
+    finally:
+        leftover.close()
+    if not settings_count:
+        pytest.exit(
+            "\n[环境] 测试库的 system_settings 为空（迁移种子缺失）。\n"
+            "  修法：先执行 `alembic upgrade head` 再跑测试。\n",
+            returncode=1,
+        )
+
+    yield
+
+    _purge_residual_rows()
+    cache_clear()
 
 
 @pytest.fixture
