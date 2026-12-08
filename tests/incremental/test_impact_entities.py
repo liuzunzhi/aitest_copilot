@@ -1,12 +1,22 @@
 """T196 · 实体级映射（AC-310 ~ AC-312 + 跨版本过滤）。
 
-两个通道：
+三个通道（**14 期 T221-3 新增渠道 C**）：
 
 - **通道 A**（`source='conclusions'`）：章节里有结论的实体 → 保留原标签；
-- **通道 B**（`source='fallback'`）：章节里没有结论，但有基线实体归属该章节
-  → 标签恒为 `unchanged`。
+- **通道 B**（`source='fallback'`）：**种子章节**里没有结论，但有基线实体
+  归属该章节 → 标签恒为 `unchanged`；
+- **渠道 C**（`source='diffusion'`）：基线实体归属的章节**被路径命中**
+  （不是种子章节）→ 标签恒为 `affected`。
 
-**通道 A 优先**：同一实体两通道都命中 → 只出现一次，取通道 A。
+**通道 A 优先**：同一实体多通道命中 → 只出现一次，取通道 A。
+
+> **14 期 T221-3 的口径变化**：13 期只有两个通道，「被波及章节里的实体」
+> 走通道 B（`unchanged`）。14 期把它拆开——
+> **归属种子章节** = 通道 B（本章就是变更源，实体没变）；
+> **归属被路径命中的章节** = 渠道 C（本章自身没变，是被传导过来的 → 受影响）。
+> 分开的理由：把「本章就是变更源、实体却没变」误标成 `affected` 是错的。
+> **AC-312（通道 B 标签恒为 `unchanged`）的语义不变**——
+> 它的适用面从「所有按章节归属的实体」收窄为「归属种子章节的实体」。
 """
 
 import uuid
@@ -208,10 +218,15 @@ def _resolve(db: Session, analysis, chain, *, paths=None, seeds=None):
 
 
 def test_ac_310_two_channels(db: Session):
-    """AC-310：已分析章节走 `conclusions`，被波及章节走 `fallback`。
+    """AC-310：已分析章节走 `conclusions`，**种子章节里**的归属兜底走 `fallback`。
 
     **种子章节必须有变更信号**（`_seed_chapters` 的口径：有结论或草稿），
     所以「已分析章节」= 种子章节；「被波及章节」= 靠 path 进入集合的章节。
+
+    **14 期 T221-3**：这里刻意让「归属兜底」的实体挂在**种子章节**上——
+    只有种子章节的归属兜底才是通道 B（`unchanged`）。
+    归属**被波及章节**的实体走渠道 C（`diffusion` / `affected`），
+    由 `test_ac_310_diffusion_channel` 单独锁。
     """
     chain = _chain(db)
     analysis = _analysis(db, chain)
@@ -221,25 +236,52 @@ def test_ac_310_two_channels(db: Session):
     analysed = _derived_function(db, chain, name="扫码登录", chapter=first)
     _conclusion(db, analysis, first, target_id=analysed.id, label_type="changed")
 
-    # 被波及的章节：只有基线实体，没有结论 → 通道 B
-    _derived_function(db, chain, name="对账流程", chapter=third)
+    # **种子章节**里的另一个基线实体（没有结论）→ 通道 B
+    fallback = _derived_function(db, chain, name="对账流程", chapter=first)
 
     entities = _resolve(db, analysis, chain, paths=[_path(first, third)])
 
     by_id = {item.target_id: item for item in entities}
     assert by_id[analysed.id].source == "conclusions"
     assert by_id[analysed.id].label_type == "changed"
-    fallback = next(item for item in entities if item.target_name == "对账流程")
-    assert fallback.source == "fallback"
-    assert fallback.label_type == "unchanged"
+    assert by_id[fallback.id].source == "fallback"
+    assert by_id[fallback.id].label_type == "unchanged"
 
 
-def test_ac_312_fallback_label_is_unchanged(db: Session):
-    """AC-312：兜底通道的标签恒为 `unchanged`（不是 changed / affected）。"""
+def test_ac_310_diffusion_channel(db: Session):
+    """**渠道 C**（14 期 T221-3）：归属**被路径命中章节**的实体 → `diffusion` / `affected`。
+
+    这是 D7「受影响实体自动打 `affected`」的数据来源——
+    产出阶段按这个 `source` 挑出目标自动落标签。
+    """
     chain = _chain(db)
     analysis = _analysis(db, chain)
     first, second = chain["chapters"][0], chain["chapters"][1]
-    function = _derived_function(db, chain, chapter=second)
+
+    # 第一章是种子（有结论）
+    seed_function = _derived_function(db, chain, name="扫码登录", chapter=first)
+    _conclusion(db, analysis, first, target_id=seed_function.id, label_type="changed")
+    # 第二章**被路径命中**，归属它的实体 → 渠道 C
+    reached = _derived_function(db, chain, name="对账流程", chapter=second)
+
+    entities = _resolve(db, analysis, chain, paths=[_path(first, second)])
+
+    item = next(item for item in entities if item.target_id == reached.id)
+    assert item.source == "diffusion"
+    assert item.label_type == "affected"
+    assert item.hops == 1
+
+
+def test_ac_312_fallback_label_is_unchanged(db: Session):
+    """AC-312：**通道 B**（种子章节里的归属兜底）的标签恒为 `unchanged`。
+
+    **14 期 T221-3**：通道 B 的适用面收窄为「归属**种子章节**」的实体。
+    归属被波及章节的实体走渠道 C（`affected`），见上一条用例。
+    """
+    chain = _chain(db)
+    analysis = _analysis(db, chain)
+    first, second = chain["chapters"][0], chain["chapters"][1]
+    function = _derived_function(db, chain, chapter=first)
 
     entities = _resolve(db, analysis, chain, paths=[_path(first, second)])
 
@@ -249,7 +291,25 @@ def test_ac_312_fallback_label_is_unchanged(db: Session):
 
 
 def test_feature_point_fallback(db: Session):
-    """功能点也能走兜底通道。"""
+    """功能点也能走兜底通道（种子章节里）。"""
+    chain = _chain(db)
+    analysis = _analysis(db, chain)
+    first, second = chain["chapters"][0], chain["chapters"][1]
+    function = _derived_function(db, chain, name="下单", chapter=first)
+    point = _derived_point(
+        db, chain, function, name="提交按钮", chapter=first
+    )
+
+    entities = _resolve(db, analysis, chain, paths=[_path(first, second)])
+
+    item = next(item for item in entities if item.target_id == point.id)
+    assert item.target_type == "feature_point"
+    assert item.source == "fallback"
+    assert item.label_type == "unchanged"
+
+
+def test_feature_point_diffusion(db: Session):
+    """功能点也能走**渠道 C**（归属被路径命中的章节）。"""
     chain = _chain(db)
     analysis = _analysis(db, chain)
     first, second = chain["chapters"][0], chain["chapters"][1]
@@ -262,8 +322,8 @@ def test_feature_point_fallback(db: Session):
 
     item = next(item for item in entities if item.target_id == point.id)
     assert item.target_type == "feature_point"
-    assert item.source == "fallback"
-    assert item.label_type == "unchanged"
+    assert item.source == "diffusion"
+    assert item.label_type == "affected"
 
 
 # ------------------------------------------------------------------ AC-311

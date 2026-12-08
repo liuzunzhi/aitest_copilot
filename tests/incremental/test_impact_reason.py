@@ -203,11 +203,44 @@ def test_channel_a_entity_also_carries_baseline_content(db: Session):
     }
 
 
-# ------------------------------------------------------------------ 通道 B
+# ------------------------------------------------------------------ 通道 B / 渠道 C
 
 
 def test_channel_b_rationale_is_generated_and_neutral(db: Session):
-    """通道 B 的说明句含上一跳标题 / 跳数 / 置信度，且**不出现「种子」**（P0-3）。"""
+    """**通道 B**（种子章节里的归属兜底）的说明句含上一跳标题 / 跳数 / 置信度，
+    且**不出现「种子」**（P0-3）。
+
+    **14 期 T221-3**：本用例锁的是**种子章节**里的实体（通道 B）。
+    归属**被路径命中章节**的实体走渠道 C（`diffusion`），见下一条用例。
+    """
+    chain = _chain(db)
+    analysis = _analysis(db, chain)
+    first, second = chain["chapters"][0], chain["chapters"][1]
+    function = _function(db, chain, chapter=first)
+
+    entities = _resolve(
+        db,
+        analysis,
+        chain,
+        paths=[_path(first, second)],
+        seeds=[_seed(first)],
+    )
+
+    item = _only(entities, function.id)
+    assert item.source == "fallback"
+    assert item.label_type == "unchanged"
+    assert item.hops == 0
+    assert item.rationale is not None
+    assert "种子章节" in item.rationale
+    assert "图谱扩散" not in item.rationale
+
+
+def test_channel_c_rationale_is_generated_and_neutral(db: Session):
+    """**渠道 C**（被路径命中章节里的实体）的说明句含上一跳标题 / 跳数 / 置信度，
+    且**不出现「种子」**（P0-3）。
+
+    **14 期 T221-3 新增**：渠道 C 的说明句走 `hops >= 1` 那一支。
+    """
     chain = _chain(db)
     analysis = _analysis(db, chain)
     first, second = chain["chapters"][0], chain["chapters"][1]
@@ -222,7 +255,8 @@ def test_channel_b_rationale_is_generated_and_neutral(db: Session):
     )
 
     item = _only(entities, function.id)
-    assert item.source == "fallback"
+    assert item.source == "diffusion"
+    assert item.label_type == "affected"
     assert item.hops == 1
     assert item.rationale is not None
     assert "2 支付" not in item.rationale  # 说明句说的是「上一跳」而不是本章
@@ -289,8 +323,12 @@ def test_channel_b_seed_chapter_rationale_points_to_seed(db: Session):
     assert "图谱扩散" not in item.rationale
 
 
-def test_channel_b_rationale_survives_special_characters(db: Session):
-    """章节标题含换行 / 引号 / 制表符时，说明句**保持单行**且不错位（P1-3）。"""
+def test_channel_c_rationale_survives_special_characters(db: Session):
+    """章节标题含换行 / 引号 / 制表符时，说明句**保持单行**且不错位（P1-3）。
+
+    **14 期 T221-3**：实体挂在**被路径命中的章节**上（渠道 C）——
+    `hops >= 1` 那一支的文案才是「扩散至本章」。
+    """
     chain = _chain(db)
     analysis = _analysis(db, chain)
     first, second = chain["chapters"][0], chain["chapters"][1]

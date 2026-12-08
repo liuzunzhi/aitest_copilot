@@ -96,6 +96,24 @@ SETTLE_CLEAR_REASON = "requirement_done"
 # **14 期 T220：删掉 `manual`**——手动通道整个移除（AC-351）。
 _SOURCE_PRIORITY = {"draft": 0, "analysis": 1, "history": 2}
 
+# 实体映射通道（14 期 T221-3 新增渠道 C）。
+#
+# `conclusions`（通道 A）→ `fallback`（通道 B）→ `diffusion`（渠道 C）。
+#
+# **渠道 C = 扩散通道**：基线实体所在章节**被路径命中**（不是种子章节），
+# 说明它经由引用图被变更波及 → 标签恒为 `affected`（上游方案 §4.5）。
+#
+# **与通道 B 的区别**：通道 B 的实体归属**种子章节**（本章就是变更源，
+# 实体只是恰好挂在这个章节下，标签 `unchanged`）；渠道 C 的实体归属
+# **被波及的章节**（本章本身没有变更，是被上游章节传导过来的），
+# 标签 `affected`。
+#
+# **为什么单独开一个 source 而不是改通道 B 的标签**：
+# 13 期的 AC-312 断言「兜底通道标签恒为 `unchanged`」——那是**通道 B** 的语义。
+# 把通道 B 整体改成 `affected` 会让「本章就是变更源、实体却没变」
+# 的实体被误标成受影响。分两个通道后，两种语义各自清晰。
+DIFFUSION_SOURCE = "diffusion"
+
 # 历史通道只并入「跑出过结果」的分析（与 spec §3.7 一致）。
 _HISTORY_STATUSES = ("succeeded", "partial")
 
@@ -161,8 +179,12 @@ class ImpactPath:
 class ImpactEntity:
     """受影响实体清单里的一行（T196 填充）。
 
-    `source` 是 `conclusions`（通道 A：命中章节里有该实体的结论）或
-    `fallback`（通道 B：章节里没有结论，按归属兜底）。
+    `source` 是 `conclusions`（通道 A：命中章节里有该实体的结论）、
+    `fallback`（通道 B：种子章节里的归属兜底）或
+    `diffusion`（**渠道 C**：实体归属的章节**被路径命中**，标签恒为 `affected`）。
+
+    **14 期 T221-3 新增渠道 C**：D7 拍板「受影响实体自动打 `affected`」，
+    产出阶段按这个 `source` 挑出渠道 C 的实体自动落标签。
 
     `rationale` / `baseline_content` 是 13.5 期 T204 新增的**只读展示字段**：
     前者是判定依据（通道 A 模型原文 / 通道 B 引擎生成），后者是基线原有内容四段。
@@ -551,17 +573,26 @@ def resolve_entities(
 ) -> list[ImpactEntity]:
     """把「种子 + 波及」章节集合映射成受影响实体清单（spec §3.2）。
 
-    **两个通道**：
+    **三个通道**（14 期 T221-3 新增渠道 C）：
 
     - **通道 A**（`source='conclusions'`）：章节里有 `incremental_conclusions`
       的实体 → **保留原有标签**（`changed` / `affected` / `unchanged`）；
     - **通道 B**（`source='fallback'`）：章节里**没有**结论，但有基线实体
-      归属该章节（`source_chapter_id`）→ 标签恒为 `unchanged`。
+      归属该章节（`source_chapter_id`）→ 标签恒为 `unchanged`；
+    - **渠道 C**（`source='diffusion'`）：基线实体归属的章节**被路径命中**
+      （不是种子章节）→ 标签恒为 `affected`（上游方案 §4.5）。
 
-    **通道 A 优先**：同一实体两通道都命中时只出现一次，取通道 A
+    **通道 A 优先**：同一实体多通道命中时只出现一次，取通道 A
     （保留原标签比兜底标签信息量大）。
 
-    **通道 B 的三重过滤**（spec plan §2.11）：
+    **通道 B 与渠道 C 的分界就是「该章节是不是种子章节」**：
+
+    - 归属**种子章节** → 通道 B。本章就是变更源，实体只是恰好挂在它下面，
+      没有独立变更信号 → `unchanged`；
+    - 归属**被路径命中的章节** → 渠道 C。本章自身没有变更，
+      是被上游章节经引用图传导过来的 → `affected`。
+
+    **通道 B / C 的三重过滤**（spec plan §2.11，两通道同口径）：
 
     1. `source_version_id == version_id`——防跨版本串味；
     2. `status='active'`——归档实体不算（与 `context.baseline_index` 同口径）；
@@ -587,7 +618,8 @@ def resolve_entities(
     project_id = analysis.project_id
 
     # 参与映射的章节 = 种子 ∪ 波及到的章节
-    chapter_ids = {seed.chapter_id for seed in seeds}
+    seed_chapter_ids = {seed.chapter_id for seed in seeds}
+    chapter_ids = set(seed_chapter_ids)
     chapter_ids.update(path.to_chapter_id for path in paths)
     if not chapter_ids:
         return []
@@ -601,7 +633,7 @@ def resolve_entities(
 
     def _hops_of(chapter_id: int) -> int:
         """章节的跳数：种子是 0，波及章节取最佳路径的跳数。"""
-        if chapter_id in {seed.chapter_id for seed in seeds}:
+        if chapter_id in seed_chapter_ids:
             return 0
         path = best_path.get(chapter_id)
         return path.hops if path is not None else 0
@@ -617,17 +649,25 @@ def resolve_entities(
             return (chapter_id,)
         return (path.from_chapter_id, path.to_chapter_id)
 
-    def _fallback_rationale(chapter_id: int) -> str:
-        """通道 B 的判定依据（引擎生成的说明句）。
+    def _attribution_rationale(chapter_id: int) -> str:
+        """通道 B / 渠道 C 的判定依据（引擎生成的说明句）。
+
+        **按跳数分两种说法，天然区分两个通道**：
+
+        - `hops == 0`（**通道 B**：归属种子章节）→ 说「归属章节是本次变更的
+          种子章节，该实体本身无直接变更结论，仍纳入连带回归范围」；
+        - `hops >= 1`（**渠道 C**：归属被路径命中的章节）→ 说「由上一跳章节 X
+          经 N 跳扩散至本章，路径置信度 …」。
 
         **必须是中性表述、不得出现「种子「X」」**（评审 P0-3）：`_via_of` 只返回
         `(from, to)` 两段，2~3 跳时 `from` 是**中间章节**而不是种子——把中间章节
-        说成「种子」是错的。所以按跳数分两种说法：
-
-        - `hops == 0`：该章节本身就是种子章节 → 说「归属种子章节」；
-        - `hops >= 1`：说「由上一跳章节 X 经 N 跳扩散至本章」。
+        说成「种子」是错的。
 
         标题经 `_safe_title` 归一化（折叠换行 / 制表符），避免破坏单行文案。
+
+        **文案逐字未改**（14 期 T221-3）：跳数已经把两个通道分开了，
+        不需要再改文案——13 期的冻结断言（`endswith("路径置信度 0.85")`）
+        零改动。
         """
         hops = _hops_of(chapter_id)
         confidence = _confidence_of(chapter_id)
@@ -687,7 +727,13 @@ def resolve_entities(
             rationale=rationale,
         )
 
-    # ---- 通道 B：按章节归属兜底（标签恒为 unchanged） ----
+    # ---- 通道 B / C：按章节归属兜底 ----
+    # **通道 B**（归属**种子章节**）→ 标签 `unchanged`，`source='fallback'`；
+    # **渠道 C**（归属**被路径命中的章节**）→ 标签 `affected`，`source='diffusion'`。
+    #
+    # 两者的**过滤口径完全一致**（同一条 SQL 出两行），只是归属章节的
+    # 「是不是种子」决定了走哪条通道、拿什么标签。
+    #
     # `source_version_id == version_id`：**防跨版本串味**的关键过滤。
     # 「NULL 时不过滤」这条备选口径经实跑验证**没有实际差异**
     # （有章节归属的行必然有版本，见 docstring），所以一律强制等于。
@@ -728,6 +774,50 @@ def resolve_entities(
         )
     ).all()
 
+    def _channel_of(chapter_id: int) -> tuple[str, str]:
+        """归属章节 → (通道 source, 标签类型)。
+
+        **渠道 C 与通道 B 的分界就是「该章节是不是种子章节」**：
+
+        - 种子章节 → `('fallback', 'unchanged')`：本章就是变更源，
+          实体只是恰好挂在它下面，没有独立变更信号；
+        - 被路径命中的章节 → `('diffusion', 'affected')`：本章自身没有变更，
+          是被上游章节经引用图传导过来的。
+        """
+        if chapter_id in seed_chapter_ids:
+            return "fallback", "unchanged"
+        return DIFFUSION_SOURCE, "affected"
+
+    def _put_fallback_entity(
+        *,
+        target_type: str,
+        target_id: int,
+        target_name: str,
+        chapter_id: int,
+    ) -> None:
+        """把一个「按章节归属」的实体落进清单（通道 B 或渠道 C）。
+
+        **通道 A 优先**：已在清单里的实体不覆盖（结论的标签信息量更大）。
+        """
+        key = (target_type, target_id)
+        if key in entities:
+            return
+        source, label_type = _channel_of(chapter_id)
+        entities[key] = ImpactEntity(
+            target_type=target_type,
+            target_id=target_id,
+            target_name=target_name,
+            label_type=label_type,
+            source=source,
+            chapter_id=chapter_id,
+            chapter_title=known_titles.get(chapter_id, ""),
+            hops=_hops_of(chapter_id),
+            path_confidence=_confidence_of(chapter_id),
+            strength=_strength(_confidence_of(chapter_id)),
+            via_chapters=_via_of(chapter_id),
+            rationale=_attribution_rationale(chapter_id),
+        )
+
     for (
         function_id,
         function_name,
@@ -738,44 +828,24 @@ def resolve_entities(
     ) in fallback_rows:
         # 功能本身归属某章
         if function_chapter_id is not None and int(function_chapter_id) in chapter_ids:
-            key = ("function", int(function_id))
-            if key not in entities:
-                entities[key] = ImpactEntity(
-                    target_type="function",
-                    target_id=int(function_id),
-                    target_name=str(function_name),
-                    label_type="unchanged",
-                    source="fallback",
-                    chapter_id=int(function_chapter_id),
-                    chapter_title=known_titles.get(int(function_chapter_id), ""),
-                    hops=_hops_of(int(function_chapter_id)),
-                    path_confidence=_confidence_of(int(function_chapter_id)),
-                    strength=_strength(_confidence_of(int(function_chapter_id))),
-                    via_chapters=_via_of(int(function_chapter_id)),
-                    rationale=_fallback_rationale(int(function_chapter_id)),
-                )
+            _put_fallback_entity(
+                target_type="function",
+                target_id=int(function_id),
+                target_name=str(function_name),
+                chapter_id=int(function_chapter_id),
+            )
         # 功能点归属某章
         if (
             point_id is not None
             and point_chapter_id is not None
             and int(point_chapter_id) in chapter_ids
         ):
-            key = ("feature_point", int(point_id))
-            if key not in entities:
-                entities[key] = ImpactEntity(
-                    target_type="feature_point",
-                    target_id=int(point_id),
-                    target_name=str(point_name),
-                    label_type="unchanged",
-                    source="fallback",
-                    chapter_id=int(point_chapter_id),
-                    chapter_title=known_titles.get(int(point_chapter_id), ""),
-                    hops=_hops_of(int(point_chapter_id)),
-                    path_confidence=_confidence_of(int(point_chapter_id)),
-                    strength=_strength(_confidence_of(int(point_chapter_id))),
-                    via_chapters=_via_of(int(point_chapter_id)),
-                    rationale=_fallback_rationale(int(point_chapter_id)),
-                )
+            _put_fallback_entity(
+                target_type="feature_point",
+                target_id=int(point_id),
+                target_name=str(point_name),
+                chapter_id=int(point_chapter_id),
+            )
 
     # ---- 实体名 + 基线原有内容读时联表（覆盖**全部**实体，不只缺名的那批） ----
     # `_load_baseline_details` **一次取回** name + 四段内容（按类型分组两次 IN），
@@ -1187,6 +1257,7 @@ def settle_round(
 
 
 __all__ = [
+    "DIFFUSION_SOURCE",
     "SETTLE_CLEAR_REASON",
     "ImpactEdge",
     "ImpactEntity",

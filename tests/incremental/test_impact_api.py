@@ -241,9 +241,11 @@ def test_impact_entities_contract_and_via_chapters(client: TestClient, db: Sessi
     assert item["target_type"] == "function"
     assert item["target_id"] == function.id
     assert item["target_name"] == "对账流程"
-    # 兜底通道：标签恒为 unchanged
-    assert item["source"] == "fallback"
-    assert item["label_type"] == "unchanged"
+    # **渠道 C**（14 期 T221-3）：实体归属**被路径命中的章节**（第二章）
+    # → 扩散通道，标签恒为 `affected`。
+    # 归属**种子章节**的实体才是通道 B（`fallback` / `unchanged`）。
+    assert item["source"] == "diffusion"
+    assert item["label_type"] == "affected"
     assert item["chapter_id"] == second.id
     assert item["hops"] == 1
     assert item["via_chapters"] == [first.id, second.id]
