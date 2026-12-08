@@ -359,19 +359,27 @@ cd web; npm run build; npm run lint; cd ..
 **前置**：T217
 
 > **拆成三步交付**（偏差 #58）：T221-1（基线侧绑定，✅ `ad2e7d0`）→
-> **T221-2（分析侧绑定 + 空图降级，✅ `96223f3`）**→ T221-3（渠道 C 自动打 affected，⏳ 未做）。
+> **T221-2（分析侧绑定 + 空图降级，✅ `96223f3`）**→ **T221-3（渠道 C 自动打 affected，✅ `0aa5d40` + `d228c53`）**。
 
 **产出**
 
 | 文件 | 动作 | 归属 |
 |---|---|---|
-| `app/incremental/service.py` | 改：启动时解析基线快照、建目标快照、写两个绑定列；空图重建；渠道 C 实体转 `LabelableTarget` 并调 `write_labels` | T221-2 绑定 + 降级；T221-3 渠道 C |
+| `app/incremental/service.py` | 改：启动时解析基线快照、建目标快照、写两个绑定列；空图重建；渠道 C 实体转 `LabelableTarget` 并调 `write_labels` | T221-2 ✅ / T221-3 ✅ |
+| `app/incremental/impact.py` | 改：`resolve_entities` 新增渠道 C（`source='diffusion'` / `affected`） | **T221-3 追加**（偏差 #66） |
+| `app/incremental/diffusion_config.py` | 改：新增 `load_auto_affected` + `KEY_AUTO_AFFECTED` | **T221-3 追加**（偏差 #67） |
 | `app/documents/service.py` | 改：`activate_version` **仅新增一次「建基线图快照」调用**，其余逻辑零改动 | T221-1 ✅ |
 | `app/incremental/router.py` | 改：响应透出快照相关字段 | T221-3（本次未改，见偏差 #64） |
 | `app/incremental/schemas.py` | 改：分析详情响应 | T221-3（本次未改，见偏差 #64） |
 | `tests/incremental/test_analysis_snapshot_bind.py` | 新建：AC-352 / AC-353 | T221-2 ✅ |
+| `tests/incremental/test_auto_affected.py` | 新建：AC-367（18 条） | **T221-3** |
+| `tests/common/test_audit_coverage.py` | 改：登记 `baseline.label.apply` | **T221-3** |
+| `tests/incremental/test_impact_{entities,reason,api}.py` | 改：通道 B 适用面收窄 + 渠道 C 新断言 | **T221-3**（偏差 #66） |
 
-> 本 Task 5 个文件，卡在红线内。`apply.py` 零改动（`write_labels` 本就接受 `affected`）。
+> 原计划 5 个文件。T221-3 实际拆成 **2 个提交**（各 4 文件）——
+> `0aa5d40` 渠道 C（`impact.py` + 3 测试）、`d228c53` 产出写入 + 开关
+> （`service.py` + `diffusion_config.py` + 新测试 + 审计登记）。
+> 两次提交**各自独立跑绿**（803 / 822 passed）。`apply.py` 零改动。
 
 **验证**
 
@@ -392,7 +400,30 @@ cd web; npm run build; npm run lint; cd ..
 - [x] `content_hash` 不一致 → `graph_changed_since_baseline=true`，不阻断 ← **T221-2**（`test_ac_353_hash_mismatch_marks_graph_changed_without_blocking`）
 - [x] 快照头 `version_id` 外键存在且为 `RESTRICT`；三个绑定列**无外键** ← **T221-2**（`test_snapshot_head_version_fk_is_restrict` / `test_binding_columns_have_no_foreign_key`）
 - [x] 基线确认后 `baseline_snapshots.graph_snapshot_id` 非空 ← **T221-1 已达成**，T221-2 只做回归验证
-- [ ] 产出阶段自动写 `affected` 标签且写审计；`auto_affected=false` 时不写 ← **T221-3（未做）**
+- [x] 产出阶段自动写 `affected` 标签且写审计；`auto_affected=false` 时不写 ← **T221-3**（`test_ac_367_diffusion_entity_gets_affected_label` / `test_ac_367_audit_is_written_with_diffusion_source` / `test_ac_367_switch_off_does_not_write`）
+
+**T221-3 追加核对点**
+
+- [x] 渠道 C 命中 → `source='diffusion'` + `label_type='affected'`
+      （`test_ac_310_diffusion_channel` / `test_feature_point_diffusion`）
+- [x] **通道 B 只收「归属种子章节」的实体**（`unchanged`），
+      归属被路径命中章节的走渠道 C（`affected`）——两者分界是「是不是种子章节」
+- [x] 通道 B 的实体**不会**被自动打成 `affected`
+      （`test_ac_367_fallback_channel_entities_are_not_auto_affected`）
+- [x] 开关默认 `true`；缺失 / 非法一律回落 `true`；可再打开
+      （`test_ac_367_switch_defaults_to_true` / `_invalid_value_falls_back_to_true` / `_can_be_turned_back_on`）
+- [x] 开关关闭时**只跳过渠道 C**，第二遍裁决照常落标签
+      （`test_ac_367_switch_off_still_applies_second_pass`）
+- [x] 合并去重按标签优先级 `changed > affected`，**与到达顺序无关**
+      （`test_merge_targets_prefers_changed_over_affected`）
+- [x] 第二遍零裁决但渠道 C 命中 → 产出照样成功（不被 `APPLY_NO_LABELABLE_TARGET` 拦）
+      （`test_ac_367_apply_without_second_pass_targets_still_succeeds`）
+- [x] 重跑产出时上一轮自动打的标签被逻辑清除（`clear_reason='misjudged'`，行不删）
+      （`test_ac_367_rerun_clears_previous_diffusion_labels`）
+- [x] 渠道 C 的实体已归档 → 跳过不报错（`test_ac_367_archived_target_is_skipped_not_failed`）
+- [x] 零迁移：配置走 `system_settings`，读侧兜底即可
+- [x] 前端确认弹窗「将写入 N 条受影响标签」留到 **T226**（偏差 #70），
+      本次只把 N 通过 `apply_stats.diffusion_count` 透出
 
 **T221-2 追加核对点**
 
@@ -563,6 +594,9 @@ cd web; npm run build; npm run lint; cd ..
 - [ ] 导出 CSV 为当前筛选全量（不受分页影响）
 - [ ] 两个截断布尔任一为真 → **一条**统一文案
 - [ ] 产出确认弹窗展示「将写入 N 条受影响标签」且可取消（D7 / AC-367）
+      ← **注意**：现弹窗文案是「不包含图谱扩散出的受影响实体」，T221-3 后**已不成立**，
+      本 Task 必须一并改文案 + 改 `tests/e2e/test_incremental_apply_ui.py:191` 的断言；
+      N 取 `apply_stats.diffusion_count`（后端已透出，见 T221-3）
 - [ ] lint 仍为 36 warnings
 
 ---
@@ -690,6 +724,7 @@ T212 ──┬── T213 ── T214 ── T215
 | T220 | `pytest tests\incremental\test_impact_equivalence.py -v` + `tests\incremental` 全量 + 后端全量 + 变异测试 | 定向 **23 passed**（AC-350 20 + AC-351 3）；`tests\incremental` **671 passed / 0 failed**（基线 650 **+21**）；后端全量 **2134 passed / 111 deselected / exit 0**（干净库 `aitest_copilot_clean`，串行；基线 2112 **+22**）；变异测试 **5 项**：① `edge_types` 收窄成只认 `references` **抓红**（`mixed_link_types`）；② `cycle_policy` 改 `path_visited` **抓红 2 条**（`diamond` / `two_sources`）；③ `max_hops` 钳制 3→5 **首轮漏抓**（双重钳制藏在两层里），收口到 `_clamp_hops()` 后抓红 2 条；④ 重新加回 `manual_chapter_ids` 入参 **抓红 2 条**；⑤ 重新加回 `chapter_ids` 查询参数 **首轮漏抓**（参数在签名里但不接进引擎，行为仍对），补签名断言后抓红；红线 2 核对（`impact.py` 内无 `while frontier`/`deque`/`bfs`/`_PROPAGATION_LINK_TYPES`）；提交 `ef130e4`（**5 文件**未破红线） | 2026-12-08 |
 | T221-1 | `pytest tests\documents -v` + `tests\incremental` 全量 + 后端全量 | `tests\documents` **77 passed / 0 failed**；`tests\incremental` **672 passed / 0 failed**；后端全量 **2134 passed / 111 deselected / exit 0**（基线 2134 **±0**）；提交 `ad2e7d0`（**1 文件**：`app/documents/service.py`） | 2026-12-08 |
 | T221-2 | `pytest tests\incremental\test_analysis_snapshot_bind.py -v` + `tests\incremental` 全量 + `tests\documents` + 后端全量 + 变异测试 | 定向 **17 passed**（AC-352 6 + AC-353 6 + 方案 D 降级 3 + 表结构 2）；`tests\incremental` **689 passed / 0 failed**（基线 672 **+17**）；`tests\documents` **77 passed / 0 failed**；后端全量 **2151 passed / 111 deselected / exit 0**（串行；基线 2134 **+17**）；变异测试 **6 项全部抓红**：① 空图判定 `edge_count == 0` 改坏 → **抓红 2 条**；② hash 比对改成**跨版本**（拿目标版本活图比）→ **抓红 1 条**；③ 多版本时「挑一个」而非降级 → **抓红 1 条**；④ `structure_json` 为 NULL 时回退成「查全项目实体」→ **首轮漏抓**（项目里没实体时两边都是 `None`），补「项目里确有带溯源实体」的前提后 **抓红 1 条**；⑤ 两个绑定列互换 → **抓红 11 条**；⑥ 补建后不回填 `baseline_snapshots.graph_snapshot_id` → **抓红 1 条**；红线核对：`service.py` 内无 `deque`/`while frontier`/`bfs`/`max_hops`/`weight`/`decay`/`propagation`；零迁移（`0036` 未动）；提交 `96223f3`（**2 文件**未破红线） | 2026-12-08 |
+| T221-3 | `pytest tests\incremental\test_auto_affected.py -v` + `tests\incremental` + `tests\common` + 后端全量 + 变异测试 | 定向 **18 passed**（渠道 C 命中 4 + 开关 4 + 合并去重 4 + 生命周期 6）；`tests\incremental` + `tests\common` **822 passed / 0 failed**（基线 803 **+19**，分两个提交各验一次：`0aa5d40` 后 803、`d228c53` 后 822）；后端全量 **2173 passed / 111 deselected / exit 0**（串行；基线 2151 **+22**）；变异测试 **7 项**：① 通道 B/C 不分（全走 `fallback`）→ **抓红 9 条**；② 忽略 `auto_affected` 开关（写死 `True`）→ **抓红 2 条**；③ 不写 `baseline.label.apply` 审计 → **抓红 1 条**；④ 合并去重在 `changed` 分支重复 append → **抓红 1 条**；⑤ 优先级比较方向取反 → **抓红 3 条**（首轮用「先到先得」实现时该变测**全绿**——生产路径永远是裁决在前，反方向在接口层走不到，改成优先级比较后转红）；⑥ 渠道 C 过滤放宽成 `diffusion + fallback` → **首轮漏抓**，补 `test_ac_367_fallback_channel_entities_are_not_auto_affected` 后 **抓红 1 条**；⑦ 空结果/计数断言变异另验；红线核对：`apply.py` 零改动、零迁移；提交 `0aa5d40`（4 文件）+ `d228c53`（4 文件），各自独立跑绿 | 2026-12-08 |
 
 ---
 
@@ -764,3 +799,10 @@ T212 ──┬── T213 ── T214 ── T215
 | 63 | **`degraded` 只在「缺基线侧快照」时为真** | `graph_snapshot_rebuilt` 与 `graph_changed_since_baseline` 都是**正常事实**（重建是修复、图变更是如实记录），不是降级。把它们算进 `degraded` 会让「有降级」的告警含义变得不可信 | 2026-12-08 |
 | 64 | **本次未改 `router.py` / `schemas.py`**（响应不透出快照列） | 原产出表列了「响应透出快照相关字段」，但两个绑定列是**分析记录自己的列**，前端要看溯源时本来就会拉分析详情（`GET /analyses/{id}` 返回 `stats`）。`stats` 里已有四个标记（`graph_snapshot_rebuilt` / `graph_changed_since_baseline` / `graph_snapshot_missing` / `degraded`），足以支撑 T226 的统计条提示。**响应形状不变 = 既有前端断言零改动**。真要单独透出绑定列时，在 `AnalysisOut` 加两个可空字段即可（不影响存量契约） | 2026-12-08 |
 | 65 | **基线版本归属校验补了「版本必须属本项目」** | 方案未写。溯源版本 id 来自数据库，但**必须**确认它属本项目——否则建出来的快照会挂到别的项目名下（`project_id` 是快照头的必填列）。查不到就当定位不到 → 降级 | 2026-12-08 |
+| 66 | **渠道 C 在 `impact.py` 里新增独立通道（`source='diffusion'`），而不是把通道 B 整体改成 `affected`** | 上游方案 §4.5 的三通道表把「B 归属兜底」与「C 扩散通道」分开，但 13 期的实现把两者合并成了 `fallback`。**分界是「该章节是不是种子章节」**：归属种子章节 → 通道 B（本章就是变更源，实体只是恰好挂在它下面 → `unchanged`）；归属被路径命中的章节 → 渠道 C（本章自身没变，是被上游传导过来的 → `affected`）。把通道 B 整体改成 `affected` 会让「本章就是变更源、实体却没变」的实体被误标成受影响。**AC-312「通道 B 标签恒为 `unchanged`」的语义不变**，只是适用面从「所有按章节归属的实体」收窄为「归属种子章节的实体」——受影响的 3 条 13 期用例已同步收窄数据前提（`test_impact_entities.py` / `test_impact_reason.py` / `test_impact_api.py`），断言强度未降 | 2026-12-08 |
+| 67 | **开关 `incremental.apply.auto_affected` 放在 `diffusion_config.py`，默认 `true`，不加迁移** | 它不属于「图遍历参数」（`DiffusionConfig` 是边类型 / 跳数 / 断环 / 阈值），而是**产出阶段**的开关，所以单独一个 `load_auto_affected` 函数而不是塞进 dataclass——两者生效时机与作用域都不同，混在一起会让「第二遍固定 1 跳、不读全局配置」这类约定更难说清。**默认 `true`** 符合 D7 拍板「受影响实体自动获得 `affected`，不再需要人工勾选」。**不加迁移**：`system_settings` 是 key-value 表，读侧永远有兜底（缺失 / 非法一律回落 `true`），运维 `set_setting` 即可改——与 `allow_baseline_self_approval` 走迁移播种是两种策略，这里选零迁移 | 2026-12-08 |
+| 68 | **审计单独一条 `baseline.label.apply`，不塞进 `incremental.apply.run`** | AC-367 明确指定 `action='baseline.label.apply'`，来源标 `diffusion`。「谁在什么时候因为图谱扩散给哪些实体打了 `affected`」是一条**独立事实**——混在产出汇总的 `after_data` 里，后人分不清「这条 `affected` 是第二遍判的还是图谱扩散自动打的」。已按硬约定 12 登记到 `tests/common/test_audit_coverage.py` 的 `SCENARIOS`（该场景**自己造两章节文档**——`_uploaded` 造的是单章节文档，做不出「章节被路径命中」） | 2026-12-08 |
+| 69 | **渠道 C 的收集放在「校验之前」，且合并规则改成「优先级比较」而非「先到先得」** | ① 收集提前：渠道 C 命中本身就是可落标签目标——第二遍零裁决但图谱扩散带出受影响实体时，产出**照样有意义**，不该被 `APPLY_NO_LABELABLE_TARGET` 拦下。② 合并改优先级：初版写成「先到先得（既有裁决优先）」，变测把优先级比较方向取反后**全绿**——因为生产路径永远是「裁决在前、渠道 C 在后」，另一条分支在接口层走不到。改成 `_LABEL_PRIORITY` 比较后与到达顺序无关，并补了 `test_merge_targets_prefers_changed_over_affected` 直接测函数（不经 HTTP） | 2026-12-08 |
+| 70 | **前端产出确认弹窗「将写入 N 条受影响标签」留到 T226** | tasks.md 的 T226 核对点已明确列了这一条（D7 / AC-367）。本次只做后端，把 N 通过 `apply_stats` 的新增字段 `diffusion_count` 透出，T226 改前端时直接取。**注意**：既有 e2e `test_incremental_apply_ui.py` 现在断言的弹窗文案是「不包含图谱扩散出的受影响实体」——T221-3 之后这句话**已不成立**，T226 必须同步改文案与该断言（已登记，不在本次范围） | 2026-12-08 |
+| 71 | **`apply_stats` 新增 `diffusion_count` 与 `auto_affected` 两个键** | `diffusion_count` 是 T226 弹窗要的「N」（本次实际写进去的条数，目标已归档的被跳过、不计入）。`auto_affected` 让前端能说清「这次没自动打」。**既有 8 个键逐字节未变**，`test_apply_flow.py` 的既有断言（按单键取值）零改动 | 2026-12-08 |
+| 72 | **T221-3 拆成 2 个提交（各 4 文件），因为实际改动 8 文件超红线** | `0aa5d40` = 渠道 C 通道（`impact.py` + 3 个 13 期测试的断言收窄）；`d228c53` = 产出写入 + 开关 + 新测试 + 审计登记。拆法依据：**前者是「实体清单多一个 source」，后者是「按 source 写标签」**，两者可独立运行——`0aa5d40` 后 `tests/incremental` + `tests/common` **803 passed**，`d228c53` 后 **822 passed**。用 `git stash` + 临时移走未跟踪测试文件的方式实测了两个中间态 | 2026-12-08 |

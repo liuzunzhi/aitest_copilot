@@ -516,6 +516,7 @@
 - 给定：一次分析完成，渠道 C 命中 N 个基线实体
 - 当：执行产出（confirm）
 - 则：这 N 个实体自动写入 `affected` 标签并写审计（`action='baseline.label.apply'`，来源标 `diffusion`）；`incremental.apply.auto_affected=false` 时**不自动写**；产出确认弹窗展示「将写入 N 条受影响标签」且允许取消；撤销走 `clear_label`，行不物理删
+- **落地拆分**：后端部分（自动写入 + 审计 + 开关 + `apply_stats.diffusion_count`）由 **T221-3** 完成（`0aa5d40` + `d228c53`）；前端弹窗的「N」与文案修正由 **T226** 完成
 
 ---
 
