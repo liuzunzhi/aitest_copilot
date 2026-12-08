@@ -358,15 +358,18 @@ cd web; npm run build; npm run lint; cd ..
 
 **前置**：T217
 
+> **拆成三步交付**（偏差 #58）：T221-1（基线侧绑定，✅ `ad2e7d0`）→
+> **T221-2（分析侧绑定 + 空图降级，✅ `96223f3`）**→ T221-3（渠道 C 自动打 affected，⏳ 未做）。
+
 **产出**
 
-| 文件 | 动作 |
-|---|---|
-| `app/incremental/service.py` | 改：启动时解析基线快照、建目标快照、写两个绑定列；空图重建；渠道 C 实体转 `LabelableTarget` 并调 `write_labels` |
-| `app/documents/service.py` | 改：`activate_version` **仅新增一次「建基线图快照」调用**，其余逻辑零改动 |
-| `app/incremental/router.py` | 改：响应透出快照相关字段 |
-| `app/incremental/schemas.py` | 改：分析详情响应 |
-| `tests/incremental/test_analysis_snapshot_bind.py` | 新建：AC-352 / AC-353 |
+| 文件 | 动作 | 归属 |
+|---|---|---|
+| `app/incremental/service.py` | 改：启动时解析基线快照、建目标快照、写两个绑定列；空图重建；渠道 C 实体转 `LabelableTarget` 并调 `write_labels` | T221-2 绑定 + 降级；T221-3 渠道 C |
+| `app/documents/service.py` | 改：`activate_version` **仅新增一次「建基线图快照」调用**，其余逻辑零改动 | T221-1 ✅ |
+| `app/incremental/router.py` | 改：响应透出快照相关字段 | T221-3（本次未改，见偏差 #64） |
+| `app/incremental/schemas.py` | 改：分析详情响应 | T221-3（本次未改，见偏差 #64） |
+| `tests/incremental/test_analysis_snapshot_bind.py` | 新建：AC-352 / AC-353 | T221-2 ✅ |
 
 > 本 Task 5 个文件，卡在红线内。`apply.py` 零改动（`write_labels` 本就接受 `affected`）。
 
@@ -379,14 +382,32 @@ cd web; npm run build; npm run lint; cd ..
 
 **实跑核对点**
 
-- [ ] 新分析记录两个快照列非空
-- [ ] 基线为空 `graph_snapshot_id` → 补建并回填
-- [ ] `edge_count=0` 且活跃边非空 → 重建 + `graph_snapshot_rebuilt=true`
-- [ ] 建快照后删边 / 改边 / 作废边，重跑结论不变
-- [ ] `content_hash` 不一致 → `graph_changed_since_baseline=true`，不阻断
-- [ ] 快照头 `version_id` 外键存在且为 `RESTRICT`；三个绑定列**无外键**
-- [ ] 基线确认后 `baseline_snapshots.graph_snapshot_id` 非空
-- [ ] 产出阶段自动写 `affected` 标签且写审计；`auto_affected=false` 时不写
+> T221 拆成 **T221-1 / T221-2 / T221-3** 三步交付（见偏差 #58）。
+> 下列核对点按步骤标注归属。
+
+- [x] 新分析记录两个快照列非空 ← **T221-2**（`test_ac_352_analysis_binds_two_snapshots`）
+- [x] 基线为空 `graph_snapshot_id` → 补建并回填 ← **T221-2**（`test_ac_353_missing_baseline_binding_is_created_and_backfilled`）
+- [x] `edge_count=0` 且活跃边非空 → 重建 + `graph_snapshot_rebuilt=true` ← **T221-2**（`test_ac_353_empty_snapshot_is_rebuilt_when_active_edges_exist`）
+- [x] 建快照后删边 / 改边 / 作废边，重跑结论不变 ← **T221-2**（`test_cow_snapshot_edges_survive_later_graph_edits` / `test_cow_old_analysis_keeps_snapshot_after_rerun`）
+- [x] `content_hash` 不一致 → `graph_changed_since_baseline=true`，不阻断 ← **T221-2**（`test_ac_353_hash_mismatch_marks_graph_changed_without_blocking`）
+- [x] 快照头 `version_id` 外键存在且为 `RESTRICT`；三个绑定列**无外键** ← **T221-2**（`test_snapshot_head_version_fk_is_restrict` / `test_binding_columns_have_no_foreign_key`）
+- [x] 基线确认后 `baseline_snapshots.graph_snapshot_id` 非空 ← **T221-1 已达成**，T221-2 只做回归验证
+- [ ] 产出阶段自动写 `affected` 标签且写审计；`auto_affected=false` 时不写 ← **T221-3（未做）**
+
+**T221-2 追加核对点**
+
+- [x] **方案 D**：基线版本 = 基线实体 `source_version_id` 的去重值（恰好一个）
+- [x] `structure_json` 为 NULL → 直接降级，**不回退成「查全项目实体」**
+- [x] 一个 revision 混多个版本的实体 → 按「多个」降级，**不挑一个**
+- [x] 降级不阻断：分析仍 `succeeded`，`baseline_graph_snapshot_id` 为空 +
+      `graph_snapshot_missing=true` + `degraded=true`
+- [x] **hash 比对是同版本内比**（基线版本快照 vs 基线版本活图），
+      **不是**基线 hash vs 目标 hash
+- [x] **先空图后 hash**：空图重建后 hash 自然对上，先判 hash 会误报「图变更」
+- [x] 快照绑定插在「建行 flush 之后、commit 之前」，与分析记录同事务
+- [x] 零迁移：三个绑定列（`0036`）已建好，本次只读写不改表
+- [x] `stats` 里三个标记齐备；**不动** `impact_router.py` / `ImpactStatsOut`
+      （`cycle_cut_count` 属 T226）
 
 ---
 
@@ -667,6 +688,8 @@ T212 ──┬── T213 ── T214 ── T215
 | T218 | `pytest tests\incremental\test_graph_walk.py -v` + `tests\incremental` + `tests\common` + 后端全量 + 变异测试 | 定向 **40 passed**；`tests\incremental` + `tests\common` **737 passed / 0 failed**（基线 697 **+40**）；后端全量 **2088 passed / 111 deselected / exit 0**（干净库 `aitest_copilot_clean`，串行；基线 2048 **+40**）；变异测试 **7 项全部抓红**（去断环计数 → 2 条红；去 `path_visited` 断环 → 2 条红；连乘改相加 → 7 条红；去跳数上限 → 1 条红；去配置 warning → 1 条红；去边类型过滤 → 2 条红；去 `unreachable_seeds` 判定 → 2 条红）；红线 1 核对（引用图三文件零命中）；红线 3 核对（默认 = `('depends_on','references')` / 3 跳 / `global_visited`）；提交 `fb80ea1`（**3 文件**未破红线） | 2026-12-07 |
 | T219 | `pytest tests\incremental\test_second_pass_equivalence.py -v` + `tests\incremental` 全量 + 后端全量 + 变异测试 | 定向 **24 passed**；`tests\incremental` **650 passed / 0 failed**（基线 649 **+1**）；后端全量 **2112 passed / 111 deselected / exit 0**（干净库，基线 2088 **+24**）；变异测试 **5 项**：① `path_visited` → 默认 `global_visited` **抓红 3 条**（`target_is_also_strong` / `two_sources_one_target` / `propagated_count`）；② `edge_types` 收窄成只认 `references` **首轮漏抓**，补 `depends_on` 用例后抓红；③ `max_hops` 1→2 **首轮漏抓**（传播源必须是强章节，第二跳天然被跳过），补 `walk` 配置断言后抓红；红线 2 核对（无 `while frontier`/`deque`/`bfs`/`_PROPAGATION_LINK_TYPES`）；提交 `8e8d09d`（**2 文件**未破红线） | 2026-12-08 |
 | T220 | `pytest tests\incremental\test_impact_equivalence.py -v` + `tests\incremental` 全量 + 后端全量 + 变异测试 | 定向 **23 passed**（AC-350 20 + AC-351 3）；`tests\incremental` **671 passed / 0 failed**（基线 650 **+21**）；后端全量 **2134 passed / 111 deselected / exit 0**（干净库 `aitest_copilot_clean`，串行；基线 2112 **+22**）；变异测试 **5 项**：① `edge_types` 收窄成只认 `references` **抓红**（`mixed_link_types`）；② `cycle_policy` 改 `path_visited` **抓红 2 条**（`diamond` / `two_sources`）；③ `max_hops` 钳制 3→5 **首轮漏抓**（双重钳制藏在两层里），收口到 `_clamp_hops()` 后抓红 2 条；④ 重新加回 `manual_chapter_ids` 入参 **抓红 2 条**；⑤ 重新加回 `chapter_ids` 查询参数 **首轮漏抓**（参数在签名里但不接进引擎，行为仍对），补签名断言后抓红；红线 2 核对（`impact.py` 内无 `while frontier`/`deque`/`bfs`/`_PROPAGATION_LINK_TYPES`）；提交 `ef130e4`（**5 文件**未破红线） | 2026-12-08 |
+| T221-1 | `pytest tests\documents -v` + `tests\incremental` 全量 + 后端全量 | `tests\documents` **77 passed / 0 failed**；`tests\incremental` **672 passed / 0 failed**；后端全量 **2134 passed / 111 deselected / exit 0**（基线 2134 **±0**）；提交 `ad2e7d0`（**1 文件**：`app/documents/service.py`） | 2026-12-08 |
+| T221-2 | `pytest tests\incremental\test_analysis_snapshot_bind.py -v` + `tests\incremental` 全量 + `tests\documents` + 后端全量 + 变异测试 | 定向 **17 passed**（AC-352 6 + AC-353 6 + 方案 D 降级 3 + 表结构 2）；`tests\incremental` **689 passed / 0 failed**（基线 672 **+17**）；`tests\documents` **77 passed / 0 failed**；后端全量 **2151 passed / 111 deselected / exit 0**（串行；基线 2134 **+17**）；变异测试 **6 项全部抓红**：① 空图判定 `edge_count == 0` 改坏 → **抓红 2 条**；② hash 比对改成**跨版本**（拿目标版本活图比）→ **抓红 1 条**；③ 多版本时「挑一个」而非降级 → **抓红 1 条**；④ `structure_json` 为 NULL 时回退成「查全项目实体」→ **首轮漏抓**（项目里没实体时两边都是 `None`），补「项目里确有带溯源实体」的前提后 **抓红 1 条**；⑤ 两个绑定列互换 → **抓红 11 条**；⑥ 补建后不回填 `baseline_snapshots.graph_snapshot_id` → **抓红 1 条**；红线核对：`service.py` 内无 `deque`/`while frontier`/`bfs`/`max_hops`/`weight`/`decay`/`propagation`；零迁移（`0036` 未动）；提交 `96223f3`（**2 文件**未破红线） | 2026-12-08 |
 
 ---
 
@@ -733,3 +756,11 @@ T212 ──┬── T213 ── T214 ── T215
 | 55 | **接口层补「签名断言」**（行为断言不够） | 变测把 `chapter_ids` 加回接口签名时**全绿**——因为它没接进引擎，行为上确实「被忽略」。行为断言守不住「参数从签名里消失」这件事，必须**直接断言签名**（`inspect.signature`） | 2026-12-08 |
 | 56 | **造种子改走「草稿通道」**（结论通道会顺带造出实体） | 结论通道同时是「实体映射」的通道 A——凡是落在波及章节里的结论，其对应实体**一定**进实体清单（**不过滤目标是否存在**，`target_id=999999` 也照样进）。只想断言「兜底通道」实体的用例必须用草稿通道造种子 | 2026-12-08 |
 | 57 | **前端手动勾选框留到 T226**（本期只删后端） | tasks.md 本期产出表只列了后端。前端 `IncrementalImpactPanel.tsx` 仍带勾选框与 `chapter_ids` 参数——FastAPI **忽略未知查询参数**，前端改造完成前请求照样 200、只是不再有作用。红线 16（前端无手动选种子）在 T226 达成 | 2026-12-08 |
+| 58 | **T221 拆成 T221-1 / T221-2 / T221-3 三步交付** | 原 Task 含 5 个文件（后端 3 + 测试 1 + 前端 0），但「自动打 affected」（渠道 C）会把 `apply.py` 拖进来，且与「绑定快照」在事务边界、验收口径上完全不同。拆法：① T221-1 = `documents/service.py::activate_version` 绑定基线图快照（已提交 `ad2e7d0`）；② T221-2 = `incremental/service.py` 绑定两个快照 + 空图降级（本次 `96223f3`）；③ T221-3 = 渠道 C 自动打 `affected`（未做）。**每个 Task 单独可运行**，改动文件数均 ≤5 | 2026-12-08 |
+| 59 | **基线版本定位改用「方案 D」（基线实体溯源版本）**，spec §3.4 原口径不可实现 | `baseline_revisions` **没有** `document_version_id`，`structure_json` 只是三级结构树（不含文档 / 版本标识），与 `baseline_snapshots`（有 `version_id`）**两表无任何关联列**——「读基线快照的 `graph_snapshot_id`」无法从分析记录反推。方案 D：**基线版本 = 这份基线里实体的 `source_version_id`**（去重后恰好一个）。选它的三条理由：① 与 `impact.py` 通道 B 的既有口径一致（都用 `source_version_id`），不引入新的关联假设；② spec §3.5 已有降级路径（缺快照 → 提示），不需要新造概念；③ 手工建的实体溯源为 NULL → 自然落到「零个」分支 → 降级而不是报错。**降级不阻断分析** | 2026-12-08 |
+| 60 | **实体 id 集合只从 `structure_json` 取**，NULL 时直接降级，**不回退成「查全项目实体」** | 回退成「查全项目实体」会把**别的基线**的实体算进来，得出一个错误的基线图——那比降级更糟（用户看不出它是错的）。存量 revision 没冻结结构时，冻结清单不可用 → 只能降级。变测实测：把这条改成「回退查全项目实体」时**首轮漏抓**（项目里没实体时两边都是 `None`），补「项目里确有带溯源实体」的前提后才抓红 | 2026-12-08 |
+| 61 | **一个 revision 混多个版本的实体 → 按「多个」降级**，不挑一个 | 部分手工建、部分推导建时，基线里同时存在多个 `source_version_id`。挑一个会得出错误的基线图（那个版本的图不是这份基线的图）。降级是唯一诚实的选择 | 2026-12-08 |
+| 62 | **hash 比对是「同版本内比」**：基线快照 hash vs **基线版本**当前活跃边 hash | 方案 §3.6 第 3 条原文：「比对 `baseline_snapshots.graph_snapshot_id` 对应快照的 `content_hash` vs **该版本**「当前活跃边集合」的 hash」——「该版本」= **基线版本**，不是目标版本。基线 hash 与目标 hash **本来就不同**（不同版本的图），那不是「图变更」。「图变更」的语义是「基线版本确认后，它的引用图被改过」。变测实测：把比对对象改成目标版本活图 → 抓红 1 条 | 2026-12-08 |
+| 63 | **`degraded` 只在「缺基线侧快照」时为真** | `graph_snapshot_rebuilt` 与 `graph_changed_since_baseline` 都是**正常事实**（重建是修复、图变更是如实记录），不是降级。把它们算进 `degraded` 会让「有降级」的告警含义变得不可信 | 2026-12-08 |
+| 64 | **本次未改 `router.py` / `schemas.py`**（响应不透出快照列） | 原产出表列了「响应透出快照相关字段」，但两个绑定列是**分析记录自己的列**，前端要看溯源时本来就会拉分析详情（`GET /analyses/{id}` 返回 `stats`）。`stats` 里已有四个标记（`graph_snapshot_rebuilt` / `graph_changed_since_baseline` / `graph_snapshot_missing` / `degraded`），足以支撑 T226 的统计条提示。**响应形状不变 = 既有前端断言零改动**。真要单独透出绑定列时，在 `AnalysisOut` 加两个可空字段即可（不影响存量契约） | 2026-12-08 |
+| 65 | **基线版本归属校验补了「版本必须属本项目」** | 方案未写。溯源版本 id 来自数据库，但**必须**确认它属本项目——否则建出来的快照会挂到别的项目名下（`project_id` 是快照头的必填列）。查不到就当定位不到 → 降级 | 2026-12-08 |
