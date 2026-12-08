@@ -60,7 +60,14 @@ from app.common.graph_snapshot import (
     create_or_reuse,
     load_active_edges,
 )
-from app.incremental import apply as apply_engine, engine, links, second_pass
+from app.incremental import (
+    apply as apply_engine,
+    diffusion_config,
+    engine,
+    impact as impact_engine,
+    links,
+    second_pass,
+)
 from app.incremental.context import baseline_index
 from app.incremental.engine import ChapterResult, PassResult
 from app.incremental.schemas import AnalysisCreate, ConflictResolve
@@ -1577,6 +1584,90 @@ def _apply_sources(
     return decisions, conflicts, apply_engine.collect_labelable(decisions, conflicts)
 
 
+def _collect_diffusion_targets(
+    session: Session, *, analysis: IncrementalAnalysis
+) -> list[apply_engine.LabelableTarget]:
+    """**渠道 C** 命中的实体 → 可落标签目标（14 期 T221-3 · D7 / AC-367）。
+
+    渠道 C = **扩散通道**：基线实体所在章节**被引用图路径命中**（不是种子章节）
+    → 它经由引用图被本次变更波及 → 自动获得 `affected` 标签。
+
+    **口径来源**：`impact.scan_impact` 的实体清单里 `source='diffusion'` 的那些。
+    **复用同一份扫描结果**（而不是在这里再算一遍）——
+    否则「界面上显示 affected」与「产出真的写了 affected」会出现分叉，
+    而用户看不出哪个是真的。
+
+    **只认渠道 C**：`conclusions`（通道 A）已经有第二遍裁决管，
+    `fallback`（通道 B）是种子章节里的归属兜底（标签恒为 `unchanged`）——
+    两者都不该被自动打上 `affected`。
+
+    **扫描失败不阻断产出**：实体清单拿不到就返回空列表，
+    自动打标签是「锦上添花」，不该让用户的产出跑不起来。
+    """
+    try:
+        result = impact_engine.scan_impact(session, analysis=analysis)
+    except Exception as exc:  # noqa: BLE001 - 自动打标签失败不该阻断产出
+        logger.warning(
+            "渠道 C 扫描失败，跳过自动打 affected：analysis_id=%s error=%s",
+            analysis.id,
+            exc,
+        )
+        return []
+
+    return [
+        apply_engine.LabelableTarget(
+            target_type=item.target_type,
+            target_id=item.target_id,
+            target_name=item.target_name,
+            label_type="affected",
+            # `source` 标 `diffusion`——审计里能看出这条标签是
+            # 「图谱扩散自动打的」还是「第二遍裁决的」。
+            source=impact_engine.DIFFUSION_SOURCE,
+            source_id=None,
+        )
+        for item in result.entities
+        if item.source == impact_engine.DIFFUSION_SOURCE
+    ]
+
+
+# 合并两路目标时的**标签优先级**（数字越小越优先）。
+# `changed > affected` 与上游方案 §4.5 的聚合规则一致。
+_LABEL_PRIORITY = {"changed": 0, "affected": 1}
+
+
+def _merge_targets(
+    targets: list[apply_engine.LabelableTarget],
+    extra: list[apply_engine.LabelableTarget],
+) -> list[apply_engine.LabelableTarget]:
+    """合并两路目标并**按 `(target_type, target_id)` 去重**。
+
+    **标签按优先级取高的那一个**（`changed > affected`）：
+    同一实体既被第二遍裁决（`changed`）又被渠道 C 命中（`affected`）时，
+    取 `changed`——第二遍的裁决是人工 / 模型明确判定的，
+    比图谱扩散的推断更权威。
+
+    **与到达顺序无关**（用的是优先级比较，不是「先到先得」）：
+    两路的先后顺序变了，合并结果不变。
+    """
+    merged: list[apply_engine.LabelableTarget] = []
+    seen: dict[tuple[str, int], int] = {}
+
+    for target in [*targets, *extra]:
+        key = (target.target_type, target.target_id)
+        index = seen.get(key)
+        if index is None:
+            seen[key] = len(merged)
+            merged.append(target)
+            continue
+        existing = merged[index]
+        if _LABEL_PRIORITY.get(target.label_type, 99) < _LABEL_PRIORITY.get(
+            existing.label_type, 99
+        ):
+            merged[index] = target
+
+    return merged
+
+
 def _apply_stats(
     *,
     revision: BaselineRevision,
@@ -1584,8 +1675,15 @@ def _apply_stats(
     conflicts: list[IncrementalConflict],
     targets: list[apply_engine.LabelableTarget],
     result: apply_engine.WriteResult,
+    diffusion_count: int = 0,
 ) -> dict:
-    """`apply_stats`：标签计数 + 跳过原因计数（spec §4.2.1）。"""
+    """`apply_stats`：标签计数 + 跳过原因计数（spec §4.2.1）。
+
+    `diffusion_count` 是 14 期 T221-3 新增的**渠道 C 自动打标数**：
+    本次有多少实体因图谱扩散被自动标成 `affected`。
+    前端产出确认弹窗要展示「将写入 N 条受影响标签」（T226），
+    这个数就是那个 N。
+    """
     written = {(row.target_type, row.target_id) for row in result.labels}
     return {
         "revision_id": revision.id,
@@ -1617,6 +1715,10 @@ def _apply_stats(
             if target.source == "conflict"
             and (target.target_type, target.target_id) in written
         ),
+        # 14 期 T221-3：渠道 C 自动打的受影响标签数。
+        "diffusion_count": diffusion_count,
+        # 开关关掉时前端要能说清「这次没自动打」。
+        "auto_affected": diffusion_count > 0,
     }
 
 
@@ -1650,6 +1752,20 @@ def run_apply(
         raise ApplyConflictsPending("仍有待人工裁决的冲突，请先完成裁决")
 
     decisions, conflicts, targets = _apply_sources(session, analysis)
+
+    # 14 期 T221-3（D7）：渠道 C 自动打 `affected`。
+    #
+    # **开关关掉时不收集渠道 C** —— 退回 13 期的「人工勾选后回写」旧行为。
+    # 收集在**校验之前**，因为渠道 C 命中本身就是「可落标签目标」：
+    # 第二遍一条裁决都没有、但图谱扩散带出了受影响实体时，
+    # 产出**照样有意义**（自动写一批 affected），不该被
+    # `APPLY_NO_LABELABLE_TARGET` 拦下。
+    auto_affected = diffusion_config.load_auto_affected(session)
+    diffusion_targets: list[apply_engine.LabelableTarget] = []
+    if auto_affected:
+        diffusion_targets = _collect_diffusion_targets(session, analysis=analysis)
+    targets = _merge_targets(targets, diffusion_targets)
+
     if not targets:
         raise ApplyNoLabelableTarget("没有可落标签的 changed / affected 目标")
 
@@ -1678,12 +1794,20 @@ def run_apply(
             targets=targets,
             actor=actor,
         )
+        # 渠道 C 实际写进去的条数（目标可能已被归档 → 跳过）。
+        written_keys = {(row.target_type, row.target_id) for row in result.labels}
+        diffusion_count = sum(
+            1
+            for target in diffusion_targets
+            if (target.target_type, target.target_id) in written_keys
+        )
         stats = _apply_stats(
             revision=revision,
             decisions=decisions,
             conflicts=conflicts,
             targets=targets,
             result=result,
+            diffusion_count=diffusion_count,
         )
     except AppError as exc:
         analysis.apply_status = "failed"
@@ -1707,6 +1831,39 @@ def run_apply(
     analysis.apply_stats = stats
     analysis.apply_finished_at = _now()
     session.flush()
+
+    # 14 期 T221-3：自动打的 `affected` 标签**单独写一条审计**
+    # （AC-367 指定 `action='baseline.label.apply'`，来源标 `diffusion`）。
+    #
+    # **为什么单独一条而不是塞进 `incremental.apply.run`**：
+    # 「谁在什么时候因为图谱扩散给哪些实体打了 affected」是一条**独立事实**，
+    # 混在产出汇总里会让人分不清「这条 affected 是第二遍判的，
+    # 还是图谱扩散自动打的」。审计要能回答这个问题。
+    if diffusion_count:
+        write_audit(
+            session,
+            "baseline.label.apply",
+            actor_id=actor.id,
+            actor_role=actor.global_role,
+            project_id=project_id,
+            target_type="incremental_analysis",
+            target_id=analysis.id,
+            after_data={
+                "revision_id": revision.id,
+                "label_type": "affected",
+                "source": impact_engine.DIFFUSION_SOURCE,
+                "diffusion_count": diffusion_count,
+                "labels": [
+                    {
+                        "target_type": target.target_type,
+                        "target_id": target.target_id,
+                        "target_name": target.target_name,
+                    }
+                    for target in diffusion_targets
+                    if (target.target_type, target.target_id) in written_keys
+                ],
+            },
+        )
 
     write_audit(
         session,

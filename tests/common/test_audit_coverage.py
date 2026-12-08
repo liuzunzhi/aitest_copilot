@@ -6,6 +6,7 @@
 
 import uuid
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 
 import pytest
 from fastapi.testclient import TestClient
@@ -26,6 +27,7 @@ from app.models.baseline import (
     BaselineRevision,
 )
 from app.models.baseline_new_drafts import BaselineNewDraft
+from app.models.chapter_link import DocumentChapterLink
 from app.models.document import Document, DocumentChapter, DocumentVersion
 from app.models.incremental import (
     IncrementalAnalysis,
@@ -983,6 +985,151 @@ def _impact_settle(client: TestClient, db: Session, monkeypatch) -> None:
     assert response.status_code == 200, response.text
 
 
+def _baseline_label_apply(client: TestClient, db: Session, monkeypatch) -> None:
+    """14 期 T221-3：渠道 C 自动打 `affected` 标签（`baseline.label.apply`）。
+
+    需要一条**被路径命中**的章节 + 一个归属它的基线实体，
+    否则渠道 C 命中为空、不会产生这条审计。
+
+    **自己造一个两章节的文档**——`_uploaded` 造的是单章节文档（只有一个 `#` 标题），
+    拿它做不出「章节被路径命中」的场景。
+    """
+    user = _user(db)
+    project = _project(db)
+    _join(db, project, user, "project_admin")
+    headers = _headers(client, user)
+    response = client.post(
+        DOCUMENTS.format(project_id=project.id),
+        files={
+            "file": (
+                "扩散.md",
+                "# 概述\n正文\n\n## 支付\n支付正文\n".encode("utf-8"),
+                "text/markdown",
+            )
+        },
+        headers=headers,
+    )
+    assert response.status_code == 201, response.text
+    payload = response.json()
+    activate = client.post(
+        ACTIVATE.format(
+            project_id=project.id,
+            document_id=payload["document"]["id"],
+            version_id=payload["version"]["id"],
+        ),
+        headers=headers,
+    )
+    assert activate.status_code == 200, activate.text
+
+    version_id = payload["version"]["id"]
+    chapters = db.scalars(
+        select(DocumentChapter)
+        .where(DocumentChapter.version_id == version_id)
+        .order_by(DocumentChapter.seq)
+    ).all()
+    assert len(chapters) >= 2, "本场景需要至少两个章节"
+    first, second = chapters[0], chapters[1]
+
+    revision = BaselineRevision(project_id=project.id, status="approved")
+    db.add(revision)
+    db.flush()
+    module = BaselineModule(
+        project_id=project.id,
+        name=f"扩散模块-{uuid.uuid4().hex[:6]}",
+        created_by=user.id,
+    )
+    db.add(module)
+    db.flush()
+    # **两个不同的实体**：种子章节的那个（第一遍结论指它）与
+    # 被命中章节的那个（渠道 C 的来源）。
+    # **不能是同一个**——同一个实体会被通道 A（结论通道）先占，
+    # 就走不到渠道 C 了。
+    seed_function = BaselineFunction(
+        project_id=project.id,
+        module_id=module.id,
+        name=f"种子功能-{uuid.uuid4().hex[:6]}",
+        source_type="document_derived",
+        source_method="baseline_reverse",
+        source_document_id=payload["document"]["id"],
+        source_version_id=version_id,
+        source_chapter_id=first.id,
+        source_chapter_title=first.title,
+        created_by=user.id,
+    )
+    db.add(seed_function)
+    db.flush()
+    # 归属到「**被命中章节**」的基线实体 → 渠道 C
+    function = BaselineFunction(
+        project_id=project.id,
+        module_id=module.id,
+        name=f"扩散功能-{uuid.uuid4().hex[:6]}",
+        source_type="document_derived",
+        source_method="baseline_reverse",
+        source_document_id=payload["document"]["id"],
+        source_version_id=version_id,
+        source_chapter_id=second.id,
+        source_chapter_title=second.title,
+        created_by=user.id,
+    )
+    db.add(function)
+    db.flush()
+
+    template = db.scalar(
+        select(PromptTemplate).where(
+            PromptTemplate.task_type == "incremental",
+            PromptTemplate.name == "增量分析·第一遍·章节局部",
+        )
+    )
+    assert template is not None
+    analysis = IncrementalAnalysis(
+        project_id=project.id,
+        template_id=template.id,
+        template_version=template.version_no,
+        baseline_revision_id=revision.id,
+        document_id=payload["document"]["id"],
+        document_version_id=version_id,
+        status="succeeded",
+        second_pass_status="succeeded",
+        created_by=user.id,
+    )
+    db.add(analysis)
+    db.flush()
+    # 第一章有结论 → 它是种子
+    db.add(
+        IncrementalConclusion(
+            analysis_id=analysis.id,
+            chapter_id=first.id,
+            chapter_title=first.title,
+            target_type="function",
+            target_id=seed_function.id,
+            label_type="changed",
+        )
+    )
+    db.flush()
+    # 第一章 → 第二章有边 → 第二章被路径命中 → 归属它的实体走渠道 C
+    db.add(
+        DocumentChapterLink(
+            version_id=version_id,
+            from_chapter_id=first.id,
+            to_chapter_id=second.id,
+            link_type="references",
+            entity=None,
+            confidence=Decimal("0.85"),
+            source="rule",
+            status="approved",
+            created_by=user.id,
+        )
+    )
+    db.flush()
+
+    response = client.post(
+        INCREMENTAL.format(project_id=project.id)
+        + f"/analyses/{analysis.id}/apply",
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+
+
 def _new_draft_adopt(client: TestClient, db: Session, monkeypatch) -> None:
     """13 期：草稿采纳进基线（创建功能实体 + 写标签）。"""
     project, user, headers, analysis, module, _, _ = _impact_chain(client, db)
@@ -1653,6 +1800,8 @@ SCENARIOS = {
     "incremental.second_pass.run": _incremental_second_pass_run,
     "incremental.conflict.resolve": _incremental_conflict_resolve,
     "incremental.apply.run": _incremental_apply_run,
+    # 14 期 T221-3：渠道 C 自动打 affected 标签（AC-367）
+    "baseline.label.apply": _baseline_label_apply,
     # 13 期：波及分析的三个新写操作（硬约定 12：新增写操作必须登记）
     "incremental.impact.review": _impact_review,
     "incremental.impact.settle": _impact_settle,

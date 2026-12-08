@@ -24,7 +24,7 @@ T220 改接统一引擎后结果不变。
 | 开关 | 归属 |
 |---|---|
 | `incremental.split.skip_unchanged` | 14 期 T222（章节 diff 那条线） |
-| `incremental.apply.auto_affected` | 14 期 T221（产出阶段） |
+| `incremental.apply.auto_affected` | 14 期 T221-3（产出阶段，**本模块代读**） |
 
 **为什么不在引用图模块里放这些配置**：引用图只存事实，
 「哪些边能传导 / 走几跳 / 置信度阈值」是**消费侧策略**，
@@ -51,6 +51,10 @@ KEY_MAX_HOPS = "incremental.diffusion.max_hops"
 KEY_CYCLE_POLICY = "incremental.diffusion.cycle_policy"
 KEY_MIN_PATH_CONFIDENCE = "incremental.diffusion.min_path_confidence"
 KEY_INCLUDE_HISTORY = "incremental.diffusion.include_history"
+# 14 期 T221-3：渠道 C 自动打 `affected` 的开关（D7）。
+# **放在本模块而不是别处**：它与扩散参数是同一族开关（都归增量分析模块管），
+# 且复用下面的 `_as_bool` 解析与「读侧永远有兜底」的约定。
+KEY_AUTO_AFFECTED = "incremental.apply.auto_affected"
 
 # ---- 默认值（= 13 期旧行为，tasks.md 红线 3） ----
 DEFAULT_EDGE_TYPES: tuple[str, ...] = ("depends_on", "references")
@@ -58,6 +62,9 @@ DEFAULT_MAX_HOPS = 3
 DEFAULT_CYCLE_POLICY = "global_visited"
 DEFAULT_MIN_PATH_CONFIDENCE: Decimal | None = None
 DEFAULT_INCLUDE_HISTORY = False
+# **默认 True**：D7 拍板「受影响实体自动打 `affected`，不再需要人工勾选」。
+# 关掉就退回 13 期的「人工勾选后回写」旧行为。
+DEFAULT_AUTO_AFFECTED = True
 
 # 跳数上下限。越界取边界值（钳制，不报错）。
 MIN_HOPS_LIMIT = 1
@@ -281,13 +288,43 @@ def load_diffusion_config(session: Session) -> DiffusionConfig:
     )
 
 
+def load_auto_affected(session: Session) -> bool:
+    """读「渠道 C 自动打 `affected`」开关（14 期 T221-3 · D7）。
+
+    **默认 `True`**：D7 拍板「受影响实体自动获得 `affected` 标签，
+    不再需要人工勾选才能生效」。关掉（`False`）就退回 13 期的
+    「人工勾选后回写」旧行为。
+
+    **缺失或取值非法一律回落默认 `True`**（与 `load_diffusion_config` 同一约定）：
+    这是「让产出不失败」的落点——配置写坏了不该让用户的产出跑不起来。
+
+    **为什么单独一个函数而不是塞进 `DiffusionConfig`**：
+    `DiffusionConfig` 是**图遍历**的参数（边类型 / 跳数 / 断环 / 阈值），
+    而 `auto_affected` 是**产出阶段**的开关（要不要自动写标签）——
+    两者的生效时机与作用域都不同，混在一个 dataclass 里会让
+    「第二遍固定 1 跳、不读全局配置」这类约定更难说清。
+
+    `session` 必须由调用方传入（复用调用方事务）。
+    """
+    ok, value = _read_parsed(session, KEY_AUTO_AFFECTED, _as_bool)
+    if not ok:
+        logger.warning(
+            "自动打受影响标签开关缺失或取值非法，已回落默认值 %s（产出不中断）",
+            DEFAULT_AUTO_AFFECTED,
+        )
+        return DEFAULT_AUTO_AFFECTED
+    return bool(value)
+
+
 __all__ = [
     "CYCLE_POLICIES",
+    "DEFAULT_AUTO_AFFECTED",
     "DEFAULT_CYCLE_POLICY",
     "DEFAULT_EDGE_TYPES",
     "DEFAULT_INCLUDE_HISTORY",
     "DEFAULT_MAX_HOPS",
     "DEFAULT_MIN_PATH_CONFIDENCE",
+    "KEY_AUTO_AFFECTED",
     "KEY_CYCLE_POLICY",
     "KEY_EDGE_TYPES",
     "KEY_INCLUDE_HISTORY",
@@ -296,5 +333,6 @@ __all__ = [
     "MAX_HOPS_LIMIT",
     "MIN_HOPS_LIMIT",
     "DiffusionConfig",
+    "load_auto_affected",
     "load_diffusion_config",
 ]
