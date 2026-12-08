@@ -334,10 +334,23 @@ cd web; npm run build; npm run lint; cd ..
 
 **实跑核对点**
 
-- [ ] 实体集合 / 标签 / `path_confidence` / `hops` / `strength` 与改接前逐条一致
-- [ ] `impact.py` 内无本地 BFS、无 `_PROPAGATION_LINK_TYPES`
-- [ ] 传 `chapter_ids` 被忽略、返回 200、不产生手动种子
-- [ ] 扫描仍不写库（前后行数不变）
+- [x] 实体集合 / 标签 / `path_confidence` / `hops` / `strength` 与改接前逐条一致
+- [x] `impact.py` 内无本地 BFS、无 `_PROPAGATION_LINK_TYPES`
+- [x] 传 `chapter_ids` 被忽略、返回 200、不产生手动种子
+- [x] 扫描仍不写库（前后行数不变）
+
+**补充核对点（T220 落地时追加）**
+
+- [x] **oracle 自包含**：判据（旧算法副本）不复用 `impact.py` 的私有常量
+- [x] **防空对空**：每个场景必须真的产出路径与实体
+- [x] **`max_hops` 上限仍是 3**（13 期产品行为，与统一引擎的 5 不同）
+- [x] **第 4 跳不可达**（钳制到 3 的直接后果）
+- [x] **`rationale` 保留在路径链里**（按 `source_link_id` 批量回查补上）
+- [x] **断环策略用默认 `global_visited`**（与第二遍的 `path_visited` **相反**）
+- [x] **`max_hops` 钳制收口到 `_clamp_hops()`**（`traverse` 是公开函数，两处共用一个口径）
+- [x] **接口签名不含 `chapter_ids`**（行为断言不够：参数在签名里但不接进引擎，行为仍对）
+- [x] 种子通道从 4 个变 3 个（`manual` 通道整个移除，`_SOURCE_PRIORITY` 同步）
+- [x] 红线 2：`impact.py` 内无 `while frontier` / `deque` / `bfs` / `_PROPAGATION_LINK_TYPES`
 
 ---
 
@@ -653,6 +666,7 @@ T212 ──┬── T213 ── T214 ── T215
 | T217 | `pytest tests\incremental\test_graph_snapshot.py -v` + `tests\incremental` + `tests\common` + 后端全量 + 变异测试 + 真实库回填实跑 | 定向 **25 passed**；`tests/incremental` + `tests/common` **697 passed / 0 failed**；后端全量 **2048 passed / 111 deselected / exit 0**（干净库，基线 2023 **+25**）；变异测试 2 项**全部抓红**（去 Decimal 两位归一 → 1 条红；去排序归一 → 2 条红）；真实库幂等实跑（e2e 库 5 条基线）：第一次建 5 条快照、第二次处理 0 条、快照行数仍 5、5 条基线全部绑上；`--dry-run` 实跑确认不写库；提交 `00ba00e`（**3 文件**未破红线） | 2026-12-07 |
 | T218 | `pytest tests\incremental\test_graph_walk.py -v` + `tests\incremental` + `tests\common` + 后端全量 + 变异测试 | 定向 **40 passed**；`tests\incremental` + `tests\common` **737 passed / 0 failed**（基线 697 **+40**）；后端全量 **2088 passed / 111 deselected / exit 0**（干净库 `aitest_copilot_clean`，串行；基线 2048 **+40**）；变异测试 **7 项全部抓红**（去断环计数 → 2 条红；去 `path_visited` 断环 → 2 条红；连乘改相加 → 7 条红；去跳数上限 → 1 条红；去配置 warning → 1 条红；去边类型过滤 → 2 条红；去 `unreachable_seeds` 判定 → 2 条红）；红线 1 核对（引用图三文件零命中）；红线 3 核对（默认 = `('depends_on','references')` / 3 跳 / `global_visited`）；提交 `fb80ea1`（**3 文件**未破红线） | 2026-12-07 |
 | T219 | `pytest tests\incremental\test_second_pass_equivalence.py -v` + `tests\incremental` 全量 + 后端全量 + 变异测试 | 定向 **24 passed**；`tests\incremental` **650 passed / 0 failed**（基线 649 **+1**）；后端全量 **2112 passed / 111 deselected / exit 0**（干净库，基线 2088 **+24**）；变异测试 **5 项**：① `path_visited` → 默认 `global_visited` **抓红 3 条**（`target_is_also_strong` / `two_sources_one_target` / `propagated_count`）；② `edge_types` 收窄成只认 `references` **首轮漏抓**，补 `depends_on` 用例后抓红；③ `max_hops` 1→2 **首轮漏抓**（传播源必须是强章节，第二跳天然被跳过），补 `walk` 配置断言后抓红；红线 2 核对（无 `while frontier`/`deque`/`bfs`/`_PROPAGATION_LINK_TYPES`）；提交 `8e8d09d`（**2 文件**未破红线） | 2026-12-08 |
+| T220 | `pytest tests\incremental\test_impact_equivalence.py -v` + `tests\incremental` 全量 + 后端全量 + 变异测试 | 定向 **23 passed**（AC-350 20 + AC-351 3）；`tests\incremental` **671 passed / 0 failed**（基线 650 **+21**）；后端全量 **2134 passed / 111 deselected / exit 0**（干净库 `aitest_copilot_clean`，串行；基线 2112 **+22**）；变异测试 **5 项**：① `edge_types` 收窄成只认 `references` **抓红**（`mixed_link_types`）；② `cycle_policy` 改 `path_visited` **抓红 2 条**（`diamond` / `two_sources`）；③ `max_hops` 钳制 3→5 **首轮漏抓**（双重钳制藏在两层里），收口到 `_clamp_hops()` 后抓红 2 条；④ 重新加回 `manual_chapter_ids` 入参 **抓红 2 条**；⑤ 重新加回 `chapter_ids` 查询参数 **首轮漏抓**（参数在签名里但不接进引擎，行为仍对），补签名断言后抓红；红线 2 核对（`impact.py` 内无 `while frontier`/`deque`/`bfs`/`_PROPAGATION_LINK_TYPES`）；提交 `ef130e4`（**5 文件**未破红线） | 2026-12-08 |
 
 ---
 
@@ -712,3 +726,10 @@ T212 ──┬── T213 ── T214 ── T215
 | 48 | **等价场景必须防空对空** | 若某个场景两边都不产 `possible_impact`，比对必然通过、什么都没守。新增 `test_ac_349_scenarios_are_not_vacuous`：除「本该不传播」的 2 个场景外，每个场景都要断言真的产出了 `possible_impact` | 2026-12-08 |
 | 49 | **`depends_on` 覆盖洞是变测逼出来的** | 初版所有场景都用 `references` 边，把 `edge_types` 收窄成只认 `references` 竟全绿。补 `test_ac_349_depends_on_edge_propagates` 后变测转红。扩散配置里有两种边，测试必须两种都走到 | 2026-12-08 |
 | 50 | **遍历顺序会变**（旧按边的创建顺序，新按 `(hops, to, from)` 排序） | 同一目标被多个源章节命中时，`candidates` 数组里各条 `chapter:<id>` 候选的先后顺序可能不同。这是**顺序差异、内容集合一致**——`candidates` 本就是无序集合语义，落库与前端展示都不依赖数组顺序。等价测试的 `_snapshot` 对 candidates 做排序后再比对 | 2026-12-08 |
+| 51 | **T220 的 `cycle_policy` 用默认 `global_visited`**（与 T219 的 `path_visited` **相反**） | 两个模块的旧实现形态不同：第二遍是**逐边**的（`path_visited` 才等价），波及扫描是**全局 visited** 的（旧实现「首次到达即固定路径」）。变测实测：波及扫描改 `path_visited` 后 `diamond` / `two_sources` **2 条转红** | 2026-12-08 |
+| 52 | **`max_hops` 上限保持 3**（统一引擎是 5） | 13 期 `_MAX_HOPS_LIMIT = 3` 是**已发布的产品行为**（接口契约里有「max_hops=99 → 3」的断言），本期不改变它。本模块自己钳到 3 再传给引擎 | 2026-12-08 |
+| 53 | **新增 `_clamp_hops()`** 收口 `max_hops` 钳制（方案未列） | 原本 `scan_impact` 与 `traverse` **各钳一次**（双重钳制）。变测把其中一个改成 5 时**全绿**——因为另一层先钳到 3 了，钳制生效这件事藏在两层里。收口成一个函数后变测抓红 2 条。**注意 `traverse` 是公开函数**（外部测试直接调用），钳制必须在那个入口就生效 | 2026-12-08 |
+| 54 | **`rationale` 在 `impact.py` 里按 `source_link_id` 批量回查补上** | `graph_walk.WalkEdge` 刻意不带理由（快照表不存，见 T218 偏差 #37），但前端链路区要展示「为什么这条边能传导」。用**语义键 `(from, to, link_type, source)`** 建映射对齐回原边——键里必须带 `link_type` 与 `source`，同一对章节之间可能有多条边。**一次 IN 查询，禁止 N+1** | 2026-12-08 |
+| 55 | **接口层补「签名断言」**（行为断言不够） | 变测把 `chapter_ids` 加回接口签名时**全绿**——因为它没接进引擎，行为上确实「被忽略」。行为断言守不住「参数从签名里消失」这件事，必须**直接断言签名**（`inspect.signature`） | 2026-12-08 |
+| 56 | **造种子改走「草稿通道」**（结论通道会顺带造出实体） | 结论通道同时是「实体映射」的通道 A——凡是落在波及章节里的结论，其对应实体**一定**进实体清单（**不过滤目标是否存在**，`target_id=999999` 也照样进）。只想断言「兜底通道」实体的用例必须用草稿通道造种子 | 2026-12-08 |
+| 57 | **前端手动勾选框留到 T226**（本期只删后端） | tasks.md 本期产出表只列了后端。前端 `IncrementalImpactPanel.tsx` 仍带勾选框与 `chapter_ids` 参数——FastAPI **忽略未知查询参数**，前端改造完成前请求照样 200、只是不再有作用。红线 16（前端无手动选种子）在 T226 达成 | 2026-12-08 |
