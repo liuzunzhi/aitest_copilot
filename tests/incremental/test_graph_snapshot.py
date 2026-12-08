@@ -396,7 +396,10 @@ def _make_baseline_with_edges(db: Session):
     """造一条基线快照 + 它的版本 + 两条边。
 
     **基线快照直接建 ORM 行**——`documents/service.py::activate_version`
-    那条路径要到 T221 才接快照服务，现在走它会多出无关依赖。
+    已在 14 期 T221-1 接上快照服务（确认生效时建图快照并绑定），
+    但那会在确认时建出**空快照**（确认时图还没抽边），
+    与本用例「两条边的图」前提冲突；这里直接造行，
+    好让回填脚本面对的是「有边但没绑定」的存量形态。
     """
     from app.models.document import BaselineSnapshot
 

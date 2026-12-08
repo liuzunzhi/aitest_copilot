@@ -1676,6 +1676,7 @@ def _apply_stats(
     targets: list[apply_engine.LabelableTarget],
     result: apply_engine.WriteResult,
     diffusion_count: int = 0,
+    auto_affected: bool = False,
 ) -> dict:
     """`apply_stats`：标签计数 + 跳过原因计数（spec §4.2.1）。
 
@@ -1683,6 +1684,16 @@ def _apply_stats(
     本次有多少实体因图谱扩散被自动标成 `affected`。
     前端产出确认弹窗要展示「将写入 N 条受影响标签」（T226），
     这个数就是那个 N。
+
+    `auto_affected` 是**开关状态**（`incremental.apply.auto_affected`），
+    与 `diffusion_count` **解耦**：
+    - 开关开着但这次渠道 C 命中 0 条 → `auto_affected=True` + `diffusion_count=0`
+      （前端要说「开关开着，这次没有扩散出的受影响实体」）；
+    - 开关关着 → `auto_affected=False`（前端要说「本次没有自动打标」）。
+
+    **为什么不等于 `diffusion_count > 0`**：那是「本次写了几条」，
+    不是「开关开没开」。两者混用会让前端在「开关开着但 0 命中」时
+    误报「自动打标功能没生效」。
     """
     written = {(row.target_type, row.target_id) for row in result.labels}
     return {
@@ -1717,8 +1728,9 @@ def _apply_stats(
         ),
         # 14 期 T221-3：渠道 C 自动打的受影响标签数。
         "diffusion_count": diffusion_count,
-        # 开关关掉时前端要能说清「这次没自动打」。
-        "auto_affected": diffusion_count > 0,
+        # 开关**状态**（不是「本次写了几条」）：
+        # 前端要能区分「开关开着但这次 0 命中」与「开关关着」。
+        "auto_affected": auto_affected,
     }
 
 
@@ -1808,6 +1820,7 @@ def run_apply(
             targets=targets,
             result=result,
             diffusion_count=diffusion_count,
+            auto_affected=auto_affected,
         )
     except AppError as exc:
         analysis.apply_status = "failed"

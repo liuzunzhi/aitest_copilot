@@ -29,7 +29,7 @@ import json
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -758,6 +758,77 @@ def test_degraded_when_revision_mixes_multiple_versions(client, db, provider):
     analysis = db.get(IncrementalAnalysis, body["id"])
     assert analysis.baseline_graph_snapshot_id is None
     assert body["stats"]["graph_snapshot_missing"] is True
+
+
+def test_degraded_when_trace_version_belongs_to_other_project(
+    client, db, provider
+):
+    """**溯源版本不属本项目 → 降级**（偏差 #65）。
+
+    溯源版本 id 来自数据库，但**必须**确认它属本项目——
+    否则建出来的快照会挂到**别的项目**名下（`project_id` 是快照头的必填列），
+    项目隔离被打破。
+
+    **场景**：基线实体在本项目里，但它的 `source_version_id` 指向
+    **另一个项目**的文档版本（数据错挂 / 跨项目串味）。
+
+    **后果**：快照挂到别的项目名下 → 别的项目的历史分析可能读到它，
+    本项目的历史分析又绑不上自己的图——两边都错。
+
+    **正确做法**：查不到归属 → 当定位不到 → **降级**
+    （`baseline_graph_snapshot_id` 留空 + `degraded=true`），**不报错**。
+    """
+    chain = _chain(db)
+    headers = H.login(client, chain["admin"])
+    provider.queue = [json.dumps({"conclusions": []})]
+
+    # 另一个项目 + 它的文档版本
+    other_project = H.make_project(db)
+    other_admin = H.make_user(db)
+    H.add_member(db, other_project, other_admin, "project_admin")
+    _, other_version, _ = H.make_document_version(
+        db,
+        other_project,
+        other_admin,
+        chapters=[("1 概述", "总览")],
+        version_no=1,
+        document_name="别的项目的需求",
+    )
+
+    # 本项目的基线实体，溯源却指向**别的项目**的版本
+    structure = _structure(
+        db,
+        chain["project"],
+        chain["admin"],
+        version_id=other_version.id,
+        function_name="越界功能",
+        module_name="越界模块",
+    )
+    chain["revision"].structure_json = _freeze_structure(structure)
+    db.flush()
+
+    response = _post(client, chain, headers)
+
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["status"] == "succeeded", "跨项目降级不该让分析失败"
+    analysis = db.get(IncrementalAnalysis, body["id"])
+    assert analysis.baseline_graph_snapshot_id is None, (
+        "溯源版本不属本项目时必须降级——"
+        "建出来的快照会挂到别的项目名下，项目隔离被打破"
+    )
+    assert body["stats"]["graph_snapshot_missing"] is True
+    assert body["stats"]["degraded"] is True
+
+    # **降级不该在别的项目名下建出快照**
+    assert (
+        db.scalar(
+            select(func.count())
+            .select_from(ChapterGraphSnapshot)
+            .where(ChapterGraphSnapshot.version_id == other_version.id)
+        )
+        == 0
+    ), "不该给别的项目的版本建图快照"
 
 
 # ------------------------------------------------------------ COW 语义

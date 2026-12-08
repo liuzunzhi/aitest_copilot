@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.models.chapter_graph import ChapterGraphSnapshot
 from app.models.document import BaselineSnapshot, DocumentVersion
 from app.models.system import AuditLog
 from tests.documents.helpers import (
@@ -114,6 +115,86 @@ def test_ac_54_activate_twice_conflict(client: TestClient, db: Session, upload_r
         .select_from(BaselineSnapshot)
         .where(BaselineSnapshot.project_id == project.id)
     ) == 1
+
+
+def test_ac_54_activate_binds_graph_snapshot(
+    client: TestClient, db: Session, upload_root
+):
+    """**确认生效时绑定章节引用图快照**（14 期 T221-1）。
+
+    `activate_version` 在建基线快照的**同一事务**里调 `create_or_reuse`
+    建一张图快照，并写进 `baseline_snapshots.graph_snapshot_id`。
+
+    **为什么必须有这条用例**：T221-1 的唯一交付物就是这个绑定，
+    之前只有代码、没有任何测试——基线侧绑定一旦被改坏（漏写列、
+    快照建到别的版本上），分析侧的降级分支会**静默接管**，
+    用户看不到任何报错，只会觉得「图快照好像没生效」。
+
+    **确认时引用边可能还没抽取** → 快照是空的（`edge_count=0`），
+    这是**预期**，不阻断确认流程；分析启动时会按需重建
+    （见 `tests/incremental/test_analysis_snapshot_bind.py`）。
+    """
+    project, headers, _ = _setup(client, db)
+    uploaded = _upload(client, project, headers)
+    version_id = uploaded["version"]["id"]
+
+    # 前提：确认前没有任何引用边 → 快照必然是空的
+    assert (
+        db.scalar(
+            select(func.count())
+            .select_from(ChapterGraphSnapshot)
+            .where(ChapterGraphSnapshot.version_id == version_id)
+        )
+        == 0
+    )
+
+    response = _activate(
+        client, project, headers, uploaded["document"]["id"], version_id
+    )
+
+    assert response.status_code == 200, response.text
+
+    # ① 基线记录绑上了图快照
+    baseline = db.scalar(
+        select(BaselineSnapshot).where(
+            BaselineSnapshot.project_id == project.id,
+            BaselineSnapshot.version_id == version_id,
+        )
+    )
+    assert baseline is not None
+    assert baseline.graph_snapshot_id is not None, (
+        "确认生效必须绑定章节引用图快照（T221-1）"
+    )
+
+    # ② 快照真的存在，且落在**被激活的那个版本**上
+    snapshot = db.get(ChapterGraphSnapshot, baseline.graph_snapshot_id)
+    assert snapshot is not None, "绑定的图快照必须真实存在（与基线同事务）"
+    assert snapshot.version_id == version_id
+    assert snapshot.project_id == project.id
+
+    # ③ 确认时图还没抽边 → 空快照（**不阻断确认**）
+    assert snapshot.edge_count == 0
+
+    # ④ **同事务的另一半**：失败的激活不会留下孤儿快照。
+    #    快照与基线行是同一个 `session.commit()` 落地的——
+    #    激活失败时两者一起回滚，不会有「快照建了、基线没绑」的孤儿。
+    #
+    #    **这条断言验的不是「回滚原子性」**（那由「单点 `session.commit()`」
+    #    保证，与 `app/common/audit.py` 的「审计与业务同事务」同一约定）：
+    #    重复激活的 409 发生在**建快照之前**（版本状态校验），
+    #    所以这里验的是「失败路径不会额外建出一张快照」。
+    conflict = _activate(
+        client, project, headers, uploaded["document"]["id"], version_id
+    )
+    assert conflict.status_code == 409
+    assert (
+        db.scalar(
+            select(func.count())
+            .select_from(ChapterGraphSnapshot)
+            .where(ChapterGraphSnapshot.version_id == version_id)
+        )
+        == 1
+    ), "失败的激活不该再建一张快照"
 
 
 def test_ac_57_baseline_no_increments_per_project(client: TestClient, db: Session, upload_root):

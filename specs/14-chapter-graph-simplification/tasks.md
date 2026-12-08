@@ -399,7 +399,9 @@ cd web; npm run build; npm run lint; cd ..
 - [x] 建快照后删边 / 改边 / 作废边，重跑结论不变 ← **T221-2**（`test_cow_snapshot_edges_survive_later_graph_edits` / `test_cow_old_analysis_keeps_snapshot_after_rerun`）
 - [x] `content_hash` 不一致 → `graph_changed_since_baseline=true`，不阻断 ← **T221-2**（`test_ac_353_hash_mismatch_marks_graph_changed_without_blocking`）
 - [x] 快照头 `version_id` 外键存在且为 `RESTRICT`；三个绑定列**无外键** ← **T221-2**（`test_snapshot_head_version_fk_is_restrict` / `test_binding_columns_have_no_foreign_key`）
-- [x] 基线确认后 `baseline_snapshots.graph_snapshot_id` 非空 ← **T221-1 已达成**，T221-2 只做回归验证
+- [x] 基线确认后 `baseline_snapshots.graph_snapshot_id` 非空（**与基线同事务**）
+      ← **T221-1**（`test_ac_54_activate_binds_graph_snapshot`：走真实激活路径，
+      断言基线绑上快照 + 快照落在被激活版本上 + **失败的激活不留孤儿快照**）
 - [x] 产出阶段自动写 `affected` 标签且写审计；`auto_affected=false` 时不写 ← **T221-3**（`test_ac_367_diffusion_entity_gets_affected_label` / `test_ac_367_audit_is_written_with_diffusion_source` / `test_ac_367_switch_off_does_not_write`）
 
 **T221-3 追加核对点**
@@ -421,6 +423,9 @@ cd web; npm run build; npm run lint; cd ..
 - [x] 重跑产出时上一轮自动打的标签被逻辑清除（`clear_reason='misjudged'`，行不删）
       （`test_ac_367_rerun_clears_previous_diffusion_labels`）
 - [x] 渠道 C 的实体已归档 → 跳过不报错（`test_ac_367_archived_target_is_skipped_not_failed`）
+- [x] `apply_stats.auto_affected` 是**开关状态**，与 `diffusion_count` **解耦**
+      （开关 ON + 0 命中 → `auto_affected=True` / `diffusion_count=0`；
+      开关 OFF → `auto_affected=False`）← `test_ac_367_auto_affected_flag_reports_switch_state`
 - [x] 零迁移：配置走 `system_settings`，读侧兜底即可
 - [x] 前端确认弹窗「将写入 N 条受影响标签」留到 **T226**（偏差 #70），
       本次只把 N 通过 `apply_stats.diffusion_count` 透出
@@ -430,6 +435,8 @@ cd web; npm run build; npm run lint; cd ..
 - [x] **方案 D**：基线版本 = 基线实体 `source_version_id` 的去重值（恰好一个）
 - [x] `structure_json` 为 NULL → 直接降级，**不回退成「查全项目实体」**
 - [x] 一个 revision 混多个版本的实体 → 按「多个」降级，**不挑一个**
+- [x] **溯源版本不属本项目 → 降级**（偏差 #65；**不给别的项目的版本建快照**）
+      ← `test_degraded_when_trace_version_belongs_to_other_project`
 - [x] 降级不阻断：分析仍 `succeeded`，`baseline_graph_snapshot_id` 为空 +
       `graph_snapshot_missing=true` + `degraded=true`
 - [x] **hash 比对是同版本内比**（基线版本快照 vs 基线版本活图），
@@ -725,6 +732,7 @@ T212 ──┬── T213 ── T214 ── T215
 | T221-1 | `pytest tests\documents -v` + `tests\incremental` 全量 + 后端全量 | `tests\documents` **77 passed / 0 failed**；`tests\incremental` **672 passed / 0 failed**；后端全量 **2134 passed / 111 deselected / exit 0**（基线 2134 **±0**）；提交 `ad2e7d0`（**1 文件**：`app/documents/service.py`） | 2026-12-08 |
 | T221-2 | `pytest tests\incremental\test_analysis_snapshot_bind.py -v` + `tests\incremental` 全量 + `tests\documents` + 后端全量 + 变异测试 | 定向 **17 passed**（AC-352 6 + AC-353 6 + 方案 D 降级 3 + 表结构 2）；`tests\incremental` **689 passed / 0 failed**（基线 672 **+17**）；`tests\documents` **77 passed / 0 failed**；后端全量 **2151 passed / 111 deselected / exit 0**（串行；基线 2134 **+17**）；变异测试 **6 项全部抓红**：① 空图判定 `edge_count == 0` 改坏 → **抓红 2 条**；② hash 比对改成**跨版本**（拿目标版本活图比）→ **抓红 1 条**；③ 多版本时「挑一个」而非降级 → **抓红 1 条**；④ `structure_json` 为 NULL 时回退成「查全项目实体」→ **首轮漏抓**（项目里没实体时两边都是 `None`），补「项目里确有带溯源实体」的前提后 **抓红 1 条**；⑤ 两个绑定列互换 → **抓红 11 条**；⑥ 补建后不回填 `baseline_snapshots.graph_snapshot_id` → **抓红 1 条**；红线核对：`service.py` 内无 `deque`/`while frontier`/`bfs`/`max_hops`/`weight`/`decay`/`propagation`；零迁移（`0036` 未动）；提交 `96223f3`（**2 文件**未破红线） | 2026-12-08 |
 | T221-3 | `pytest tests\incremental\test_auto_affected.py -v` + `tests\incremental` + `tests\common` + 后端全量 + 变异测试 | 定向 **18 passed**（渠道 C 命中 4 + 开关 4 + 合并去重 4 + 生命周期 6）；`tests\incremental` + `tests\common` **822 passed / 0 failed**（基线 803 **+19**，分两个提交各验一次：`0aa5d40` 后 803、`d228c53` 后 822）；后端全量 **2173 passed / 111 deselected / exit 0**（串行；基线 2151 **+22**）；变异测试 **7 项**：① 通道 B/C 不分（全走 `fallback`）→ **抓红 9 条**；② 忽略 `auto_affected` 开关（写死 `True`）→ **抓红 2 条**；③ 不写 `baseline.label.apply` 审计 → **抓红 1 条**；④ 合并去重在 `changed` 分支重复 append → **抓红 1 条**；⑤ 优先级比较方向取反 → **抓红 3 条**（首轮用「先到先得」实现时该变测**全绿**——生产路径永远是裁决在前，反方向在接口层走不到，改成优先级比较后转红）；⑥ 渠道 C 过滤放宽成 `diffusion + fallback` → **首轮漏抓**，补 `test_ac_367_fallback_channel_entities_are_not_auto_affected` 后 **抓红 1 条**；⑦ 空结果/计数断言变异另验；红线核对：`apply.py` 零改动、零迁移；提交 `0aa5d40`（4 文件）+ `d228c53`（4 文件），各自独立跑绿 | 2026-12-08 |
+| **T221 终审修复** | `pytest tests\documents\test_activate.py tests\incremental\test_analysis_snapshot_bind.py tests\incremental\test_auto_affected.py -v` + 变异测试 | 定向 **49 passed / 0 failed**（`test_activate` 12 + `test_analysis_snapshot_bind` 18 + `test_auto_affected` 19）；变异测试 **3 项全部抓红**：① 删掉 `snapshot.graph_snapshot_id = graph_snapshot.id` → `test_ac_54_activate_binds_graph_snapshot` **抓红**（`assert None is not None`）；② 删掉「版本必须属本项目」归属校验 → `test_degraded_when_trace_version_belongs_to_other_project` **抓红**（`baseline_graph_snapshot_id=473`，**实测把快照建到了别的项目名下**）；③ `auto_affected` 退回 `diffusion_count > 0` → `test_ac_367_auto_affected_flag_reports_switch_state` **抓红**（`assert False is True`）；三处修复后复跑 **49 passed** | 2026-12-08 |
 
 ---
 
@@ -806,3 +814,4 @@ T212 ──┬── T213 ── T214 ── T215
 | 70 | **前端产出确认弹窗「将写入 N 条受影响标签」留到 T226** | tasks.md 的 T226 核对点已明确列了这一条（D7 / AC-367）。本次只做后端，把 N 通过 `apply_stats` 的新增字段 `diffusion_count` 透出，T226 改前端时直接取。**注意**：既有 e2e `test_incremental_apply_ui.py` 现在断言的弹窗文案是「不包含图谱扩散出的受影响实体」——T221-3 之后这句话**已不成立**，T226 必须同步改文案与该断言（已登记，不在本次范围） | 2026-12-08 |
 | 71 | **`apply_stats` 新增 `diffusion_count` 与 `auto_affected` 两个键** | `diffusion_count` 是 T226 弹窗要的「N」（本次实际写进去的条数，目标已归档的被跳过、不计入）。`auto_affected` 让前端能说清「这次没自动打」。**既有 8 个键逐字节未变**，`test_apply_flow.py` 的既有断言（按单键取值）零改动 | 2026-12-08 |
 | 72 | **T221-3 拆成 2 个提交（各 4 文件），因为实际改动 8 文件超红线** | `0aa5d40` = 渠道 C 通道（`impact.py` + 3 个 13 期测试的断言收窄）；`d228c53` = 产出写入 + 开关 + 新测试 + 审计登记。拆法依据：**前者是「实体清单多一个 source」，后者是「按 source 写标签」**，两者可独立运行——`0aa5d40` 后 `tests/incremental` + `tests/common` **803 passed**，`d228c53` 后 **822 passed**。用 `git stash` + 临时移走未跟踪测试文件的方式实测了两个中间态 | 2026-12-08 |
+| 73 | **三件套联合终审发现 2 处「假绿」，已补齐** | ① **T221-1 零测试覆盖**：`activate_version` 绑定 `graph_snapshot_id` 只有代码没有用例（`tests/documents/` 全目录 grep `graph_snapshot` 零命中），tasks.md 核对点却标 `[x]`。已补 `test_ac_54_activate_binds_graph_snapshot`（走真实激活路径 + 断言「失败的激活不留孤儿快照」的同事务性质）。② **偏差 #65 的跨项目分支零测试**：`owned is None → 降级` 这段防御代码没有用例，改坏不会转红——变测实测删掉归属校验后**真的把快照建到了别的项目名下**（`baseline_graph_snapshot_id=473`），项目隔离被打破。已补 `test_degraded_when_trace_version_belongs_to_other_project`。③ **`auto_affected` 语义订正**（偏差 #71 跟进）：原实现是 `diffusion_count > 0`（本次写了几条），与键名表达的「开关是否开启」不符——「开关 ON + 0 命中」会被前端误判成「功能没生效」。改为**开关状态**语义并与 `diffusion_count` 解耦，补 `test_ac_367_auto_affected_flag_reports_switch_state` | 2026-12-08 |

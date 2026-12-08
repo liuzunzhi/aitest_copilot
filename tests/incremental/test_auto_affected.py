@@ -406,6 +406,52 @@ def test_ac_367_no_audit_when_no_diffusion_hit(client, db: Session):
     assert count == 0
 
 
+def test_ac_367_auto_affected_flag_reports_switch_state(
+    client, db: Session
+):
+    """**`apply_stats.auto_affected` 是「开关状态」，不是「本次写了几条」**。
+
+    **两个必须区分开的语义**：
+
+    | 场景 | `auto_affected` | `diffusion_count` |
+    |---|---|---|
+    | 开关 ON，但渠道 C 命中 0 条 | `True` | `0` |
+    | 开关 OFF（哪怕渠道 C 命中了） | `False` | `0` |
+
+    **为什么必须解耦**：`auto_affected` 若写成 `diffusion_count > 0`，
+    「开关开着但这次 0 命中」会报成 `False`——前端会误判成
+    「自动打标功能没生效」，而实际上功能是好的、只是这次没有扩散实体。
+
+    前端（T226）要用它说清「本次有没有自动打标」。
+    """
+    chain = _chain(db)
+    first = chain["chapters"][0]
+    analysis = _analysis(db, chain)
+    headers = H.login(client, chain["admin"])
+
+    function = _derived_function(db, chain, name="扫码登录", chapter_id=first.id)
+    _seed_conclusion(db, analysis, chapter_id=first.id, target_id=function.id)
+    _decision(db, analysis, target_id=function.id, name="扫码登录")
+    # **不造边** → 渠道 C 命中 0 条
+
+    # ① 开关 ON（默认）+ 0 命中 → auto_affected=True，diffusion_count=0
+    response = _apply(client, chain, analysis, headers)
+    assert response.status_code == 200, response.text
+    stats = response.json()["apply_stats"]
+    assert stats["auto_affected"] is True, (
+        "开关是开着的——0 命中不代表功能没生效"
+    )
+    assert stats["diffusion_count"] == 0
+
+    # ② 开关 OFF → auto_affected=False
+    set_setting(db, KEY_AUTO_AFFECTED, False)
+    response = _apply(client, chain, analysis, headers)
+    assert response.status_code == 200, response.text
+    stats = response.json()["apply_stats"]
+    assert stats["auto_affected"] is False
+    assert stats["diffusion_count"] == 0
+
+
 # ------------------------------------------------------------ 开关
 
 
