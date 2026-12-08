@@ -27,6 +27,7 @@ from app.common.errors import (
     ProjectArchived,
     ProjectNotFound,
 )
+from app.common.graph_snapshot import create_or_reuse
 from app.documents.parser import ChapterNode, parse
 from app.models.document import (
     BaselineSnapshot,
@@ -306,6 +307,18 @@ def activate_version(
         created_by=actor.id,
     )
     session.add(snapshot)
+    session.flush()
+
+    # 14 期 T221：基线与章节引用图快照**同事务**绑定。
+    # 确认时引用边可能还没抽取（`edge_count=0`），分析启动时会按需重建，
+    # 这里不阻断确认流程。
+    graph_snapshot = create_or_reuse(
+        session,
+        project_id=project_id,
+        version_id=version.id,
+        created_by=actor.id,
+    )
+    snapshot.graph_snapshot_id = graph_snapshot.id
     session.flush()
 
     write_audit(
