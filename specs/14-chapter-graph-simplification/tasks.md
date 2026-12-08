@@ -293,10 +293,22 @@ cd web; npm run build; npm run lint; cd ..
 
 **实跑核对点**
 
-- [ ] `possible_impact` 条数 / 实体集合 / 标签 / 冲突原因与改接前一致
-- [ ] 全局 `max_hops` 改为 2 时第二遍结果不变
-- [ ] `second_pass.py` 中不再 import `_PROPAGATION_LINK_TYPES`
-- [ ] 既有 505 条增量测试全绿
+- [x] `possible_impact` 条数 / 实体集合 / 标签 / 冲突原因与改接前一致
+- [x] 全局 `max_hops` 改为 2 时第二遍结果不变
+- [x] `second_pass.py` 中不再 import `_PROPAGATION_LINK_TYPES`
+- [x] 既有增量测试全绿（**650 passed**，基线 649 **+1**）
+
+**补充核对点（T219 落地时追加）**
+
+- [x] **oracle 自包含**：判据（旧算法副本）不复用 `second_pass` 的私有常量与私有函数，
+      否则「改接前后一致」会退化成恒为真的假用例
+- [x] **防空对空**：每个场景必须真的产出 `possible_impact`，否则两边都是空的、比对无意义
+- [x] `depends_on` 边也参与传播（变测逼出的覆盖洞：全用 `references` 时收窄 `edge_types` 竟全绿）
+- [x] **`cycle_policy="path_visited"`**：默认的 `global_visited` 会剪掉「B 既是源又是目标」的边，导致少一条 `possible_impact`
+- [x] **`max_hops=1` 用配置断言守**（`monkeypatch` 拦截 `walk`）：靠结果守不住——
+      传播要求源章节必须是强章节，第二跳起点天然是弱章节被跳过，
+      `max_hops` 取 1~5 结果都一样
+- [x] 红线 2：`second_pass.py` 内无 `while frontier` / `deque` / `bfs` / `_PROPAGATION_LINK_TYPES`
 
 ---
 
@@ -640,6 +652,7 @@ T212 ──┬── T213 ── T214 ── T215
 | T216 | `alembic upgrade head` / `downgrade 0035` / `upgrade head` + `check_migration.py --table --column` + `check_migrations.py` + `pytest tests\incremental\test_graph_snapshot_migration.py` + 后端全量 + e2e 抽样 | 干净库 head = **0036**，upgrade→downgrade→upgrade **往返通过**；`check_migration.py --table chapter_graph_snapshots --table chapter_graph_snapshot_edges --column baseline_snapshots.graph_snapshot_id --column incremental_analyses.baseline_graph_snapshot_id --column incremental_analyses.target_graph_snapshot_id` → **本次目标零漂移**（补了 ORM 侧 5 处漏写的列注释才达成）；静态检查 **0 ERROR / 17 WARN**；`SHOW CREATE TABLE` 实测：明细 FK 带 `ON DELETE CASCADE`、两表**无 UNIQUE KEY**；实跑 CASCADE（插 1 头 + 2 明细 → 删头 → 明细 0 条）；三个绑定列实测 `nullable=YES` 且注释为中文；三库（v2 / clean / e2e）均升到 0036；定向 **12 passed**；`tests/common` + `tests/incremental` **672 passed**；后端全量 **2023 passed / 111 deselected / exit 0**（基线 2011 **+12**）；e2e 抽样 6 passed + 清理摘要正常；提交 `9468e44`（5 文件）+ `35b02ef`（2 文件） | 2026-12-07 |
 | T217 | `pytest tests\incremental\test_graph_snapshot.py -v` + `tests\incremental` + `tests\common` + 后端全量 + 变异测试 + 真实库回填实跑 | 定向 **25 passed**；`tests/incremental` + `tests/common` **697 passed / 0 failed**；后端全量 **2048 passed / 111 deselected / exit 0**（干净库，基线 2023 **+25**）；变异测试 2 项**全部抓红**（去 Decimal 两位归一 → 1 条红；去排序归一 → 2 条红）；真实库幂等实跑（e2e 库 5 条基线）：第一次建 5 条快照、第二次处理 0 条、快照行数仍 5、5 条基线全部绑上；`--dry-run` 实跑确认不写库；提交 `00ba00e`（**3 文件**未破红线） | 2026-12-07 |
 | T218 | `pytest tests\incremental\test_graph_walk.py -v` + `tests\incremental` + `tests\common` + 后端全量 + 变异测试 | 定向 **40 passed**；`tests\incremental` + `tests\common` **737 passed / 0 failed**（基线 697 **+40**）；后端全量 **2088 passed / 111 deselected / exit 0**（干净库 `aitest_copilot_clean`，串行；基线 2048 **+40**）；变异测试 **7 项全部抓红**（去断环计数 → 2 条红；去 `path_visited` 断环 → 2 条红；连乘改相加 → 7 条红；去跳数上限 → 1 条红；去配置 warning → 1 条红；去边类型过滤 → 2 条红；去 `unreachable_seeds` 判定 → 2 条红）；红线 1 核对（引用图三文件零命中）；红线 3 核对（默认 = `('depends_on','references')` / 3 跳 / `global_visited`）；提交 `fb80ea1`（**3 文件**未破红线） | 2026-12-07 |
+| T219 | `pytest tests\incremental\test_second_pass_equivalence.py -v` + `tests\incremental` 全量 + 后端全量 + 变异测试 | 定向 **24 passed**；`tests\incremental` **650 passed / 0 failed**（基线 649 **+1**）；后端全量 **2112 passed / 111 deselected / exit 0**（干净库，基线 2088 **+24**）；变异测试 **5 项**：① `path_visited` → 默认 `global_visited` **抓红 3 条**（`target_is_also_strong` / `two_sources_one_target` / `propagated_count`）；② `edge_types` 收窄成只认 `references` **首轮漏抓**，补 `depends_on` 用例后抓红；③ `max_hops` 1→2 **首轮漏抓**（传播源必须是强章节，第二跳天然被跳过），补 `walk` 配置断言后抓红；红线 2 核对（无 `while frontier`/`deque`/`bfs`/`_PROPAGATION_LINK_TYPES`）；提交 `8e8d09d`（**2 文件**未破红线） | 2026-12-08 |
 
 ---
 
@@ -692,3 +705,10 @@ T212 ──┬── T213 ── T214 ── T215
 | 41 | **`unreachable_seeds` 改为纯图属性**（种子在图里没有出边） | 原实现按「遍历中是否走到过目标」算，是**遍历产物**：全局访问下「谁先到」随种子顺序变，同一张图换个种子顺序就报不同的不可达种子。改成纯图属性后结果与顺序无关，且「有出边但被剪枝」不再被误报成不可达 | 2026-12-07 |
 | 42 | **配置空数组 / 越界阈值判为非法**（方案只说「JSON 非法 → 兜底」） | 空 `edge_types` 会让「没有任何边能传导」，波及面永远为空——那不是用户想要的结果。阈值 >1 说明配置写错了，钳到边界会变成「看起来生效了」的假象，判非法回落 `None`（不限）更诚实 | 2026-12-07 |
 | 43 | **配置读取**复用 `app/common/settings.py` 的 `get_setting`（自带 60s 进程内缓存） | 不另造读配置的通道——`system_settings` 的缓存语义已经被 `app/auth/service.py` 等既有模块依赖。测试里清缓存由 `cache_clear()` 统一处理 | 2026-12-07 |
+| 44 | **T219 的 `cycle_policy` 必须是 `path_visited`**，不是默认的 `global_visited` | 旧实现是**逐边**的：B 章节既有强结论、又作为 A 的出边目标时，A→B 仍然传播。`global_visited` 会把 B 当「已访问」直接剪掉，`possible_impact` 少一条。变测实测：改回默认后 `target_is_also_strong` / `two_sources_one_target` / `propagated_count` **3 条转红** | 2026-12-08 |
+| 45 | **`PointIndex` 新增 `adjacency` 字段**（方案未列） | 传播阶段要消费邻接表，若在 `propagate_impacts` 里重新查库就破坏了「引擎纯函数 + 索引一次建好」的结构。带默认值放末尾，按位置构造的调用零影响 | 2026-12-08 |
+| 46 | **`max_hops=1` 只能用配置断言守，不能靠结果守** | 传播要求**源章节必须是强章节**（有 changed/affected 结论），第二跳的起点天然是弱章节 → 被 `if not sources: continue` 跳过。所以 `max_hops` 取 1~5 对最终结果**没有任何影响**，变测把 1 改成 2 全绿。改用 `monkeypatch` 拦截 `walk`，直接断言 `config.max_hops == 1` / `cycle_policy == "path_visited"` 才守得住意图 | 2026-12-08 |
+| 47 | **oracle 必须自包含**（不复用被改接模块的私有常量 / 私有函数） | 等价测试的判据如果复用 `second_pass._STRONG_LABELS` / `_targets_of_chapter`，那些是**被改接的代码**——判据跟着一起变，「改接前后一致」就退化成恒为真的假用例。改为在测试文件内各自声明一份 | 2026-12-08 |
+| 48 | **等价场景必须防空对空** | 若某个场景两边都不产 `possible_impact`，比对必然通过、什么都没守。新增 `test_ac_349_scenarios_are_not_vacuous`：除「本该不传播」的 2 个场景外，每个场景都要断言真的产出了 `possible_impact` | 2026-12-08 |
+| 49 | **`depends_on` 覆盖洞是变测逼出来的** | 初版所有场景都用 `references` 边，把 `edge_types` 收窄成只认 `references` 竟全绿。补 `test_ac_349_depends_on_edge_propagates` 后变测转红。扩散配置里有两种边，测试必须两种都走到 | 2026-12-08 |
+| 50 | **遍历顺序会变**（旧按边的创建顺序，新按 `(hops, to, from)` 排序） | 同一目标被多个源章节命中时，`candidates` 数组里各条 `chapter:<id>` 候选的先后顺序可能不同。这是**顺序差异、内容集合一致**——`candidates` 本就是无序集合语义，落库与前端展示都不依赖数组顺序。等价测试的 `_snapshot` 对 candidates 做排序后再比对 | 2026-12-08 |
