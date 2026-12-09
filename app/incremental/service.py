@@ -222,6 +222,7 @@ def _stats(
     failed_chapters: list[dict] | None = None,
     graph_flags: dict | None = None,
     diff_stats: dict | None = None,
+    context_stats: dict | None = None,
 ) -> dict:
     """第一遍的统计快照。
 
@@ -238,6 +239,9 @@ def _stats(
 
     `diff_stats` 是 14 期 T222 的章节 diff 统计（五类判定计数 +
     `ai_chapters` / `skipped_unchanged` / `diff_degraded`）。
+
+    `context_stats` 是 14 期 T223 的上下文统计（`context_chapters` /
+    `context_count_truncated` / `context_budget_truncated` / `context_missing`）。
     """
     stats = {
         "chapter_count": chapter_count,
@@ -259,6 +263,8 @@ def _stats(
         stats.update(graph_flags)
     if diff_stats is not None:
         stats.update(diff_stats)
+    if context_stats is not None:
+        stats.update(context_stats)
     return stats
 
 
@@ -605,6 +611,7 @@ def _mark_failed(
     failed_chapters: list[dict] | None = None,
     graph_flags: dict | None = None,
     diff_stats: dict | None = None,
+    context_stats: dict | None = None,
 ) -> None:
     analysis.status = "failed"
     analysis.error_code = code[:64]
@@ -618,6 +625,7 @@ def _mark_failed(
         failed_chapters=failed_chapters,
         graph_flags=graph_flags,
         diff_stats=diff_stats,
+        context_stats=context_stats,
     )
     if extra.get("chapter_id") is not None:
         stats["failed_chapter_id"] = extra["chapter_id"]
@@ -897,6 +905,7 @@ def create_analysis(
             failed_chapters=result.failed_chapters,
             graph_flags=binding.flags,
             diff_stats=diff_stats,
+            context_stats=result.context_stats,
         )
         run_log.record_run(
             session,
@@ -944,6 +953,7 @@ def create_analysis(
         failed_chapters=result.failed_chapters,
         graph_flags=binding.flags,
         diff_stats=diff_stats,
+        context_stats=result.context_stats,
     )
     run_log.record_run(
         session,

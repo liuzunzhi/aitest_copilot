@@ -43,6 +43,25 @@
 为什么必须带描述：模型的判断依据就是「基线原本是怎么定义的」。
 只给名字时，模型看到章节里「新增支持邮箱登录」，无从知道该功能原本
 「仅支持手机号」，只能靠名字猜，于是给出「无变化」这种错误结论。
+
+14 期（T223）起，user prompt 末尾可追加一段**上下文参考**（1 跳引用章节摘录）：
+
+    user   = (
+        template.user_prompt
+        + MATCH_CONSTRAINTS
+        + "\n\n## 可对照的基线目标（共 N 条…）\n{清单}"
+        + CONTEXT_CONSTRAINT                                  # 仅在有上下文时
+        + f"\n\n## 章节：{title}\n{content}"
+        + f"\n\n{CONTEXT_HEADER}\n### 2.4.2 上传功能\n{摘录}"
+    )
+
+**上下文块必须追加在正文之后**：前缀（模板 → 硬约束 → 清单 → 章节标题）
+的段落顺序**逐字不动**——既有「逐字节相同」冻结断言
+（AC-78 / AC-280 / AC-281 / 12.6 / 12.7）全靠它。
+
+**上下文约束不进模板正文**：`PromptTemplate.user_prompt` 是用户可改的存量表，
+把代码级约束写进模板等于让用户能删掉它。约束是**代码常量**，
+只在**真的拼了上下文块**时追加（见 `build_user_prompt`）。
 """
 
 from collections.abc import Mapping
@@ -106,6 +125,31 @@ MATCH_CONSTRAINTS = (
 # 又要明确禁止模型对未列出的目标作答——只说「省略了几条」模型仍会去猜。
 OMITTED_NOTE_TEMPLATE = "- （其余 {omitted} 项基线目标已省略，未列出的目标一律不得输出结论）"
 
+# ---- 14 期 T223：上下文参考（1 跳引用章节摘录） ----
+#
+# **上下文的段标题必须显式标注来源**（上游 §5.4.2 约束 3）：
+# 模型要把「参考」与「本章节」分开，否则会把上下文里的实体当成自己的结论。
+CONTEXT_HEADER = (
+    "## 依赖/引用的上下文参考（注意：该内容来自其他章节，仅作参考，不属于本章节）"
+)
+
+# **上下文约束加在 `MATCH_CONSTRAINTS` 之后**（上游 §5.4.2 约束 4），
+# 但**不进模板正文**——模板是用户可改的，写进去等于让用户能删掉它。
+#
+# **只在真的拼了上下文块时追加**（`build_user_prompt` 负责联动）：
+# 出现「有约束段、没上下文块」的 prompt 会让模型以为有上下文可参考。
+CONTEXT_CONSTRAINT = (
+    "\n\n## 上下文参考的使用约束（必须遵守，违反则整条结论无效）\n"
+    "1. 下面《依赖/引用的上下文参考》里的内容来自**其他章节**，仅作参考，"
+    "**不属于本章节**。\n"
+    "2. 禁止把上下文摘录里出现的实体名 / 功能名 / 章节标题当成**本章节**的结论实体"
+    "——上下文提到某个目标，不等于本章节对它有变更。\n"
+    "3. 只有本章节正文**明确涉及**某个基线目标时，才允许输出该目标的结论。\n"
+)
+
+# 正文与上下文块之间的分隔（两处共用：`build_user_prompt` 拼装 +
+# `context_builder` 算预算——算少了会超 `incremental_max_input_chars`）。
+BLOCK_SEPARATOR = "\n\n"
 
 
 @dataclass(frozen=True)
@@ -297,6 +341,7 @@ def build_prompt_prefix(
     *,
     baseline_brief: str = "",
     baseline_summary: str = "",
+    context_constraint: str = "",
 ) -> str:
     """Prompt 里「章节正文之前」的那一整段（AC-78 / AC-280 / AC-281）。
 
@@ -306,6 +351,7 @@ def build_prompt_prefix(
           → 判定硬约束（6 条，仅在有清单时）
           → ## 可对照的基线目标（共 N 条：功能 a / 功能点 b）
           → 清单
+          → 上下文使用约束（14 期 T223，仅在有上下文块时）
           → ## 章节：<title>
 
     **硬约束只在有清单时追加**：没有清单就没有「清单约束」可言，
@@ -313,6 +359,10 @@ def build_prompt_prefix(
 
     **规模摘要在段标题上、不在清单体里**：清单体有两组「逐字节相同」的冻结断言
     （12.6 / 12.7），表头放进去会全红；而表头描述的是整段清单，放标题更准。
+
+    **上下文约束是纯追加**（14 期 T223）：默认空串时本函数的输出与改造前
+    **逐字节一致**——`context_constraint` 非空时它插在清单段之后、
+    `## 章节：` 之前（上游 §5.4.2 约束 4：加在 `MATCH_CONSTRAINTS` 之后）。
 
     单独抽成函数是为了让 `engine` 的「超长截断」告警算得准——
     这段之前由引擎自己用几个 `len(...)` 拼，加入约束后会少算 300+ 字符。
@@ -324,6 +374,8 @@ def build_prompt_prefix(
         if baseline_summary:
             title += f"（{baseline_summary}）"
         prefix += f"\n\n{title}\n{baseline_brief}"
+    if context_constraint:
+        prefix += context_constraint
     prefix += f"\n\n## 章节：{chapter_title}\n"
     return prefix
 
@@ -335,22 +387,39 @@ def build_user_prompt(
     max_chars: int | None = None,
     baseline_brief: str = "",
     baseline_summary: str = "",
+    context_block: str = "",
+    context_constraint: str = "",
 ) -> str:
     """组装用户提示词；超长时只截断正文。
 
     前缀（模板正文 + 硬约束 + 基线清单 + 章节标题）保持不变，这样 AC-78 的
     「user 以模板 user_prompt 开头」在截断场景下依然成立。
+
+    **上下文块追加在正文之后**（14 期 T223，上游 §5.4.2 约束 1）：
+    前缀段落顺序逐字不动，既有冻结断言不受影响。
+
+    **`context_block` 为空 → 返回值与改造前逐字节一致**（上游 §5.4.2 约束 2）。
+
+    **`context_constraint` 与 `context_block` 联动**：
+    没有上下文块时**丢弃**约束段——否则 prompt 里会出现「有约束、没上下文」，
+    模型会以为有参考内容却找不到。
     """
+    effective_constraint = context_constraint if context_block else ""
     prefix = build_prompt_prefix(
         template,
         chapter.title,
         baseline_brief=baseline_brief,
         baseline_summary=baseline_summary,
+        context_constraint=effective_constraint,
     )
     if max_chars is None or len(prefix) + len(chapter.content) <= max_chars:
-        return f"{prefix}{chapter.content}"
-    remaining = max(0, max_chars - len(prefix))
-    return f"{prefix}{chapter.content[:remaining]}"
+        base = f"{prefix}{chapter.content}"
+    else:
+        remaining = max(0, max_chars - len(prefix))
+        base = f"{prefix}{chapter.content[:remaining]}"
+    if not context_block:
+        return base
+    return f"{base}{BLOCK_SEPARATOR}{context_block}"
 
 
 def baseline_index(
@@ -526,6 +595,9 @@ __all__ = [
     "BASELINE_BRIEF_MAX_RATIO",
     "BASELINE_BRIEF_MAX_RATIO_WITH_DESC",
     "BASELINE_BRIEF_MAX_RATIO_WITH_STRUCTURED",
+    "BLOCK_SEPARATOR",
+    "CONTEXT_CONSTRAINT",
+    "CONTEXT_HEADER",
     "MATCH_CONSTRAINTS",
     "OMITTED_NOTE_TEMPLATE",
     "STRUCTURED_LABELS",

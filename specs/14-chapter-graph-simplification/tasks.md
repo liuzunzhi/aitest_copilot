@@ -543,6 +543,7 @@ cd web; npm run build; npm run lint; cd ..
 | `app/incremental/context_builder.py` | 新建：`collect_context`（只读邻接一层）/ 首尾摘录 |
 | `app/incremental/context.py` | 改：`build_user_prompt` 追加 context block + `CONTEXT_CONSTRAINT` 常量 |
 | `app/incremental/engine.py` | 改：逐章组装上下文并传入 |
+| `app/incremental/service.py` | 改：`_stats` 收 `context_stats` → 落 `analysis.stats` |
 | `tests/incremental/test_context_builder.py` | 新建：AC-356 / AC-357 / AC-358 |
 
 **验证**
@@ -554,12 +555,46 @@ cd web; npm run build; npm run lint; cd ..
 
 **实跑核对点**
 
-- [ ] A→B→C 时 `R(A)` 只含 B
-- [ ] R 为空时 prompt 与改造前**逐字节一致**
-- [ ] 上下文块在正文之后，前缀顺序不变
-- [ ] `mentions_entity` 不产生上下文
-- [ ] 摘录 ≤1000 字，R ≤5 个；两个截断布尔分别正确
-- [ ] `incremental.context.enabled` 默认 `false`
+- [x] A→B→C 时 `R(A)` 只含 B
+      ← `test_ac_356_r_is_exactly_one_hop`（纯函数）+ `test_ac_356_http_only_direct_references_appear`（端到端）
+- [x] R 为空时 prompt 与改造前**逐字节一致**
+      ← `test_ac_357_empty_context_is_byte_identical`（oracle **自包含**：抄一份改造前的拼装逻辑，不复用被测代码的常量与函数）
+- [x] 上下文块在正文之后，前缀顺序不变
+      ← `test_ac_357_context_block_is_appended_after_body` / `test_ac_357_prefix_order_is_unchanged`
+- [x] `mentions_entity` 不产生上下文
+      ← `test_ac_356_mentions_entity_edge_produces_no_context` / `_excluded_even_when_configured`（**显式排除**，不依赖 `edge_types` 配置）
+- [x] 摘录 ≤1000 字，R ≤5 个；两个截断布尔分别正确
+      ← `test_ac_358_excerpt_respects_per_chapter_chars` / `_count_truncated_when_over_max_chapters` / `_budget_truncated_when_budget_insufficient` / `_both_truncations_can_be_true_together`
+- [x] `incremental.context.enabled` 默认 `false`
+      ← `test_ac_357_context_enabled_defaults_to_false`（红线 21）
+
+**T223 追加核对点**
+
+- [x] **自环剔除**（`A → A` 不产生上下文）
+      ← `test_ac_356_self_loop_is_excluded`
+- [x] **同一目标章节的多条边 → 去重且取最高置信度**
+      ← `test_ac_356_duplicate_targets_are_deduplicated_with_max_confidence`（**必须同时校验「去重」与「取最高」**——只断言条目数抓不住「取错了置信度」）
+- [x] **排序键 `(-confidence, seq)`**（置信度降序，同置信度按 seq 升序）
+      ← `test_ac_356_ordering_is_confidence_desc_then_seq_asc`
+- [x] **R 里指向的章节查不到 → 跳过并计数**（不报错）
+      ← `test_ac_356_missing_target_chapter_is_counted_and_skipped`
+- [x] **正文优先**（上下文预算 = min(总额 × 比例, 总额 − 前缀 − 正文 − 分隔)）
+      ← `test_context_budget_never_exceeds_available` / `test_context_budget_is_zero_when_body_already_fills_budget` / `test_context_budget_keeps_total_prompt_within_max_chars`
+- [x] **预算判定用渲染后的实际长度**（不手工累加）
+      ← `test_context_block_never_exceeds_budget`
+- [x] **上下文约束段与上下文块联动**（没块就不拼约束）
+      ← `test_ac_357_context_constraint_is_dropped_without_context_block`
+- [x] **上下文块显式标注来源**
+      ← `test_ac_357_context_block_declares_its_source`
+- [x] **R 中正文为空的章节 → 只保留标题行**
+      ← `test_ac_357_context_block_keeps_empty_excerpt_chapter_title`
+- [x] **配置非法 → 回落默认值**（不抛异常）
+      ← `test_context_config_falls_back_on_invalid_values`（`budget_ratio > 1` 也回落——否则会挤掉正文）
+- [x] **统计可见**（`context_enabled` / `context_chapters` / `context_count_truncated` / `context_budget_truncated` / `context_missing`）
+      ← `test_ac_358_http_stats_report_context_count` / `test_ac_357_http_stats_report_disabled_context`
+- [x] **默认关闭时 prompt 里没有上下文块**（默认路径）
+      ← `test_ac_357_http_context_is_absent_when_disabled`
+- [x] **零迁移**（4 个配置项存既有 `system_settings` 表，缺键回落默认）
 
 ---
 
@@ -787,6 +822,7 @@ T212 ──┬── T213 ── T214 ── T215
 | **T221 终审修复** | `pytest tests\documents\test_activate.py tests\incremental\test_analysis_snapshot_bind.py tests\incremental\test_auto_affected.py -v` + 变异测试 | 定向 **49 passed / 0 failed**（`test_activate` 12 + `test_analysis_snapshot_bind` 18 + `test_auto_affected` 19）；变异测试 **3 项全部抓红**：① 删掉 `snapshot.graph_snapshot_id = graph_snapshot.id` → `test_ac_54_activate_binds_graph_snapshot` **抓红**（`assert None is not None`）；② 删掉「版本必须属本项目」归属校验 → `test_degraded_when_trace_version_belongs_to_other_project` **抓红**（`baseline_graph_snapshot_id=473`，**实测把快照建到了别的项目名下**）；③ `auto_affected` 退回 `diffusion_count > 0` → `test_ac_367_auto_affected_flag_reports_switch_state` **抓红**（`assert False is True`）；三处修复后复跑 **49 passed** | 2026-12-08 |
 | T222-1 | `pytest tests\incremental\test_chapter_diff.py -v` + `tests\incremental` + `tests\common` + 变异测试 | 定向 **34 passed**；`tests/incremental` + `tests/common` **858 passed / 0 failed**（基线 822 **+36**）；变异测试 **9 项全部抓红**：① 「修改」误判为「未变」（最致命，漏判变更）→ **3 条红**；② 删「移动」判定分支 → **7 条红**；③ 删 `normalize` 空白折叠 → **10 条红**；④ 删「一个基线章节只匹配一次」保护 → **10 条红**；⑤ 正文匹配优先于路径匹配 → **9 条红**；⑥ `skipped_unchanged` 漏算 `moved` → **9 条红**；⑦ 开关非法值抛错而非回落 → **10 条红**；⑧ 标题编号正则改坏 → **12 条红**；⑨ `deleted` 章节漏输出 → **15 条红**；提交 `b1f680a`（**2 文件**未破红线） | 2026-12-09 |
 | T222-2 | `pytest tests\incremental\test_chapter_diff_flow.py -v` + `tests\incremental` + `tests\common` + 后端全量 + 变异测试 | 定向 **16 passed**（AC-355 跳过 / 强制全量 / 降级 / 实体兜底 / 同版本防御分支）；`tests/incremental` + `tests/common` **873 passed / 0 failed**（基线 858 **+15**）；后端全量 **2226 passed / 111 deselected / exit 0**（基线 2173 **+53**，串行；期间 `tests/llm/test_real_docs_e2e.py` 2 条**真实文档链路转红后修复**——见偏差 #77）；变异测试 **7 项全部抓红**：① diff 基准改回方案 D（实体溯源版本）→ **3 条红**（`analyzed > 0` 实测 `provider.calls == 0`）；② 去掉未变章节进 `chapter_ids` → **5 条红**；③ 未变章节标成 `affected` → **2 条红**；④ 去掉引擎跳过逻辑 → **5 条红**；⑤ `force_full` 不覆盖开关 → **3 条红**；⑥ 未变章节理由句说成「种子章节」→ **1 条红**；⑦ `diff_same_version` 恒 `False` → **2 条红**；提交 `4862cff`（**9 文件**，超红线已登记偏差 #74） | 2026-12-09 |
+| T223 | `pytest tests\incremental\test_context_builder.py -v` + `tests\incremental` + `tests\common` + 后端全量 + 变异测试 + 基线对照 | 定向 **38 passed**（AC-356 9 + AC-357 12 + AC-358 6 + 摘录 5 + 预算 5 + 配置 3 + HTTP 链路 5）；`tests\incremental` + `tests\common` **910 passed / 0 failed**（基线 873 **+37**）；后端全量 **2263 passed / 111 deselected / exit 0**（基线 2226 **+37**，串行；`failures="0" errors="0"`）；**基线对照**：`git stash` 后跑同一命令 → **2226 passed / 0 failed**，证明首轮那 3 条 `tests/automation/test_run_flow.py` 的 `SAVEPOINT does not exist` 是**存量 flaky**（同一套代码第二次跑全绿），非本期引入（见偏差 #94）；冻结断言 `test_baseline_brief` + `test_structured_prompt` + `test_prompt_constraints` + `test_baseline_description_context` **46 passed**；变异测试 **15 项全部抓红**（见下）；零迁移（4 个配置项存既有 `system_settings`）；`git diff -U0 app/incremental/context.py` 只有**新增可选参数 + 纯追加分支**，既有分支无改写（零改动清单第 5 条） | 2026-12-09 |
 
 ---
 
@@ -881,3 +917,12 @@ T212 ──┬── T213 ── T214 ── T215
 | 83 | **`system_settings` 的 60s 进程内缓存会跨用例污染** | `set_setting` 让缓存失效并写入新值，但**事务回滚不会让缓存回滚**——下一个用例读到的就是上一个用例留下的值。表现为「单跑通过、批量跑失败」。按 `test_graph_walk.py` / `test_auto_affected.py` 的既有口径加 `_clear_settings_cache` autouse 夹具（T222-1 与 T222-2 两个测试文件都加了） | 2026-12-09 |
 | 84 | **「基准 == 目标版本」分支改为**单元级**测试** | `_resolve_diff_base_version` 查的是 `version_no < target.version_no`，基准**永远不可能**等于目标版本；且 `version_no` 有唯一约束 `(document_id, version_no)`，HTTP 层**造不出**这个状态。但 `compute_diff` 是**公开函数**、`baseline_version_id` 是入参——将来若有别的调用方传错就会「拿自己跟自己比」，所以该分支**必须存在**。改为**直接调 `compute_diff`** 传目标版本 id 来测（不经过 HTTP） | 2026-12-09 |
 | 85 | **测试数据改成「同一文档的两个版本」（`add_version` 助手）** | diff 基准是「同文档的上一版本」，跨文档比不了（两个需求文档可能都有「1 概述」，跨文档比对会把它们判成「未变」→ 漏判变更）。新增 `helpers.add_version()`（复用已有文档加新版本，**默认 `status="archived"`**——同一文档只能有一个 active 版本，`uk_versions_active` 是生成列唯一键）。上一版 archived + 目标版本 active 正是「上传 v2 → v1 归档 → v2 激活」的真实形态 | 2026-12-09 |
+| 86 | **T223 的项目级开关没做，只做全局 `incremental.context.enabled`** | `PROGRESS.md` 写「按项目灰度开启再全量」，但 `system_settings` 是**全局**的，本期又不新增迁移（head 保持 0036）。**用户拍板**：只做全局开关，项目级留到下期。避免为了「灰度」新增 `projects.context_enabled` 列而打破「head=0036」的既有核对点 | 2026-12-09 |
+| 87 | **「正文优先」的预算竞争从 T224 提前到 T223 做** | 原计划 T223 只做纯追加（正文截断逻辑一行不动），但那样开关打开后总长会超 `incremental_max_input_chars`（上下文上限 25%），而且 T223→T224 要改同一段逻辑两次。**用户拍板** T223 一并做：上下文预算 = min(总额 × `budget_ratio`, 总额 − 前缀 − 正文 − 分隔)，正文完整优先 | 2026-12-09 |
+| 88 | **`mentions_entity` 的排除**不依赖 `edge_types` 配置，而是**显式排除** | 运营若把 `mentions_entity` 配进 `incremental.diffusion.edge_types`，靠配置过滤就漏了。而 T214 之前存在「带 `to_chapter_id` 的实体型脏边」——它们会被 `to_chapter_id IS NOT NULL` 放行，产生一个没有正文的上下文条目 | 2026-12-09 |
+| 89 | **上下文块长度按「渲染后的实际长度」判定**，不手工累加 | 手工累加与实际渲染差一个分隔符（`\n\n`）就会超预算，而超预算的后果是请求被服务端截断——模型看到半个 prompt，这类问题极难排查。改成装入后算一次 `len(render_context_block(...))` | 2026-12-09 |
+| 90 | **上下文约束段与上下文块**联动**（没块就不拼约束） | 否则 prompt 里会出现「有约束段、没上下文块」，模型会以为有参考内容却找不到。`build_user_prompt` 里用 `effective_constraint = context_constraint if context_block else ""` 收口 | 2026-12-09 |
+| 91 | **`CONTEXT_HEADER` / `BLOCK_SEPARATOR` 定义在 `context.py`**，`context_builder.py` 反向 import | 拼装与算预算必须用**同一份**常量——两处各写一份，算出来的长度会与实际拼出来的对不上。（`context_builder` → `context` 单向依赖，不构成环） | 2026-12-09 |
+| 92 | **「R 为空逐字节一致」的 oracle 自包含**（抄一份改造前的拼装逻辑） | 复用被测代码的 `MATCH_CONSTRAINTS` / `build_prompt_prefix` 就是「用被改接的代码验证被改接的代码」，恒为真的假用例。抄错的代价是这条用例永远红——但那正是它该有的表现 | 2026-12-09 |
+| 93 | **去重用例从「只断言条目数」改成「断言整个顺序列表」** | 变异测试发现：M4（去重改取 last）**未被抓红**——dict key 天然唯一，条目数恒为 1，无论取 max 还是取 last 都一样。改成构造「高置信度在前」的两条边 + 断言顺序 `[B, C]`，M4 才转红 | 2026-12-09 |
+| 94 | **首轮后端全量出现 3 条 `tests/automation/test_run_flow.py` 的 `SAVEPOINT does not exist`，第二轮全绿** | **存量 flaky，非本期引入**。证据：① `git stash` 掉本期全部改动后跑同一命令 → **2226 passed / 0 failed**（无这 3 条红）；② 带上本期改动**再跑一次** → **2263 passed / 0 failed**；③ 这 3 条红落在 `tests/automation` 模块，与本期改动的 `app/incremental` 无调用关系；④ 单跑 `tests\automation\test_run_flow.py` → **20 passed**。根因是 `automation/service.py` 的「逐资产 commit」与 `db` 夹具的 savepoint 事务在**跨模块长跑**下的偶发冲突（`join_transaction_mode="create_savepoint"`），属既有基建问题。本期**不修**（超出 T223 范围），登记在此供后续处理 | 2026-12-09 |

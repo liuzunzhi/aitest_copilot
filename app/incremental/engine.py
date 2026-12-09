@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 from app.common.config import get_settings
 from app.common.errors import LLMCallFailed, LLMOutputInvalid
 from app.incremental.context import (
+    CONTEXT_CONSTRAINT,
     BaselineTarget,
     baseline_index,
     baseline_summary,
@@ -36,6 +37,13 @@ from app.incremental.context import (
     build_user_prompt,
     render_baseline_brief,
 )
+from app.incremental.context_builder import (
+    collect_context,
+    context_budget,
+    load_adjacency,
+    load_context_config,
+)
+from app.incremental.graph_walk import WalkEdge
 from app.llm.json_utils import parse_llm_json
 from app.llm.provider import LLMProvider
 from app.llm.schemas import LLMRequest
@@ -162,6 +170,10 @@ class PassResult:
     failed_chapters: list[dict[str, Any]] = field(default_factory=list)
     # 14 期 T222：因未变（正文没变）而**没送 AI** 的章节数。
     skipped_unchanged: int = 0
+    # 14 期 T223：上下文相关的汇总统计（`context_chapters` /
+    # `context_count_truncated` / `context_budget_truncated` / `context_missing`）。
+    # **整次分析共用一份**（逐章统计累加在这里），不是每章一份。
+    context_stats: dict[str, Any] = field(default_factory=dict)
 
     @property
     def all_failed(self) -> bool:
@@ -304,6 +316,7 @@ def _process_chapter(
     max_chars: int,
     baseline_brief: str = "",
     baseline_target_summary: str = "",
+    context_block: str = "",
 ) -> ChapterResult:
     """单章节：调模型 → 解析 → 分类。
 
@@ -314,17 +327,24 @@ def _process_chapter(
     改造前是「单章失败即整体失败」——真实环境实测里，模型偶尔对某一章
     输出格式崩塌，不该让其余几十章的成果一起陪葬。
     「全都失败」仍算整次失败（由 `PassResult.all_failed` 判定）。
+
+    **14 期 T223：上下文块**由调用方算好传进来（`context_block`）——
+    引擎只负责「把它拼到正文之后」。上下文是**别的章节**的内容，
+    绝不能混进正文（模型会把它当成本章节的内容判定）。
     """
     system = build_system_prompt(template)
     # 前缀长度必须与 `build_user_prompt` 的口径一致（含硬约束与清单）——
     # 12.10 期起硬约束占了 300+ 字符，仍用几个 len() 手工拼会少算，
     # 导致「明明没截断却打 WARN」这种假告警。
+    # 14 期 T223：上下文约束段与上下文块**联动**（有块才有约束），
+    # 所以这里也按「有块才加约束」的口径算。
     prefix_len = len(
         build_prompt_prefix(
             template,
             chapter.title,
             baseline_brief=baseline_brief,
             baseline_summary=baseline_target_summary,
+            context_constraint=CONTEXT_CONSTRAINT if context_block else "",
         )
     )
     if prefix_len + len(chapter.content) > max_chars:
@@ -340,6 +360,8 @@ def _process_chapter(
         max_chars=max_chars,
         baseline_brief=baseline_brief,
         baseline_summary=baseline_target_summary,
+        context_block=context_block,
+        context_constraint=CONTEXT_CONSTRAINT,
     )
 
     try:
@@ -524,6 +546,15 @@ def run_first_pass(
 
     **跳过的章节不进 `chapters`**：`PassResult.chapters` 只含真正跑过的章节。
     `chapter_count` 仍是「版本总章节数」（既有语义不变）。
+
+    **14 期 T223：1 跳上下文**。
+
+    邻接表**整次分析只建一次**（一条 SQL 读快照 + 一次过滤），
+    不是每章一次——每章一次就是 N+1。
+
+    **默认关闭**（`incremental.context.enabled` 默认 `false`）：
+    开关关掉时 `adjacency` 为空、`context_block` 为空串，
+    prompt 与改造前**逐字节一致**。
     """
     chapters = load_chapters(session, analysis.document_version_id)
     chapter_count = len(chapters)
@@ -535,11 +566,30 @@ def run_first_pass(
     baseline_brief = render_baseline_brief(index, max_chars=max_chars)
     baseline_target_summary = baseline_summary(index)
 
+    # ---- 14 期 T223：上下文（默认关闭 → 全部走「无上下文」路径） ----
+    context_config = load_context_config(session)
+    adjacency: dict[int, list[WalkEdge]] = {}
+    chapters_by_id: dict[int, DocumentChapter] = {}
+    if context_config.enabled:
+        adjacency = load_adjacency(
+            session, snapshot_id=analysis.target_graph_snapshot_id
+        )
+        chapters_by_id = {chapter.id: chapter for chapter in chapters}
+
     conclusions: list[PendingConclusion] = []
     discarded: list[dict[str, Any]] = []
     processed: list[DocumentChapter] = []
     failed_chapters: list[dict[str, Any]] = []
     skipped_unchanged = 0
+    context_totals = {
+        # **开关状态也进统计**：否则「开关关着」与「开关开着但没找到引用章节」
+        # 在统计上长得一模一样（都是 0），排查时无从下手。
+        "context_enabled": bool(context_config.enabled),
+        "context_chapters": 0,
+        "context_count_truncated": 0,
+        "context_budget_truncated": 0,
+        "context_missing": 0,
+    }
 
     for chapter in chapters:
         if chapter.char_count == 0:
@@ -548,6 +598,41 @@ def run_first_pass(
         if chapter.id in unchanged_chapter_ids:
             skipped_unchanged += 1
             continue
+        context_block = ""
+        if context_config.enabled:
+            # **前缀长度按「含上下文约束段」算**：约束段与上下文块联动，
+            # 但预算计算在拼装之前——宁可算少，也不能算多（超预算会被截断）。
+            prefix_len = len(
+                build_prompt_prefix(
+                    template,
+                    chapter.title,
+                    baseline_brief=baseline_brief,
+                    baseline_summary=baseline_target_summary,
+                    context_constraint=CONTEXT_CONSTRAINT,
+                )
+            )
+            budget = context_budget(
+                max_chars=max_chars,
+                prefix_len=prefix_len,
+                body_len=len(chapter.content),
+                config=context_config,
+            )
+            context_result = collect_context(
+                adjacency,
+                chapter,
+                chapters_by_id,
+                context_config,
+                budget=budget,
+            )
+            context_block = context_result.block
+            context_totals["context_chapters"] += len(context_result.items)
+            context_totals["context_count_truncated"] += int(
+                context_result.count_truncated
+            )
+            context_totals["context_budget_truncated"] += int(
+                context_result.budget_truncated
+            )
+            context_totals["context_missing"] += context_result.missing
         result = _process_chapter(
             chapter=chapter,
             template=template,
@@ -557,6 +642,7 @@ def run_first_pass(
             max_chars=max_chars,
             baseline_brief=baseline_brief,
             baseline_target_summary=baseline_target_summary,
+            context_block=context_block,
         )
         conclusions.extend(result.conclusions)
         discarded.extend(result.discarded)
@@ -580,6 +666,7 @@ def run_first_pass(
         discarded=discarded,
         failed_chapters=failed_chapters,
         skipped_unchanged=skipped_unchanged,
+        context_stats=context_totals,
     )
 
 
