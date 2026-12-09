@@ -56,11 +56,13 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.common.graph_snapshot import load_snapshot_edges
@@ -68,6 +70,7 @@ from app.common.settings import get_setting
 from app.incremental.context import BLOCK_SEPARATOR, CONTEXT_HEADER
 from app.incremental.diffusion_config import load_diffusion_config
 from app.incremental.graph_walk import WalkEdge, build_adjacency
+from app.models.baseline import BaselineFeaturePoint, BaselineFunction
 from app.models.document import DocumentChapter
 
 logger = logging.getLogger(__name__)
@@ -93,6 +96,38 @@ EXCERPT_SEPARATOR = "\n……\n"
 
 # 实体型边：目标是**实体**不是章节，没有正文可摘。
 ENTITY_LINK_TYPE = "mentions_entity"
+
+# 全角 ASCII 标点 → 半角。**只统一有 ASCII 对应物的那些**：
+# 中文特有的 `。` `《》` `「」` 不动——它们不是「全半角」问题，
+# 换成 ASCII 反而会改变中文正文的语义。
+# 与 `chapter_diff.py` 的同名映射**同一份口径**（测试锁定两者行为一致）。
+_FULLWIDTH_PUNCTUATION = str.maketrans(
+    {
+        "！": "!",
+        "％": "%",
+        "（": "(",
+        "）": ")",
+        "＊": "*",
+        "＋": "+",
+        "，": ",",
+        "－": "-",
+        "．": ".",
+        "／": "/",
+        "：": ":",
+        "；": ";",
+        "＜": "<",
+        "＝": "=",
+        "＞": ">",
+        "？": "?",
+        "［": "[",
+        "］": "]",
+        "｛": "{",
+        "｝": "}",
+        "｜": "|",
+        "～": "~",
+        "　": " ",
+    }
+)
 
 
 # ---------------------------------------------------------------- 数据结构
@@ -134,18 +169,48 @@ class ContextResult:
     | `items` | 实际装入的上下文章节（**整章进、整章出**，不做半章裁剪） |
     | `count_truncated` | R 的章节数超 `max_chapters` → 截数量 |
     | `budget_truncated` | 装入的上下文超预算 → 截预算 |
+    | `dropped` | R 非空但**一个都没装上**（预算为 0）→ 上下文完全没进去 |
     | `missing` | R 里指向的章节在目标版本查不到（被删 / 不在） |
     | `block` | 渲染好的上下文块（`items` 为空时是空串） |
 
     **`count_truncated` 与 `budget_truncated` 可同时为真**（AC-358）：
     先按数量取前 N，再按预算逐个装入——两道闸门各管各的。
+
+    **`dropped` 与 `budget_truncated` 是两个层级**（AC-360）：
+
+    | | `budget_truncated` | `dropped` |
+    |---|---|---|
+    | 含义 | 装了一部分 | **一个都没装上** |
+    | 触发 | 预算只够装前 k 章 | R 非空但预算 = 0 |
+
+    「上下文完全没进去」比「装不全」是更严重的降级——
+    模型对跨章依赖一无所知，所以单独一个标记。
     """
 
     items: tuple[ContextChapter, ...] = ()
     count_truncated: bool = False
     budget_truncated: bool = False
+    dropped: bool = False
     missing: int = 0
     block: str = ""
+
+
+@dataclass(frozen=True)
+class EntityTrace:
+    """一个基线实体的溯源信息。
+
+    | 字段 | 含义 |
+    |---|---|
+    | `source_chapter_id` | 溯源章节（`None` = 手工建的实体，没有归属） |
+    | `name` | 实体名 |
+
+    **`source_chapter_id` 是串味判定的核心依据**：它回答
+    「这个实体**属于**哪一章」。基线实体的溯源章节取「第一次出现它的章节」
+    （`app/baselines/derive.py`），所以 S 与 B 都提到的实体，溯源章节是 **S**。
+    """
+
+    source_chapter_id: int | None
+    name: str
 
 
 @dataclass(frozen=True)
@@ -305,6 +370,61 @@ def load_adjacency(
         return {}
     edges = load_snapshot_edges(session, snapshot_id)
     return build_adjacency(edges, load_diffusion_config(session))
+
+
+def load_entity_traces(
+    session: Session, *, project_id: int
+) -> dict[tuple[str, int], EntityTrace]:
+    """项目里全部 active 基线实体的溯源信息：`(target_type, target_id) → EntityTrace`。
+
+    **结构化查询，不靠字符串匹配**：基线实体有 `source_chapter_id`（溯源章节），
+    查它就能确定实体**属于**哪一章——这是**确定的事实**，
+    不需要猜「这段文字是不是实体名」。
+
+    **为什么不按「正文里出现过」收集**（上游 §5.4.6 的校验层 B 的字面做法）：
+    那会把上下文摘录里出现的**任意**基线实体名都收进来，模型只要判了
+    同名的另一个目标就可能被误杀。溯源章节是确定的归属，零误伤。
+
+    **只收 active 的**：归档实体不参与判定（与 `baseline_index` 同口径）。
+
+    **整次分析查一次**，不在每章循环里查——按章过滤在 Python 侧做
+    （`trace.source_chapter_id ∈ R`），避免 N+1。
+    """
+    traces: dict[tuple[str, int], EntityTrace] = {}
+
+    functions = session.execute(
+        select(
+            BaselineFunction.id,
+            BaselineFunction.name,
+            BaselineFunction.source_chapter_id,
+        ).where(
+            BaselineFunction.project_id == project_id,
+            BaselineFunction.status == "active",
+        )
+    ).all()
+    for function_id, name, source_chapter_id in functions:
+        traces[("function", function_id)] = EntityTrace(
+            source_chapter_id=source_chapter_id,
+            name=name,
+        )
+
+    points = session.execute(
+        select(
+            BaselineFeaturePoint.id,
+            BaselineFeaturePoint.name,
+            BaselineFeaturePoint.source_chapter_id,
+        ).where(
+            BaselineFeaturePoint.project_id == project_id,
+            BaselineFeaturePoint.status == "active",
+        )
+    ).all()
+    for point_id, name, source_chapter_id in points:
+        traces[("feature_point", point_id)] = EntityTrace(
+            source_chapter_id=source_chapter_id,
+            name=name,
+        )
+
+    return traces
 
 
 # ---------------------------------------------------------------- 摘录
@@ -510,13 +630,100 @@ def collect_context(
             break
         items.append(item)
 
+    # 「上下文完全没进去」：R 非空，但预算为 0（正文已占满额度）。
+    # **与 `budget_truncated` 分开**：后者是「装不全」，这个是「一点没装」。
+    dropped = bool(candidates) and not items
+
     return ContextResult(
         items=tuple(items),
         count_truncated=count_truncated,
         budget_truncated=budget_truncated,
+        dropped=dropped,
         missing=missing,
         block=render_context_block(items),
     )
+
+
+# ---------------------------------------------------------------- 串味校验
+
+
+def normalize_name(text: str) -> str:
+    """实体名归一（串味判定用）。
+
+    **复用 `chapter_diff.normalize` 的口径**（折叠空白 + 全半角标点统一）：
+    模型输出的名字与库里的名字常有全半角 / 空格差异，不归一会漏判。
+
+    **不复用 `chapter_diff` 的实现而是重写一份**——跨模块 import 私有函数
+    是耦合；这里只借它的**口径**，测试锁定两者对同一字符串的结果一致。
+    """
+    if not text:
+        return ""
+    return re.sub(r"\s+", " ", text.translate(_FULLWIDTH_PUNCTUATION)).strip()
+
+
+def detect_leak(
+    *,
+    target_type: str,
+    target_id: int,
+    s_content: str,
+    s_baseline_names: frozenset[str],
+    entity_traces: Mapping[tuple[str, int], EntityTrace],
+    ctx_chapter_ids: frozenset[int],
+) -> bool:
+    """这条结论是不是「串味」（把上下文章节的变更安到了本章头上）。
+
+    **串味的真实形态**（与上游 §5.4.6 的描述不同，记下来免得后人以为写错了）：
+
+    上游假设模型会输出 `target_name`，于是校验「名字命中上下文标题 / 上下文实体名」。
+    但我们的第一遍模型**只能输出 `target_id`**（名字由服务端按 id 现查），
+    所以「章节标题串味」在我们链路里**不存在**——模型没有渠道输出名字，
+    它只能输出 id，而 id 要么在基线索引里（合法目标），要么不在（已被越界丢弃）。
+
+    **我们真正要防的是「id 合法，但归属章节错了」**：
+
+        R 里的章节 B 提到基线实体「文件传输列表」
+          → 模型判了那个 id → id 在基线索引里 → 过得了越界判定
+          → 结论落库，但它其实是「B 的变更」，被安到了 S 上
+
+    **三条同时成立才算串味，缺一不可**：
+
+    | # | 条件 | 理由 |
+    |---|---|---|
+    | ① | 该实体的溯源章节 ∈ `ctx_chapter_ids` | 它确实来自上下文 |
+    | ② | 该实体名**不在 S 正文里** | S 提到了它 → S 对它有话说，不是串味 |
+    | ③ | 该实体**不在 S 的基线目标名集合里** | 它是 S 的合法目标 → 不是串味 |
+
+    **② 与 ③ 就是上游的两个豁免**，只是判据落在我们的数据模型上。
+
+    **③ 的集合必须是「S 自己的实体」，不能是全项目的实体**：
+    全项目的基线目标名集合包含**每一个**实体——用它做豁免等于
+    「所有实体都豁免」，整个校验形同虚设（第一版就是这么写的，
+    变异测试前就被端到端用例抓出来了）。
+    正确的集合是「溯源章节 == S 的那些实体」。
+
+    **① 与 ③ 在结构上互斥**（S ∉ R）：所以 ③ 是一道**安全网**——
+    万一 ① 将来改成字符串匹配（上游的字面做法），③ 仍然拦得住
+    「同名但属于 S 的基线目标」这一类误杀。
+
+    **纯函数**：不碰 session、不读数据库。
+    """
+    trace = entity_traces.get((target_type, target_id))
+    if trace is None:
+        # 该实体在项目里查不到（归档 / 手工建）→ 不判串味
+        return False
+    # ① 该实体必须来自上下文章节
+    if trace.source_chapter_id not in ctx_chapter_ids:
+        return False
+    normalized = normalize_name(trace.name)
+    if not normalized:
+        return False
+    # ② 豁免：S 正文里提到过它 → S 对它有话说，不是串味
+    if normalized in normalize_name(s_content):
+        return False
+    # ③ 豁免：它是 S 的合法基线目标（可能只是描述变了）→ 不是串味
+    if normalized in s_baseline_names:
+        return False
+    return True
 
 
 __all__ = [
@@ -532,10 +739,14 @@ __all__ = [
     "ContextChapter",
     "ContextConfig",
     "ContextResult",
+    "EntityTrace",
     "collect_context",
     "context_budget",
+    "detect_leak",
     "excerpt_text",
     "load_adjacency",
     "load_context_config",
+    "load_entity_traces",
+    "normalize_name",
     "render_context_block",
 ]

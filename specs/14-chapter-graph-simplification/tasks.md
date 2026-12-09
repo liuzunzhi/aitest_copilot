@@ -602,11 +602,25 @@ cd web; npm run build; npm run lint; cd ..
 
 **前置**：T223
 
+> **正文优先的预算部分已在 T223 一并做完**（偏差 #87，用户拍板）。
+> T224 实际只剩：**串味校验** + **`context_dropped` 标记**。
+
+> **串味在我们的链路里是另一种形态**（与上游 §5.4.6 的描述不同）：
+>
+> 上游假设模型输出 `target_name`，于是校验「名字命中上下文标题 / 上下文实体名」。
+> 但我们的第一遍模型**只能输出 `target_id`**（名字由服务端按 id 现查），
+> 所以「章节标题串味」在我们链路里**不存在**——模型没有渠道输出名字。
+>
+> 我们真正要防的是**「id 合法，但归属章节错了」**：
+> 模型判了「R 章节里的基线实体」那个 id → 它过得了越界判定（AC-79），
+> 却把 B 的变更安到了 S 上。判据是实体的**溯源章节**（`source_chapter_id`），
+> **不是字符串匹配**。
+
 **产出**
 
 | 文件 | 动作 |
 |---|---|
-| `app/incremental/context_builder.py` | 改：`detect_leak` + 预算分配（正文优先） |
+| `app/incremental/context_builder.py` | 改：`detect_leak` + `normalize_name` + `EntityTrace` + `load_entity_traces` + `context_dropped` |
 | `app/incremental/engine.py` | 改：接入校验与统计 |
 | `tests/incremental/test_context_builder.py` | 改：AC-359 / AC-360 |
 
@@ -618,12 +632,48 @@ cd web; npm run build; npm run lint; cd ..
 
 **实跑核对点**
 
-- [ ] 上下文标题被当结论 → 丢弃 + `context_leak` +1
-- [ ] 上下文独有实体名被当结论 → 丢弃
-- [ ] 同名但属于 S 基线目标 → **保留**（不误杀）
-- [ ] 同名且在 S 正文出现过 → **保留**
-- [ ] 超预算先砍上下文，`context_dropped=true`，正文完整
-- [ ] 变异测试：去掉「S 正文未出现」条件 → 合法目标用例转红
+- [x] **上下文独有实体被当结论 → 丢弃 + `context_leak` +1**
+      ← `test_ac_359_leak_detected_when_entity_traced_to_context_chapter`（纯函数）
+      + `test_ac_359_http_leak_is_dropped_and_counted`（端到端，**真的造出 `source_chapter_id` 指向上下文章节的实体**）
+- [x] **同名但属于 S 基线目标 → 保留**（豁免条件③，不误杀）
+      ← `test_ac_359_exemption_entity_is_s_own_baseline_target`
+- [x] **同名且在 S 正文出现过 → 保留**（豁免条件②，不误杀）
+      ← `test_ac_359_exemption_s_content_mentions_the_entity`
+- [x] **超预算 → `context_dropped=true`，正文完整**
+      ← `test_ac_360_context_dropped_when_budget_is_zero` / `_is_false_when_something_fits` / `_is_false_when_r_is_empty`
+- [x] **变异测试：去掉「S 正文未出现」条件 → 合法目标用例转红**
+      ← M2（豁免条件②失效）**抓红**；M3（豁免条件③失效）**抓红**；
+        M7（豁免集合误用全项目实体）**抓红**
+- [x] **上游的「上下文标题被当结论」在我们的链路里不适用**（模型输出不了名字）
+      ← **不做**（不是漏做）：第一遍模型只输出 `target_id`，
+        名字由服务端按 id 现查——标题串味在这条链路上无法发生
+- [x] **丢弃码是独立的**（`INCREMENTAL_CONTEXT_LEAK`），与「越界 / 无关 / 引文编造」可区分
+      ← `test_context_leak_drop_code_is_stable_literal`（断言**字面量**，
+        不用常量自身——否则改常量用例永远绿，变异 M8 已抓出这个坑）
+
+**T224 追加核对点**
+
+- [x] **条件①：溯源章节 ∈ R**（不在 R 里的实体不判）
+      ← `test_ac_359_entity_not_in_context_is_not_leak` /
+        `test_ac_359_entity_trace_outside_context_chapter_is_not_leak`
+- [x] **溯源章节是 S 自己的实体 → 天然不判**（不误杀的主力防线）
+      ← `test_ac_359_entity_traced_to_s_own_chapter_is_not_leak`
+- [x] **豁免集合必须是「S 自己的实体」**，不能用全项目（否则每个实体都豁免 → 校验形同虚设）
+      ← `test_ac_359_s_baseline_names_must_not_cover_all_entities`
+      （**第一版就是这么写错的**，端到端用例当场抓出）
+- [x] **实体名为空 → 不判**（无可判定信息）
+      ← `test_ac_359_entity_with_empty_name_is_not_leak`
+- [x] **名字归一与 `chapter_diff.normalize` 同一口径**（全半角 + 空白折叠）
+      ← `test_normalize_name_matches_chapter_diff_normalize`
+- [x] **判定位置在越界判定之后、落库之前**（12.10 期判定顺序零变化，红线）
+      ← `git diff -U0 app/incremental/engine.py` 删除行**只有 1 行**（import 扩容）
+- [x] **串味结论不转草稿**（串味是误判，不是「发现了新实体」）
+      ← 校验插在 `label_type == "new"` 分支**之后**，草稿分支不经过它
+- [x] **`context_leak` / `context_dropped` 进 `stats`**（可观测）
+      ← `test_ac_359_http_leak_is_dropped_and_counted` /
+        `test_ac_360_http_stats_report_context_dropped`
+- [x] **实体溯源整次分析查一次**（按章过滤在 Python 侧做，避免 N+1）
+- [x] 零迁移
 
 ---
 
@@ -823,6 +873,7 @@ T212 ──┬── T213 ── T214 ── T215
 | T222-1 | `pytest tests\incremental\test_chapter_diff.py -v` + `tests\incremental` + `tests\common` + 变异测试 | 定向 **34 passed**；`tests/incremental` + `tests/common` **858 passed / 0 failed**（基线 822 **+36**）；变异测试 **9 项全部抓红**：① 「修改」误判为「未变」（最致命，漏判变更）→ **3 条红**；② 删「移动」判定分支 → **7 条红**；③ 删 `normalize` 空白折叠 → **10 条红**；④ 删「一个基线章节只匹配一次」保护 → **10 条红**；⑤ 正文匹配优先于路径匹配 → **9 条红**；⑥ `skipped_unchanged` 漏算 `moved` → **9 条红**；⑦ 开关非法值抛错而非回落 → **10 条红**；⑧ 标题编号正则改坏 → **12 条红**；⑨ `deleted` 章节漏输出 → **15 条红**；提交 `b1f680a`（**2 文件**未破红线） | 2026-12-09 |
 | T222-2 | `pytest tests\incremental\test_chapter_diff_flow.py -v` + `tests\incremental` + `tests\common` + 后端全量 + 变异测试 | 定向 **16 passed**（AC-355 跳过 / 强制全量 / 降级 / 实体兜底 / 同版本防御分支）；`tests/incremental` + `tests/common` **873 passed / 0 failed**（基线 858 **+15**）；后端全量 **2226 passed / 111 deselected / exit 0**（基线 2173 **+53**，串行；期间 `tests/llm/test_real_docs_e2e.py` 2 条**真实文档链路转红后修复**——见偏差 #77）；变异测试 **7 项全部抓红**：① diff 基准改回方案 D（实体溯源版本）→ **3 条红**（`analyzed > 0` 实测 `provider.calls == 0`）；② 去掉未变章节进 `chapter_ids` → **5 条红**；③ 未变章节标成 `affected` → **2 条红**；④ 去掉引擎跳过逻辑 → **5 条红**；⑤ `force_full` 不覆盖开关 → **3 条红**；⑥ 未变章节理由句说成「种子章节」→ **1 条红**；⑦ `diff_same_version` 恒 `False` → **2 条红**；提交 `4862cff`（**9 文件**，超红线已登记偏差 #74） | 2026-12-09 |
 | T223 | `pytest tests\incremental\test_context_builder.py -v` + `tests\incremental` + `tests\common` + 后端全量 + 变异测试 + 基线对照 | 定向 **38 passed**（AC-356 9 + AC-357 12 + AC-358 6 + 摘录 5 + 预算 5 + 配置 3 + HTTP 链路 5）；`tests\incremental` + `tests\common` **910 passed / 0 failed**（基线 873 **+37**）；后端全量 **2263 passed / 111 deselected / exit 0**（基线 2226 **+37**，串行；`failures="0" errors="0"`）；**基线对照**：`git stash` 后跑同一命令 → **2226 passed / 0 failed**，证明首轮那 3 条 `tests/automation/test_run_flow.py` 的 `SAVEPOINT does not exist` 是**存量 flaky**（同一套代码第二次跑全绿），非本期引入（见偏差 #94）；冻结断言 `test_baseline_brief` + `test_structured_prompt` + `test_prompt_constraints` + `test_baseline_description_context` **46 passed**；变异测试 **15 项全部抓红**（见下）；零迁移（4 个配置项存既有 `system_settings`）；`git diff -U0 app/incremental/context.py` 只有**新增可选参数 + 纯追加分支**，既有分支无改写（零改动清单第 5 条） | 2026-12-09 |
+| T224 | `pytest tests\incremental\test_context_builder.py -v` + `tests\incremental` + `tests\common` + 后端全量 + 变异测试 | 定向 **54 passed**（T223 37 + T224 17）；`tests\incremental` + `tests\common` **928 passed / 0 failed**（基线 910 **+18**）；后端全量 **2280 passed / 111 deselected / exit 0**（基线 2263 **+17**，串行；`failures="0" errors="0"`）；变异测试 **12 项全部抓红**：① 条件①「溯源章节 ∈ R」失效 → **抓红**；② 豁免条件②「S 正文未出现」失效 → **抓红**；③ 豁免条件③「S 的合法目标」失效 → **抓红**；④ 整条判定恒 `False` → **抓红**；⑤ 空实体名直接判串味 → **抓红**；⑥ 引擎不调校验 → **抓红**；⑦ 豁免集合误用全项目实体 → **抓红**；⑧ 丢弃码字面量改错 → **抓红**（首轮**未抓红**，补了字面量断言后转红）；⑨ `context_leak` 不计数 → **抓红**；⑩ `context_dropped` 恒 `False` → **抓红**；⑪ `context_dropped` 判成「R 非空」 → **抓红**；⑫ 名字归一不做空白折叠 → **抓红**；红线 11 核对（`git diff -U0 app/incremental/engine.py` 删除行**只有 1 行**：import 扩容，既有判定逻辑零改写）；红线 12 核对（`context.hops` 零命中）；零迁移（head 保持 `0036`）；**3 文件**未破红线 | 2026-12-09 |
 
 ---
 
@@ -926,3 +977,10 @@ T212 ──┬── T213 ── T214 ── T215
 | 92 | **「R 为空逐字节一致」的 oracle 自包含**（抄一份改造前的拼装逻辑） | 复用被测代码的 `MATCH_CONSTRAINTS` / `build_prompt_prefix` 就是「用被改接的代码验证被改接的代码」，恒为真的假用例。抄错的代价是这条用例永远红——但那正是它该有的表现 | 2026-12-09 |
 | 93 | **去重用例从「只断言条目数」改成「断言整个顺序列表」** | 变异测试发现：M4（去重改取 last）**未被抓红**——dict key 天然唯一，条目数恒为 1，无论取 max 还是取 last 都一样。改成构造「高置信度在前」的两条边 + 断言顺序 `[B, C]`，M4 才转红 | 2026-12-09 |
 | 94 | **首轮后端全量出现 3 条 `tests/automation/test_run_flow.py` 的 `SAVEPOINT does not exist`，第二轮全绿** | **存量 flaky，非本期引入**。证据：① `git stash` 掉本期全部改动后跑同一命令 → **2226 passed / 0 failed**（无这 3 条红）；② 带上本期改动**再跑一次** → **2263 passed / 0 failed**；③ 这 3 条红落在 `tests/automation` 模块，与本期改动的 `app/incremental` 无调用关系；④ 单跑 `tests\automation\test_run_flow.py` → **20 passed**。根因是 `automation/service.py` 的「逐资产 commit」与 `db` 夹具的 savepoint 事务在**跨模块长跑**下的偶发冲突（`join_transaction_mode="create_savepoint"`），属既有基建问题。本期**不修**（超出 T223 范围），登记在此供后续处理 | 2026-12-09 |
+| 95 | **T224 的串味形态与上游不同**：只判「id 合法但归属章节错了」，**不做**上游的「章节标题串味」 | 上游假设模型输出 `target_name`，但我们的第一遍模型**只能输出 `target_id`**（名字由服务端按 id 现查）——模型没有渠道输出名字，「标题串味」在这条链路上**无法发生**。真正要防的是：模型判了「R 章节里的基线实体」那个 id → 过得了越界判定（AC-79）→ 却把 B 的变更安到了 S 上 | 2026-12-09 |
+| 96 | **串味判据用实体的 `source_chapter_id`，不用字符串匹配** | 上游 §5.4.6 的校验层 B 收「上下文正文里出现过的基线实体名」，靠字符串猜实体 → 模型只要判了同名的另一个目标就可能被误杀。`source_chapter_id` 是**确定的归属事实**，零误杀。**代价**：手工建的实体（溯源为 NULL）不参与判定——但它们本来就没有章节归属，无法判定串味 | 2026-12-09 |
+| 97 | **豁免集合用「S 自己的实体」，不是全项目基线目标名** | **第一版写错了**（用了全项目基线目标名做豁免集合）→ 每个实体都豁免 → 串味校验形同虚设。端到端用例当场抓出（`assert 'INCREMENTAL_CONTEXT_LEAK' in []`）。修正后豁免集合 = 「溯源章节 == S 的那些实体」。已加防回归断言 `test_ac_359_s_baseline_names_must_not_cover_all_entities` | 2026-12-09 |
+| 98 | **`context_dropped` 定义为「R 非空但一个都没装上」** | 上游原文是「上下文挤掉正文时记 `context_dropped=true`」，但 T223 的正文优先实现里**正文永远完整**（预算从「总额 − 前缀 − 正文」出，正文不参与竞争），所以「挤掉正文」这个状态**在当前架构下不会发生**。按用户拍板定义为「R 非空但预算为 0」——有实际信息量（「本章完全没有上下文」），且与 `budget_truncated`（「装了但装不全」）分层 | 2026-12-09 |
+| 99 | **新增丢弃码 `INCREMENTAL_CONTEXT_LEAK`（独立原因码）** | 串味与「越界」「无关」「引文编造」是四种不同的失败原因，用户看 `stats.discarded[]` 时必须能区分——否则「模型被上下文干扰了」这件事在统计上不可见。**字面量固定**并有专门断言（不用常量自身比对，否则改常量用例永远绿——变异 M8 已抓出这个坑） | 2026-12-09 |
+| 100 | **串味校验插在 `label_type == "new"` 分支之后** | 串味是「误判」，不是「发现了新实体」——串味的结论**不转草稿**（草稿会进人工评审队列，污染它）。插在草稿分支之后既满足这个语义，又不动 12.10 期的判定顺序（红线） | 2026-12-09 |
+| 101 | **实体溯源整次分析查一次**，按章过滤在 Python 侧做 | 每章查一次就是 N+1（章节数 × 2 张表）。项目里 active 实体数量有限，一次全查 + Python 侧按 `source_chapter_id ∈ R` 过滤，成本恒定 | 2026-12-09 |

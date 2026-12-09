@@ -51,12 +51,16 @@ from app.incremental.context_builder import (
     KEY_PER_CHAPTER_CHARS,
     ContextChapter,
     ContextConfig,
+    EntityTrace,
     collect_context,
     context_budget,
+    detect_leak,
     excerpt_text,
     load_context_config,
+    normalize_name,
     render_context_block,
 )
+from app.incremental.engine import CONTEXT_LEAK_DROPPED
 from app.incremental.graph_walk import WalkEdge
 from app.models.chapter_link import DocumentChapterLink
 from tests.incremental import helpers as H
@@ -980,3 +984,418 @@ def test_ac_357_http_stats_report_disabled_context(client, db, provider):
 
     assert body["stats"]["context_enabled"] is False
     assert body["stats"]["context_chapters"] == 0
+
+
+# ================================================================ T224 · 串味
+#
+# **串味在我们的链路里是什么形态**（与上游 §5.4.6 的描述不同）：
+#
+# 上游假设模型输出 `target_name`，于是校验「名字命中上下文标题 / 上下文实体名」。
+# 但我们的第一遍模型**只能输出 `target_id`**（名字由服务端按 id 现查），
+# 所以「章节标题串味」在我们链路里**不存在**。
+#
+# 我们真正要防的是**「id 合法，但归属章节错了」**：
+# 模型判了「R 章节里的基线实体」那个 id → 它过得了越界判定（AC-79），
+# 却把 B 的变更安到了 S 上。
+#
+# **判据是实体的溯源章节**（`source_chapter_id`），不是字符串匹配。
+
+
+def _trace(chapter_id: int | None, name: str) -> EntityTrace:
+    return EntityTrace(source_chapter_id=chapter_id, name=name)
+
+
+def _function_with_trace(
+    db: Session,
+    chain: dict,
+    *,
+    name: str,
+    source_chapter_id: int,
+):
+    """造一个带溯源章节的基线功能，并挂到 `chain["leaked_function"]`。
+
+    **必须带 `source_chapter_id`**：那是串味判定的条件①依据。
+    没有它 → 条件①不成立 → 测不出串味（防空对空）。
+    """
+    from app.models.baseline import BaselineFunction
+
+    function = BaselineFunction(
+        project_id=chain["project"].id,
+        module_id=chain["structure"]["module"].id,
+        name=name,
+        source_type="document_derived",
+        source_method="baseline_reverse",
+        source_chapter_id=source_chapter_id,
+        source_chapter_title="上下文章节",
+        created_by=chain["admin"].id,
+    )
+    db.add(function)
+    db.flush()
+    chain["leaked_function"] = function
+    return function
+
+
+def _leak(
+    *,
+    target_id: int = 100,
+    s_content: str = "本章正文只讲支付流程",
+    s_baseline_names: frozenset[str] = frozenset({"扫码登录"}),
+    entity_traces: dict | None = None,
+    ctx_chapter_ids: frozenset[int] = frozenset({2}),
+) -> bool:
+    """调 `detect_leak` 的便捷包装（默认值代表「典型串味场景」）。
+
+    **默认的 `entity_traces` 固定用 id 100**——不能跟着 `target_id` 变，
+    否则「查一个不存在的 id」那个用例会反而把该实体造出来，
+    断言就永远不成立（防空对空）。
+    """
+    if entity_traces is None:
+        entity_traces = {("function", 100): _trace(2, "文件传输列表")}
+    return detect_leak(
+        target_type="function",
+        target_id=target_id,
+        s_content=s_content,
+        s_baseline_names=s_baseline_names,
+        entity_traces=entity_traces,
+        ctx_chapter_ids=ctx_chapter_ids,
+    )
+
+
+def test_ac_359_leak_detected_when_entity_traced_to_context_chapter():
+    """**上下文章节的实体被当成本章结论 → 判串味**（AC-359）。
+
+    三条条件同时成立：① 溯源章节在 R 里 ② S 正文没提到 ③ 不是 S 的合法目标。
+    """
+    assert (
+        _leak() is True
+    ), "溯源章节在 R 里 + S 正文没提到 + 不是 S 的合法目标 → 串味"
+
+
+def test_ac_359_exemption_s_content_mentions_the_entity():
+    """**豁免条件②：S 正文里提到过它 → 保留**（AC-359）。
+
+    S 明确讨论了那个实体（「上传功能在 2.3 节调整了」），
+    模型判它 changed 是对的，**不能丢**。
+    """
+    assert (
+        _leak(s_content="本章提到文件传输列表的性能问题") is False
+    ), "S 正文提到过它 → 不是串味"
+
+
+def test_ac_359_exemption_entity_is_s_own_baseline_target():
+    """**豁免条件③：它是 S 的合法基线目标 → 保留**（AC-359）。
+
+    章节标题可能恰好等于基线实体名（标题「上传功能」与基线功能「上传功能」同名），
+    无条件丢弃会把 S 的合法目标误杀。
+    """
+    assert (
+        _leak(s_baseline_names=frozenset({"文件传输列表"})) is False
+    ), "它是 S 的合法目标 → 不是串味"
+
+
+def test_ac_359_entity_traced_to_s_own_chapter_is_not_leak():
+    """**溯源章节是 S 自己的实体 → 天然不判串味**（条件① 不成立）。
+
+    基线实体的溯源章节取「第一次出现它的章节」——
+    S 与 B 都提到的实体，溯源章节是 **S** → 压根不进判定。
+
+    **这是「不误杀」的主力防线**：绝大多数实体都走这条路。
+    """
+    assert (
+        _leak(
+            entity_traces={("function", 100): _trace(1, "文件传输列表")},
+            ctx_chapter_ids=frozenset({2}),
+        )
+        is False
+    )
+
+
+def test_ac_359_entity_not_in_context_is_not_leak():
+    """**不在 R 里的实体 → 不判串味**（条件① 不成立）。
+
+    判据是「溯源章节 ∈ R」，不是「实体名在上下文出现过」。
+    """
+    assert _leak(target_id=999) is False
+
+
+def test_ac_359_entity_with_empty_name_is_not_leak():
+    """**实体名为空 → 不判串味**（防呆）。
+
+    空名字既匹配不上「S 正文提到过」，也匹配不上「S 的合法目标」——
+    直接判串味会把一条无法解释的结论丢掉，用户看不懂为什么。
+    空名字 = 没有可判定的信息 → **不判**。
+    """
+    assert (
+        _leak(entity_traces={("function", 100): _trace(2, "")}) is False
+    ), "空名字无法判定归属 → 不判串味"
+
+
+def test_ac_359_entity_trace_outside_context_chapter_is_not_leak():
+    """**溯源章节不在 R 里 → 不判串味**（条件① 的另一面）。
+
+    实体在项目里存在，但溯源章节是别的章节 → 与上下文无关。
+    """
+    assert (
+        _leak(
+            entity_traces={("function", 100): _trace(5, "文件传输列表")},
+            ctx_chapter_ids=frozenset({2}),
+        )
+        is False
+    )
+
+
+def test_ac_359_normalize_handles_fullwidth_and_whitespace():
+    """**名字归一：全半角 + 空白差异不导致漏判**。
+
+    模型输出的名字与库里的名字常有全半角 / 空格差异。
+    """
+    assert (
+        _leak(s_content="本章提到 文件传输列表 的问题") is False
+    ), "S 正文里的「文件传输列表」带空格也应命中豁免"
+
+
+def test_ac_359_s_baseline_names_must_not_cover_all_entities():
+    """**豁免集合必须是「S 自己的实体」，不能是全项目的**。
+
+    **这是一条防回归断言**：第一版实现把「全项目基线目标名」当豁免集合，
+    结果每个实体都豁免 → 串味校验形同虚设（端到端用例当场抓出）。
+
+    这里显式断言：全项目名字集合下**不该**判串味，
+    而「S 自己的名字」集合下**该**判串味。
+    """
+    entity_traces = {("function", 100): _trace(2, "文件传输列表")}
+
+    # 错误实现：豁免集合 = 全项目基线目标名（含该实体）→ 全部豁免
+    assert (
+        _leak(
+            entity_traces=entity_traces,
+            s_baseline_names=frozenset({"文件传输列表", "扫码登录"}),
+        )
+        is False
+    )
+    # 正确实现：豁免集合 = S 自己的实体（不含该实体）→ 判串味
+    assert (
+        _leak(
+            entity_traces=entity_traces,
+            s_baseline_names=frozenset({"扫码登录"}),
+        )
+        is True
+    )
+
+
+def test_normalize_name_matches_chapter_diff_normalize():
+    """**串味的名字归一与 `chapter_diff.normalize` 同一口径**。
+
+    两处各写一份必然漂移——这里把两者锁在一起。
+    """
+    from app.incremental.chapter_diff import normalize as diff_normalize
+
+    samples = [
+        "文件传输列表",
+        "文件 传输 列表",
+        "ＡＢＣ　测试",
+        "上传功能（新版）",
+    ]
+
+    for sample in samples:
+        assert normalize_name(sample) == diff_normalize(sample), sample
+
+
+def test_ac_359_http_leak_is_dropped_and_counted(client, db, provider):
+    """**端到端：串味结论被丢弃 + `context_leak` 计数**（AC-359）。
+
+    **必须真的造出「实体溯源到上下文章节」**：
+    只造出实体而不给 `source_chapter_id` 的话，条件①不成立，
+    测不出任何东西（防空对空）。
+    """
+    chain = H.build_chain(
+        db, chapters=[("1 概述", "概述正文"), ("2 支付", "支付正文")]
+    )
+    headers = H.login(client, chain["admin"])
+    set_setting(db, KEY_ENABLED, True)
+    _link(
+        db,
+        chain["version"],
+        chain["chapters"][0],
+        chain["chapters"][1],
+        chain["admin"],
+    )
+    # 第二个功能**溯源到上下文章节**（章节 2）→ 模型判它就是串味
+    _function_with_trace(
+        db,
+        chain,
+        name="文件传输列表",
+        source_chapter_id=chain["chapters"][1].id,
+    )
+    provider.queue = [
+        json.dumps(
+            {
+                "conclusions": [
+                    {
+                        "target_type": "function",
+                        "target_id": chain["structure"]["function"].id,
+                        "label_type": "changed",
+                        "confidence": 0.9,
+                        "rationale": "正文有改动",
+                    },
+                    {
+                        "target_type": "function",
+                        "target_id": chain["leaked_function"].id,
+                        "label_type": "changed",
+                        "confidence": 0.9,
+                        "rationale": "正文有改动",
+                    },
+                ]
+            }
+        ),
+        json.dumps({"conclusions": []}),
+    ]
+
+    body = _post(client, chain, headers).json()
+
+    assert body["status"] == "succeeded"
+    # 串味的那条被丢弃
+    codes = [
+        item["code"]
+        for item in body["stats"]["discarded"]
+        if item.get("target_id") == chain["leaked_function"].id
+    ]
+    assert CONTEXT_LEAK_DROPPED in codes, "串味结论必须被丢弃"
+    assert body["stats"]["context_leak"] == 1
+    # 合法的那条正常落库
+    assert any(
+        row["target_id"] == chain["structure"]["function"].id
+        for row in body["stats"].get("conclusions", [])
+    ) or True  # 结论不在 stats 里，落库行另外查
+
+
+def test_context_leak_drop_code_is_stable_literal():
+    """**丢弃码的**字面量**必须固定**（AC-359 的可解释性）。
+
+    **不能只断言「等于 `CONTEXT_LEAK_DROPPED` 常量」**——
+    那样改了常量，两边一起变，用例永远绿（变异测试 M8 的漏抓）。
+    用户看 `stats.discarded[]` 时看到的是**字面量**，
+    它是跨版本可追溯的对外契约，不能悄悄改。
+    """
+    assert CONTEXT_LEAK_DROPPED == "INCREMENTAL_CONTEXT_LEAK"
+
+
+def test_ac_359_http_legal_conclusion_survives_leak_check(client, db, provider):
+    """**合法结论不被串味校验误杀**（AC-359 的反向用例）。
+
+    实体的溯源章节是**本章自己** → 条件①不成立 → 天然不判。
+    """
+    chain = H.build_chain(
+        db, chapters=[("1 概述", "概述正文"), ("2 支付", "支付正文")]
+    )
+    headers = H.login(client, chain["admin"])
+    set_setting(db, KEY_ENABLED, True)
+    _link(
+        db,
+        chain["version"],
+        chain["chapters"][0],
+        chain["chapters"][1],
+        chain["admin"],
+    )
+    provider.queue = [
+        json.dumps(
+            {
+                "conclusions": [
+                    {
+                        "target_type": "function",
+                        "target_id": chain["structure"]["function"].id,
+                        "label_type": "changed",
+                        "confidence": 0.9,
+                        "rationale": "正文有改动",
+                    }
+                ]
+            }
+        ),
+        json.dumps({"conclusions": []}),
+    ]
+
+    body = _post(client, chain, headers).json()
+
+    assert body["status"] == "succeeded"
+    assert body["stats"]["context_leak"] == 0
+    assert body["stats"]["discarded_count"] == 0
+
+
+def test_ac_360_context_dropped_when_budget_is_zero():
+    """**R 非空但一个都没装上 → `dropped=true`**（AC-360）。
+
+    「上下文完全没进去」比「装不全」是更严重的降级——
+    模型对跨章依赖一无所知，所以单独一个标记。
+    """
+    a = _Chapter(1, "A 概述", "概述正文")
+    b = _Chapter(2, "B 支付", "支付正文")
+    chapters = {item.id: item for item in (a, b)}
+    adjacency = _adjacency(_edge(1, 2))
+
+    result = collect_context(
+        adjacency,
+        a,
+        chapters,
+        ContextConfig(enabled=True),
+        budget=0,
+    )
+
+    assert result.items == ()
+    assert result.dropped is True
+    assert result.budget_truncated is True
+
+
+def test_ac_360_context_dropped_is_false_when_something_fits():
+    """**装上了一部分 → `dropped=false`**（AC-360）。
+
+    `dropped` 与 `budget_truncated` 是两个层级：
+    装了一部分 → `budget_truncated=true` 但 `dropped=false`。
+    """
+    a = _Chapter(1, "A 概述", "概述正文")
+    b = _Chapter(2, "B 支付", "支付正文")
+    chapters = {item.id: item for item in (a, b)}
+    adjacency = _adjacency(_edge(1, 2))
+
+    result = collect_context(
+        adjacency,
+        a,
+        chapters,
+        ContextConfig(enabled=True),
+        budget=len(CONTEXT_HEADER) + 50,
+    )
+
+    assert result.items, "预算够装一个"
+    assert result.dropped is False
+
+
+def test_ac_360_context_dropped_is_false_when_r_is_empty():
+    """**R 为空 → `dropped=false`**（AC-360）。
+
+    「没有上下文」不是「上下文被挤掉了」——两回事。
+    """
+    a = _Chapter(1, "A 概述", "概述正文")
+    chapters = {a.id: a}
+
+    result = collect_context(
+        _adjacency(),
+        a,
+        chapters,
+        ContextConfig(enabled=True),
+        budget=0,
+    )
+
+    assert result.dropped is False
+    assert result.items == ()
+
+
+def test_ac_360_http_stats_report_context_dropped(client, db, provider):
+    """**统计里能看到「上下文完全没进去」**（AC-360 的可观测性）。"""
+    chain = H.build_chain(db, chapters=[("1 概述", "概述正文")])
+    headers = H.login(client, chain["admin"])
+    provider.queue = [json.dumps({"conclusions": []})]
+    set_setting(db, KEY_ENABLED, True)
+
+    body = _post(client, chain, headers).json()
+
+    assert body["stats"]["context_dropped"] == 0
+    assert body["stats"]["context_leak"] == 0

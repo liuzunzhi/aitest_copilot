@@ -14,10 +14,22 @@
   再改成异步重试。
 - 单条结论分类：越界 → `INCREMENTAL_TARGET_OUT_OF_BASELINE`；
   `label_type='new'` → 转成草稿（13 期 T191，不再丢弃）；其余待落库。
+
+**14 期 T224：串味校验**（AC-359）。
+
+上下文是**别的章节**的内容，模型可能把上下文里的实体当成本章的结论。
+我们的第一遍模型**只能输出 `target_id`**（名字由服务端按 id 现查），
+所以上游的「章节标题串味」在我们链路里不存在——真正要防的是
+**「id 合法，但归属章节错了」**：模型判了「R 章节里的基线实体」那个 id，
+它过得了越界判定，却把 B 的变更安到了 S 上。
+
+判定放在**越界判定之后、落库之前**（12.10 期的判定顺序不动，红线）。
+丢弃的原因码是独立的 `INCREMENTAL_CONTEXT_LEAK`——用户看统计时必须能
+区分「串味」与「越界」「无关」「引文编造」。
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
@@ -38,10 +50,14 @@ from app.incremental.context import (
     render_baseline_brief,
 )
 from app.incremental.context_builder import (
+    EntityTrace,
     collect_context,
     context_budget,
+    detect_leak,
     load_adjacency,
     load_context_config,
+    load_entity_traces,
+    normalize_name,
 )
 from app.incremental.graph_walk import WalkEdge
 from app.llm.json_utils import parse_llm_json
@@ -102,6 +118,13 @@ _RELATION_VALUES = ("related", *_UNRELATED_RELATIONS)
 
 # 模型可能返回 new（第二遍才允许），这里先放行解析，再统一丢弃
 _ALLOWED_LABELS = ("new", *CONCLUSION_LABEL_TYPES)
+
+# 14 期 T224：串味丢弃码（AC-359）。
+#
+# **必须是独立的原因码**：串味与「越界」「无关」「引文编造」是四种不同的
+# 失败原因，用户看 `stats.discarded[]` 时必须能区分——否则「模型被上下文
+# 干扰了」这件事在统计上不可见。
+CONTEXT_LEAK_DROPPED = "INCREMENTAL_CONTEXT_LEAK"
 
 
 @dataclass
@@ -317,6 +340,9 @@ def _process_chapter(
     baseline_brief: str = "",
     baseline_target_summary: str = "",
     context_block: str = "",
+    ctx_entity_traces: Mapping[tuple[str, int], EntityTrace] | None = None,
+    ctx_chapter_ids: frozenset[int] = frozenset(),
+    s_baseline_names: frozenset[str] = frozenset(),
 ) -> ChapterResult:
     """单章节：调模型 → 解析 → 分类。
 
@@ -331,6 +357,20 @@ def _process_chapter(
     **14 期 T223：上下文块**由调用方算好传进来（`context_block`）——
     引擎只负责「把它拼到正文之后」。上下文是**别的章节**的内容，
     绝不能混进正文（模型会把它当成本章节的内容判定）。
+
+    **14 期 T224：串味校验**的四个输入：
+
+    | 参数 | 含义 |
+    |---|---|
+    | `ctx_entity_traces` | 项目里全部 active 基线实体的溯源信息 |
+    | `ctx_chapter_ids` | **实际装进 prompt 的**上下文章节 id 集合（条件①） |
+    | `s_baseline_names` | **S 自己**的基线目标名集合（**豁免条件③**） |
+    | `chapter.content` | S 的正文（**豁免条件②**） |
+
+    **`ctx_entity_traces` 为空 → 整个串味校验跳过**：没有上下文就没有串味。
+
+    **`s_baseline_names` 必须是「S 自己的实体」**：
+    用全项目的基线目标名会让每个实体都豁免，校验形同虚设。
     """
     system = build_system_prompt(template)
     # 前缀长度必须与 `build_user_prompt` 的口径一致（含硬约束与清单）——
@@ -504,6 +544,41 @@ def _process_chapter(
             )
             continue
 
+        # 14 期 T224：串味校验（AC-359）。
+        #
+        # **位置在 `_guard_code` 之后、落库之前**：
+        # - 放更早（越界判定前）会**改变 12.10 期的判定顺序**（红线不动）；
+        # - 放落库后就看不到「为什么这条没进来」——`discarded` 是可解释性的载体。
+        #
+        # **只判「id 合法但归属章节错了」**：模型只能输出 `target_id`，
+        # 输出不了名字，所以上游的「章节标题串味」在我们链路里不存在。
+        if ctx_entity_traces and detect_leak(
+            target_type=target_type,
+            target_id=target_id,
+            s_content=chapter.content,
+            s_baseline_names=s_baseline_names,
+            entity_traces=ctx_entity_traces,
+            ctx_chapter_ids=ctx_chapter_ids,
+        ):
+            logger.warning(
+                "章节 %s「%s」丢弃串味结论：目标 %s#%s 来自上下文引用章节",
+                chapter.id,
+                chapter.title,
+                target_type,
+                target_id,
+            )
+            result.discarded.append(
+                {
+                    "chapter_id": chapter.id,
+                    "chapter_title": chapter.title,
+                    "target_type": target_type,
+                    "target_id": target_id,
+                    "label_type": label_type,
+                    "code": CONTEXT_LEAK_DROPPED,
+                }
+            )
+            continue
+
         result.conclusions.append(
             PendingConclusion(
                 chapter_id=chapter.id,
@@ -570,11 +645,15 @@ def run_first_pass(
     context_config = load_context_config(session)
     adjacency: dict[int, list[WalkEdge]] = {}
     chapters_by_id: dict[int, DocumentChapter] = {}
+    # 14 期 T224：项目里全部 active 基线实体的溯源信息（**整次分析查一次**）。
+    # 按章过滤在 Python 侧做，避免每章一次查询（N+1）。
+    entity_traces: dict[tuple[str, int], EntityTrace] = {}
     if context_config.enabled:
         adjacency = load_adjacency(
             session, snapshot_id=analysis.target_graph_snapshot_id
         )
         chapters_by_id = {chapter.id: chapter for chapter in chapters}
+        entity_traces = load_entity_traces(session, project_id=analysis.project_id)
 
     conclusions: list[PendingConclusion] = []
     discarded: list[dict[str, Any]] = []
@@ -588,7 +667,10 @@ def run_first_pass(
         "context_chapters": 0,
         "context_count_truncated": 0,
         "context_budget_truncated": 0,
+        "context_dropped": 0,
         "context_missing": 0,
+        # 14 期 T224：被串味校验丢弃的结论条数。
+        "context_leak": 0,
     }
 
     for chapter in chapters:
@@ -599,6 +681,12 @@ def run_first_pass(
             skipped_unchanged += 1
             continue
         context_block = ""
+        ctx_entity_traces: dict[tuple[str, int], EntityTrace] = {}
+        ctx_chapter_ids: frozenset[int] = frozenset()
+        # 豁免条件③：**S 自己**的基线目标名集合（溯源章节 == S）。
+        # **不能用全项目的基线目标名**——那等于「所有实体都豁免」，
+        # 整个串味校验形同虚设。
+        s_baseline_names: frozenset[str] = frozenset()
         if context_config.enabled:
             # **前缀长度按「含上下文约束段」算**：约束段与上下文块联动，
             # 但预算计算在拼装之前——宁可算少，也不能算多（超预算会被截断）。
@@ -632,7 +720,28 @@ def run_first_pass(
             context_totals["context_budget_truncated"] += int(
                 context_result.budget_truncated
             )
+            context_totals["context_dropped"] += int(context_result.dropped)
             context_totals["context_missing"] += context_result.missing
+            # **串味校验的上下文实体**：只取**实际装进 prompt 的**那些章节
+            # ——模型没看到的章节不可能引发串味。
+            if context_result.items:
+                ctx_chapter_ids = frozenset(
+                    item.chapter_id for item in context_result.items
+                )
+                ctx_entity_traces = {
+                    key: trace
+                    for key, trace in entity_traces.items()
+                    if trace.source_chapter_id in ctx_chapter_ids
+                }
+                # 豁免条件③：**S 自己**的基线目标名（溯源章节 == S 的章节）。
+                # **注意不能用全项目的基线目标名**——那会让每个实体都豁免。
+                # 从**全量** `entity_traces` 取：S 不在 R 里，
+                # 所以 S 自己的实体不在 `ctx_entity_traces` 中。
+                s_baseline_names = frozenset(
+                    normalize_name(trace.name)
+                    for trace in entity_traces.values()
+                    if trace.source_chapter_id == chapter.id
+                )
         result = _process_chapter(
             chapter=chapter,
             template=template,
@@ -643,10 +752,16 @@ def run_first_pass(
             baseline_brief=baseline_brief,
             baseline_target_summary=baseline_target_summary,
             context_block=context_block,
+            ctx_entity_traces=ctx_entity_traces,
+            ctx_chapter_ids=ctx_chapter_ids,
+            s_baseline_names=s_baseline_names,
         )
         conclusions.extend(result.conclusions)
         discarded.extend(result.discarded)
         processed.append(chapter)
+        context_totals["context_leak"] += sum(
+            1 for item in result.discarded if item.get("code") == CONTEXT_LEAK_DROPPED
+        )
         if result.failed:
             failed_chapters.append(
                 {
@@ -672,6 +787,7 @@ def run_first_pass(
 
 __all__ = [
     "ChapterResult",
+    "CONTEXT_LEAK_DROPPED",
     "EVIDENCE_INVALID",
     "INVALID_ITEM_DROPPED",
     "NEGATION_MARKERS",
