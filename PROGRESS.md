@@ -7,7 +7,8 @@
 - **代码路径**：`D:\aitest_copilot`
 - **需求/Spec 路径**：仓库内 `specs/`（与代码同一代码库）
   - 模块目录：`01-auth` / `02-projects` / `03-documents` / `04-baseline` / `05-incremental-analysis`
-  - **验证约定**：`specs/验证约定.md`
+  - **验证约定**：`specs/验证约定.md`（执行时的**铁律**：DoD / 全量命令 / 迁移改写 / 校验脚本 / 丢弃类逻辑 / Playwright 约定）
+  - **前台核对记录**：`specs/前台核对记录.md`（各期**历史**前台核对点与截图存档）
 
 ## 2. 项目整体进度
 
