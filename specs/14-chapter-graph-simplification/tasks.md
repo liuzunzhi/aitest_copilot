@@ -464,36 +464,77 @@ cd web; npm run build; npm run lint; cd ..
 
 **前置**：T221
 
+> **拆成两步交付**（偏差 #74）：T222-1（纯 diff 逻辑 + 判定，✅ `b1f680a`）→
+> **T222-2（接线 + 统计 + 种子兜底，本次）**。原产出表 5 个文件，
+> 实际需要动 **8 个**（含 `impact.py` 的实体兜底、`schemas.py` 的 `force_full`），
+> 超「单 Task ≤5」红线。
+
 **产出**
 
-| 文件 | 动作 |
-|---|---|
-| `app/incremental/chapter_diff.py` | 新建：`normalize` / `content_hash` / `diff_chapters` |
-| `app/incremental/engine.py` | 改：`run_first_pass` 接受 diff 过滤；未变章节不调模型 |
-| `app/incremental/service.py` | 改：接线 diff 与统计 |
-| `app/incremental/router.py` | 改：`force_full` 参数 |
-| `tests/incremental/test_chapter_diff.py` | 新建：AC-354 / AC-355 |
+| 文件 | 动作 | 归属 |
+|---|---|---|
+| `app/incremental/chapter_diff.py` | 新建：`normalize` / `body_hash` / `content_hash` / `title_path` / `diff_chapters` / `diff_summary` / `compute_diff` / `load_skip_unchanged` | T222-1 ✅ / T222-2 追加 IO 入口 |
+| `app/incremental/engine.py` | 改：`run_first_pass` 接受 diff 过滤；未变章节不调模型 | T222-2 |
+| `app/incremental/service.py` | 改：接线 diff 与统计 + `_resolve_diff_base_version` | T222-2 |
+| `app/incremental/schemas.py` | 改：`AnalysisCreate.force_full`（**不是 `router.py`**——见偏差 #75） | T222-2 |
+| `app/incremental/impact.py` | 改：`resolve_entities` 加 `unchanged_chapter_ids` → 未变章节走通道 B 兜底 | T222-2（偏差 #76） |
+| `app/incremental/impact_router.py` | 改：从 `stats` 取未变章节 id 传给引擎 | T222-2 |
+| `tests/incremental/test_chapter_diff.py` | 新建：AC-354 | T222-1 ✅ |
+| `tests/incremental/test_chapter_diff_flow.py` | 新建：AC-355 | T222-2 |
+| `tests/incremental/helpers.py` | 改：`IMPACT` 常量 + `analysis_payload` 支持 `force_full` | T222-2 |
 
 **验证**
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest tests\incremental\test_chapter_diff.py -v
-.\.venv\Scripts\python.exe -m pytest tests\incremental -v
+.\.venv\Scripts\python.exe -m pytest tests\incremental\test_chapter_diff.py tests\incremental\test_chapter_diff_flow.py -v
+.\.venv\Scripts\python.exe -m pytest tests\incremental tests\common -v
 ```
 
 **实跑核对点**
 
-- [ ] 六类判定（新增 / 删除 / 修改 / 未变 / 移动未变 / 移动且变）正确
-- [ ] 未变章节零模型调用，`skipped_unchanged` 计数正确
-- [ ] `force_full=true` 时全部章节送 AI
-- [ ] 未变章节不沿用上轮 `changed` / `affected`
-- [ ] 既有第一遍用例全绿
+- [x] 六类判定（新增 / 删除 / 修改 / 未变 / 移动未变 / 移动且变）正确
+      ← T222-1（`test_ac_354_*`，**六类全可达**用例防「某分支永远进不去」）
+- [x] 未变章节零模型调用，`skipped_unchanged` 计数正确
+      ← T222-2（`test_ac_355_unchanged_chapter_makes_zero_model_calls` 等 3 条）
+- [x] `force_full=true` 时全部章节送 AI
+      ← T222-2（`test_ac_355_force_full_sends_all_chapters` 等 3 条）
+- [x] 未变章节不沿用上轮 `changed` / `affected`
+      ← T222-2（`test_ac_355_unchanged_chapter_does_not_inherit_previous_changed_label`）
+- [x] 既有第一遍用例全绿 ← T222-2（`tests/incremental` + `tests/common` **873 passed**）
+
+**T222-2 追加核对点**
+
+- [x] **未变章节的实体不消失**（走通道 B，标签 `unchanged`）
+      ← `test_ac_355_unchanged_chapter_entities_still_in_impact_list`
+- [x] **未变章节不是种子**（不主动向下游传播）
+      ← `test_ac_355_unchanged_chapter_is_not_a_seed`
+- [x] 未变章节的理由句**不说「种子章节」**（它不是变更源）
+      ← `test_ac_355_unchanged_chapter_rationale_is_specific`
+- [x] **基准版本 == 目标版本** → 全部判未变 + `diff_same_version=true` + 零调用
+      ← `test_ac_355_same_version_marks_all_unchanged_and_skips`（**单元级**：HTTP 层造不出该状态，见偏差 #84）
+- [x] 同一版 + `force_full=true` → 全部送 AI（兜底生效）
+      ← `test_ac_355_same_version_force_full_still_sends_all`
+- [x] **无上一版 → 降级**：`diff_degraded=true` + 全量送 AI（不阻断分析）
+      ← `test_ac_355_degraded_when_no_previous_version`
+- [x] **上一版在别的文档 → 降级**（跨文档比不了，会漏判变更）
+      ← `test_ac_355_degraded_when_previous_version_in_other_document`
+- [x] 开关关掉 → 全量送 AI；`force_full` 与开关**两条路径都能关掉跳过**
+      ← `test_ac_355_switch_off_sends_all_chapters` / `_force_full_overrides_switch`
+- [x] `ai_chapters`（diff 认为该送）与 `ai_chapters_actual`（实际送）**分列**
+      ← `test_ac_355_force_full_still_records_diff`
+- [x] 零迁移（未变章节 id 存既有 `stats` JSON 列）
 
 ---
 
 ### T223 · 1 跳上下文：R 集合 + 摘录 + prompt 追加
 
 **前置**：T221
+
+> **T223 的上下文来源与 T222 的 diff 基准是同一套「上一版」概念**：
+> 上下文取的是「目标版本的引用图」，而引用图快照在 T221 已绑在分析记录上
+> （`target_graph_snapshot_id`）。**注意**：T223 的「R 集合」= 从**本章**
+> 出发经引用图能到达的章节（**下游**），不是 T222 的「上一版」（**时间维度**），
+> 两者不是一回事，别混。
 
 **产出**
 
@@ -744,6 +785,8 @@ T212 ──┬── T213 ── T214 ── T215
 | T221-2 | `pytest tests\incremental\test_analysis_snapshot_bind.py -v` + `tests\incremental` 全量 + `tests\documents` + 后端全量 + 变异测试 | 定向 **17 passed**（AC-352 6 + AC-353 6 + 方案 D 降级 3 + 表结构 2）；`tests\incremental` **689 passed / 0 failed**（基线 672 **+17**）；`tests\documents` **77 passed / 0 failed**；后端全量 **2151 passed / 111 deselected / exit 0**（串行；基线 2134 **+17**）；变异测试 **6 项全部抓红**：① 空图判定 `edge_count == 0` 改坏 → **抓红 2 条**；② hash 比对改成**跨版本**（拿目标版本活图比）→ **抓红 1 条**；③ 多版本时「挑一个」而非降级 → **抓红 1 条**；④ `structure_json` 为 NULL 时回退成「查全项目实体」→ **首轮漏抓**（项目里没实体时两边都是 `None`），补「项目里确有带溯源实体」的前提后 **抓红 1 条**；⑤ 两个绑定列互换 → **抓红 11 条**；⑥ 补建后不回填 `baseline_snapshots.graph_snapshot_id` → **抓红 1 条**；红线核对：`service.py` 内无 `deque`/`while frontier`/`bfs`/`max_hops`/`weight`/`decay`/`propagation`；零迁移（`0036` 未动）；提交 `96223f3`（**2 文件**未破红线） | 2026-12-08 |
 | T221-3 | `pytest tests\incremental\test_auto_affected.py -v` + `tests\incremental` + `tests\common` + 后端全量 + 变异测试 | 定向 **18 passed**（渠道 C 命中 4 + 开关 4 + 合并去重 4 + 生命周期 6）；`tests\incremental` + `tests\common` **822 passed / 0 failed**（基线 803 **+19**，分两个提交各验一次：`0aa5d40` 后 803、`d228c53` 后 822）；后端全量 **2173 passed / 111 deselected / exit 0**（串行；基线 2151 **+22**）；变异测试 **7 项**：① 通道 B/C 不分（全走 `fallback`）→ **抓红 9 条**；② 忽略 `auto_affected` 开关（写死 `True`）→ **抓红 2 条**；③ 不写 `baseline.label.apply` 审计 → **抓红 1 条**；④ 合并去重在 `changed` 分支重复 append → **抓红 1 条**；⑤ 优先级比较方向取反 → **抓红 3 条**（首轮用「先到先得」实现时该变测**全绿**——生产路径永远是裁决在前，反方向在接口层走不到，改成优先级比较后转红）；⑥ 渠道 C 过滤放宽成 `diffusion + fallback` → **首轮漏抓**，补 `test_ac_367_fallback_channel_entities_are_not_auto_affected` 后 **抓红 1 条**；⑦ 空结果/计数断言变异另验；红线核对：`apply.py` 零改动、零迁移；提交 `0aa5d40`（4 文件）+ `d228c53`（4 文件），各自独立跑绿 | 2026-12-08 |
 | **T221 终审修复** | `pytest tests\documents\test_activate.py tests\incremental\test_analysis_snapshot_bind.py tests\incremental\test_auto_affected.py -v` + 变异测试 | 定向 **49 passed / 0 failed**（`test_activate` 12 + `test_analysis_snapshot_bind` 18 + `test_auto_affected` 19）；变异测试 **3 项全部抓红**：① 删掉 `snapshot.graph_snapshot_id = graph_snapshot.id` → `test_ac_54_activate_binds_graph_snapshot` **抓红**（`assert None is not None`）；② 删掉「版本必须属本项目」归属校验 → `test_degraded_when_trace_version_belongs_to_other_project` **抓红**（`baseline_graph_snapshot_id=473`，**实测把快照建到了别的项目名下**）；③ `auto_affected` 退回 `diffusion_count > 0` → `test_ac_367_auto_affected_flag_reports_switch_state` **抓红**（`assert False is True`）；三处修复后复跑 **49 passed** | 2026-12-08 |
+| T222-1 | `pytest tests\incremental\test_chapter_diff.py -v` + `tests\incremental` + `tests\common` + 变异测试 | 定向 **34 passed**；`tests/incremental` + `tests/common` **858 passed / 0 failed**（基线 822 **+36**）；变异测试 **9 项全部抓红**：① 「修改」误判为「未变」（最致命，漏判变更）→ **3 条红**；② 删「移动」判定分支 → **7 条红**；③ 删 `normalize` 空白折叠 → **10 条红**；④ 删「一个基线章节只匹配一次」保护 → **10 条红**；⑤ 正文匹配优先于路径匹配 → **9 条红**；⑥ `skipped_unchanged` 漏算 `moved` → **9 条红**；⑦ 开关非法值抛错而非回落 → **10 条红**；⑧ 标题编号正则改坏 → **12 条红**；⑨ `deleted` 章节漏输出 → **15 条红**；提交 `b1f680a`（**2 文件**未破红线） | 2026-12-09 |
+| T222-2 | `pytest tests\incremental\test_chapter_diff_flow.py -v` + `tests\incremental` + `tests\common` + 后端全量 + 变异测试 | 定向 **16 passed**（AC-355 跳过 / 强制全量 / 降级 / 实体兜底 / 同版本防御分支）；`tests/incremental` + `tests/common` **873 passed / 0 failed**（基线 858 **+15**）；后端全量 **2226 passed / 111 deselected / exit 0**（基线 2173 **+53**，串行；期间 `tests/llm/test_real_docs_e2e.py` 2 条**真实文档链路转红后修复**——见偏差 #77）；变异测试 **7 项全部抓红**：① diff 基准改回方案 D（实体溯源版本）→ **3 条红**（`analyzed > 0` 实测 `provider.calls == 0`）；② 去掉未变章节进 `chapter_ids` → **5 条红**；③ 未变章节标成 `affected` → **2 条红**；④ 去掉引擎跳过逻辑 → **5 条红**；⑤ `force_full` 不覆盖开关 → **3 条红**；⑥ 未变章节理由句说成「种子章节」→ **1 条红**；⑦ `diff_same_version` 恒 `False` → **2 条红**；提交 `4862cff`（**9 文件**，超红线已登记偏差 #74） | 2026-12-09 |
 
 ---
 
@@ -826,3 +869,15 @@ T212 ──┬── T213 ── T214 ── T215
 | 71 | **`apply_stats` 新增 `diffusion_count` 与 `auto_affected` 两个键** | `diffusion_count` 是 T226 弹窗要的「N」（本次实际写进去的条数，目标已归档的被跳过、不计入）。`auto_affected` 让前端能说清「这次没自动打」。**既有 8 个键逐字节未变**，`test_apply_flow.py` 的既有断言（按单键取值）零改动 | 2026-12-08 |
 | 72 | **T221-3 拆成 2 个提交（各 4 文件），因为实际改动 8 文件超红线** | `0aa5d40` = 渠道 C 通道（`impact.py` + 3 个 13 期测试的断言收窄）；`d228c53` = 产出写入 + 开关 + 新测试 + 审计登记。拆法依据：**前者是「实体清单多一个 source」，后者是「按 source 写标签」**，两者可独立运行——`0aa5d40` 后 `tests/incremental` + `tests/common` **803 passed**，`d228c53` 后 **822 passed**。用 `git stash` + 临时移走未跟踪测试文件的方式实测了两个中间态 | 2026-12-08 |
 | 73 | **三件套联合终审发现 2 处「假绿」，已补齐** | ① **T221-1 零测试覆盖**：`activate_version` 绑定 `graph_snapshot_id` 只有代码没有用例（`tests/documents/` 全目录 grep `graph_snapshot` 零命中），tasks.md 核对点却标 `[x]`。已补 `test_ac_54_activate_binds_graph_snapshot`（走真实激活路径 + 断言「失败的激活不留孤儿快照」的同事务性质）。② **偏差 #65 的跨项目分支零测试**：`owned is None → 降级` 这段防御代码没有用例，改坏不会转红——变测实测删掉归属校验后**真的把快照建到了别的项目名下**（`baseline_graph_snapshot_id=473`），项目隔离被打破。已补 `test_degraded_when_trace_version_belongs_to_other_project`。③ **`auto_affected` 语义订正**（偏差 #71 跟进）：原实现是 `diffusion_count > 0`（本次写了几条），与键名表达的「开关是否开启」不符——「开关 ON + 0 命中」会被前端误判成「功能没生效」。改为**开关状态**语义并与 `diffusion_count` 解耦，补 `test_ac_367_auto_affected_flag_reports_switch_state` | 2026-12-08 |
+| 74 | **T222 拆成 T222-1 / T222-2 两步交付** | 原产出表 5 个文件，实际需要动 **8 个**（多出 `impact.py` 的实体兜底、`impact_router.py` 的传递、`schemas.py` 的 `force_full`、`helpers.py` 的常量），超「单 Task ≤5」红线。拆法：① **T222-1** = `chapter_diff.py` + `test_chapter_diff.py`（**2 文件**，纯 diff 逻辑与六类判定，可独立运行）；② **T222-2** = 接线 + 统计 + 实体兜底 + AC-355 用例（**7 文件**）。前者已提交 `b1f680a` | 2026-12-09 |
+| 75 | **`force_full` 加在 `schemas.py` 的 `AnalysisCreate`，`router.py` 零改动** | tasks.md 原产出表写「`router.py` 改 `force_full` 参数」。实际**不需要改 router**——`AnalysisCreate` 加字段后 `create_analysis` 自动接收（`payload.force_full`），router 只是透传 `payload` 给 service。改 router 是多此一举 | 2026-12-09 |
+| 76 | **未变章节的实体兜底走 `resolve_entities` 新参数，**不**新增种子通道** | 最初设计是给未变章节加第 4 类种子（`source='unchanged'`）。**实现前复核发现该方案有假阳性**：种子会在 `graph_walk.walk` 里**主动向下游展开**——一个「没变的章节」反而把下游章节标成 `affected`；且种子的理由句会说它是「本次变更的种子章节」，对未变章节这句话是错的。改为：未变章节**不进种子**，而是单独进 `resolve_entities` 的 `chapter_ids`，由 `_channel_of` 按三分支判定（种子 → 通道 B `unchanged`；被路径命中 → 渠道 C `affected`；未变 → 通道 B `unchanged` + 专门的理由句）。**用户拍板采纳此方案**。变测实测：把未变章节标成 `affected` → 抓红 2 条 | 2026-12-09 |
+| 77 | **diff 的比对基准是「同一文档的上一版本」**（**不是**方案 D，**也不是**最初的「当前基线快照」） | **这是 T222 最大的一个坑，前后错了两轮**。① 最初想复用方案 D（`_resolve_baseline_version`，用「基线实体 `source_version_id` 去重」定位）——**错**：基线实体是在**目标版本**上推导出来的（`baselines/service.py` 写 `source_version_id = derive.document_version_id`，而推导只允许对 `status='active'` 的版本发起），所以方案 D 定位到的**就是目标版本**。拿它当 diff 基准 = 拿自己跟自己比 = **所有章节都判未变 = 所有章节都跳过 AI = 分析跑不出任何结论**。② 改用「当前基线快照」（`baseline_snapshots` 里 `version_no` 最大那条）——**还是错**，而且更隐蔽：目标版本必须 `active`，而 `activate_version` 在**同一事务**里给被激活的版本建基线快照，所以**目标版本必然有一条基线快照**且 `version_no` 必然最大 → 「取最大的」**永远等于目标版本** → 每一条分析都会命中「全部跳过 AI」。**实测证据**：② 版落地后 `tests/llm/test_real_docs_e2e.py` 两条真实文档链路转红（`assert analyzed > 0` 实测 `provider.calls == 0`）——那条用例走的正是「上传 → 激活 → 分析」。③ **最终口径**：基准 = **同一文档里 `version_no` 小于目标版本的最大那个**（即「上一版」）。它有独立文档支撑：`_load_version` 要求目标版本 `active`，而 `activate_version` 会把旧版本**归档**（`old.status = "archived"`）——所以「上一版」必然已归档，`version_no` 必然更小，**定位可靠**。**三个概念用不同变量名 + 注释写死**（`baseline_version_id` vs `diff_base_version_id`），防止将来被合并。变测实测：改回方案 D → 抓红 3 条 | 2026-12-09 |
+| 78 | **`content_hash` 与 `body_hash` 分成两个函数** | 上游方案 §4.2 的指纹公式是 `sha256(title_path + '\n' + normalize(content))`（**含路径**），但同一节又要求「路径未命中但**正文 hash** 命中 → 判为移动」。两条放一起自相矛盾：路径都变了，含路径的 hash **必然不等**，「移动」永远判不出来。拆成两个：`content_hash`（含路径，用于**同路径**比较，口径贴 spec）+ `body_hash`（**不含路径**，用于**跨路径**的移动识别）。`ChapterDiff.old_hash/new_hash` 报的是 `body_hash` | 2026-12-09 |
+| 79 | **「移动且正文也变」按 `added` 处理 + 记 warning**（用户拍板） | 结构上无法与纯新增区分（路径与正文都没命中 → 没有任何共同特征可用）。引入弱匹配（按 `parent_id`/`level` 猜）会给出**可能错误**的标签。新增与「移动+修改」在**送 AI 行为上完全相同**（都要送），差别只在统计标签上——猜错了反而误导。判据标签可能不准，但「要不要送 AI」不会错。`ChapterDiff.note` 里带说明，`diff_warnings` 里另有「有增有删时新增可能含移动章」的提示 | 2026-12-09 |
+| 80 | **`ai_chapters` 与 `ai_chapters_actual` 分列** | `ai_chapters` = **diff 认为该送几章**（新增+修改，是**事实**）；`ai_chapters_actual` = **实际送了几章**（是**策略**的结果，受跳过开关与 force_full 影响）。force_full 时两者不同。混成一个字段，用户就分不清「系统认为没变」与「系统偷懒没跑」 | 2026-12-09 |
+| 81 | **`skipped_unchanged` 用引擎实际跳过数覆盖 diff 推算值** | diff 按「未变 + 移动」算，引擎只跳过 `char_count > 0` 的那些（空章节本来就不送 AI，**原因是另一个**）。两者可能差几个。统计要用**实际发生**的那个 | 2026-12-09 |
+| 82 | **未变章节 id 存既有 `stats` JSON 列，零迁移** | 波及扫描是分析跑完之后才跑的，那时要需要知道「哪些章节没送 AI」才能让实体走通道 B 兜底。存 `stats` JSON 列最省事——零迁移、零新表、零 join。老分析记录没这个键 → `unchanged_ids_from_stats` 返回空集 → 行为退回 13 期（安全的默认值） | 2026-12-09 |
+| 83 | **`system_settings` 的 60s 进程内缓存会跨用例污染** | `set_setting` 让缓存失效并写入新值，但**事务回滚不会让缓存回滚**——下一个用例读到的就是上一个用例留下的值。表现为「单跑通过、批量跑失败」。按 `test_graph_walk.py` / `test_auto_affected.py` 的既有口径加 `_clear_settings_cache` autouse 夹具（T222-1 与 T222-2 两个测试文件都加了） | 2026-12-09 |
+| 84 | **「基准 == 目标版本」分支改为**单元级**测试** | `_resolve_diff_base_version` 查的是 `version_no < target.version_no`，基准**永远不可能**等于目标版本；且 `version_no` 有唯一约束 `(document_id, version_no)`，HTTP 层**造不出**这个状态。但 `compute_diff` 是**公开函数**、`baseline_version_id` 是入参——将来若有别的调用方传错就会「拿自己跟自己比」，所以该分支**必须存在**。改为**直接调 `compute_diff`** 传目标版本 id 来测（不经过 HTTP） | 2026-12-09 |
+| 85 | **测试数据改成「同一文档的两个版本」（`add_version` 助手）** | diff 基准是「同文档的上一版本」，跨文档比不了（两个需求文档可能都有「1 概述」，跨文档比对会把它们判成「未变」→ 漏判变更）。新增 `helpers.add_version()`（复用已有文档加新版本，**默认 `status="archived"`**——同一文档只能有一个 active 版本，`uk_versions_active` 是生成列唯一键）。上一版 archived + 目标版本 active 正是「上传 v2 → v1 归档 → v2 激活」的真实形态 | 2026-12-09 |
