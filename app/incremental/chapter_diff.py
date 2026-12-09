@@ -82,10 +82,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.common.settings import get_setting
 from app.models.document import DocumentChapter
+from app.models.incremental import IncrementalAnalysis
 
 logger = logging.getLogger(__name__)
 
@@ -447,6 +449,17 @@ def diff_summary(diffs: Sequence[ChapterDiff]) -> dict[str, Any]:
     **`skipped_unchanged` 统计的是「没送 AI 的章节数」**——含 `unchanged`
     与 `moved`（正文没变，送 AI 是浪费）。`deleted` 不算：它根本不在
     目标版本里，不是「被跳过」。
+
+    **`ai_chapters` 是「diff 认为该送 AI 的章节数」**（新增 + 修改），
+    **不是「实际送了几章」**。两者在 `force_full=true` 时会不同：
+    force_full 时实际全送了，但 diff 仍认为只有新增+修改该送。
+    「实际送了几章」由 `stats.skipped_unchanged` 的补算值与
+    `chapter_count` 一起给出（`chapter_count - skipped_unchanged`）。
+
+    **为什么分成两个字段**：diff 的判定结果是**事实**
+    （「这章变了 / 没变」），实际送没送是**策略**
+    （跳过开关 + force_full）。混成一个字段，用户就分不清
+    「系统认为没变」和「系统偷懒没跑」。
     """
     counts = {status: 0 for status in DIFF_STATUSES}
     for item in diffs:
@@ -461,9 +474,11 @@ def diff_summary(diffs: Sequence[ChapterDiff]) -> dict[str, Any]:
         "diff_unchanged": counts[STATUS_UNCHANGED],
         "diff_moved": counts[STATUS_MOVED],
         "diff_deleted": counts[STATUS_DELETED],
-        # 送 AI 的章节数（= 新增 + 修改）。
+        # **diff 认为该送 AI 的章节数**（= 新增 + 修改）。
+        # 与「实际送了几章」的区别见 docstring。
         "ai_chapters": ai_chapters,
-        # 因正文没变而跳过 AI 的章节数（= 未变 + 移动）。
+        # 因正文没变而**按 diff 口径**该跳过的章节数（= 未变 + 移动）。
+        # service 层会用「引擎实际跳过数」覆盖它（空章节不送 AI，原因是另一个）。
         "skipped_unchanged": skipped,
         # 目标版本的总章节数（不含删除的——它们不在目标版本里）。
         "chapter_total": counts[STATUS_ADDED]
@@ -492,6 +507,32 @@ def diff_warnings(diffs: Sequence[ChapterDiff]) -> list[str]:
             "这些章节会正常送 AI 分析"
         )
     return warnings
+
+
+def unchanged_ids_from_stats(stats: object) -> frozenset[int]:
+    """从分析记录的 `stats` 里取回「未变章节」的 id 集合。
+
+    **为什么存进 `stats`**：diff 是分析启动时算的，而波及扫描是**之后**才跑的
+    （用户点开「查看影响面」）。扫描时需要知道「哪些章节本次没送 AI」，
+    才能让它们的实体走通道 B 兜底而不是消失。
+
+    **为什么不另建一张表**：这是一个「一次分析算一次、之后只读」的结果，
+    放进已有的 `stats` JSON 列最省事——零迁移、零新表、零 join。
+
+    **读不到（老记录 / 字段缺失）→ 返回空集合**：老分析没有这个键，
+    行为退回 13 期（实体只从种子 + 波及章节来）。这是安全的默认值。
+    """
+    if not isinstance(stats, dict):
+        return frozenset()
+    raw = stats.get("unchanged_chapter_ids")
+    if not isinstance(raw, list):
+        return frozenset()
+    ids: set[int] = set()
+    for item in raw:
+        if isinstance(item, bool) or not isinstance(item, int):
+            continue
+        ids.add(item)
+    return frozenset(ids)
 
 
 def load_skip_unchanged(session: Session) -> bool:
@@ -533,6 +574,141 @@ def load_skip_unchanged(session: Session) -> bool:
     return DEFAULT_SKIP_UNCHANGED
 
 
+# ---------------------------------------------------------------- IO 入口
+
+
+def load_version_chapters(session: Session, *, version_id: int) -> list[DocumentChapter]:
+    """取某个版本的全部章节（按 `seq` 升序）。
+
+    **空章节也要取**：`char_count == 0` 的章节在引擎里本来就会被跳过，
+    但它们**参与 diff**——一个从「有内容」变成「空」的章节是**修改**，
+    不是「未变」。
+    """
+    return list(
+        session.scalars(
+            select(DocumentChapter)
+            .where(DocumentChapter.version_id == version_id)
+            .order_by(DocumentChapter.seq)
+        ).all()
+    )
+
+
+def unchanged_chapter_ids(diffs: Sequence[ChapterDiff]) -> frozenset[int]:
+    """从 diff 结果里挑出「正文没变」的章节 id。
+
+    **只含 `unchanged` 与 `moved`**——这两个的共同点是「正文一个字没动」，
+    送 AI 是纯浪费。`added` / `modified` 必须送，`deleted` 根本不在目标版本里。
+
+    **`deleted` 的章节 id 不会出现在这里**（它们的 `chapter_id` 是基线版本的 id），
+    所以这个集合可以直接喂给引擎做「跳过」判断，不会误伤。
+    """
+    return frozenset(
+        item.chapter_id
+        for item in diffs
+        if item.status in (STATUS_UNCHANGED, STATUS_MOVED)
+    )
+
+
+@dataclass(frozen=True)
+class DiffResult:
+    """一次 diff 的完整结果。
+
+    | 字段 | 含义 |
+    |---|---|
+    | `diffs` | 逐章节的判定结果 |
+    | `unchanged_ids` | 「正文没变」的章节 id（送 AI 时跳过） |
+    | `summary` | 可直接进 `stats` 的统计字典 |
+    | `degraded` | 是否**降级**（基准版本定位不到 → 没法 diff） |
+    | `same_version` | 基准版本**就是**目标版本（拿自己跟自己比） |
+
+    **降级时 `diffs` 为空、`unchanged_ids` 为空**——调用方**不跳过任何章节**
+    （全部送 AI），并在 `stats` 里记 `diff_degraded=true`。
+    这是 T221-2 同一套降级口径：**定位不到基准版本就不做 diff**，
+    而不是「假装所有章节都是新增」。
+
+    **`same_version=True` 不等于降级**：基准**找到了**，只是它恰好等于目标版本。
+    判定结果仍然是「全部未变」（这是**确定的事实**，不是猜的），
+    `unchanged_ids` 照常给出。区别在于用户看到 `diff_same_version=true`
+    就知道「这次是拿同一版比的」，而不是「diff 坏了」。
+    """
+
+    diffs: tuple[ChapterDiff, ...]
+    unchanged_ids: frozenset[int]
+    summary: dict[str, Any]
+    degraded: bool = False
+    same_version: bool = False
+
+
+def compute_diff(
+    session: Session,
+    *,
+    analysis: IncrementalAnalysis,
+    baseline_version_id: int | None,
+) -> DiffResult:
+    """算目标版本与基线版本的章节 diff。
+
+    `baseline_version_id` 是**比对基准版本**（不是目标版本）——调用方按
+    「同一文档的上一版本」定位（`service._resolve_diff_base_version`）。
+
+    **它与方案 D 的「基线版本」不是同一个东西**（见 service 侧 docstring）：
+    方案 D 定位的是「基线实体溯源到的那一版」（用于绑基线图快照），
+    本参数是「同一文档的上一版本」（用于章节比对）。在真实场景下两者
+    恰好是同一版——所以复用方案 D 会让 diff 变成「拿自己跟自己比」。
+
+    **定位不到基准版本 → 降级**：返回空的 diff + `degraded=True`，
+    调用方**不跳过任何章节**（全部送 AI）。降级不阻断分析。
+
+    **基准版本 == 目标版本 → 全部判「未变」**（`same_version=True`）。
+
+    这是**确定的事实**，不是「定位失败」：比的是同一版，内容必然一样。
+    全部章节跳过 AI 是**正确**的——送 AI 是纯浪费（模型会照着没变的正文
+    再判一遍「本章涉及的功能未变更」）。
+
+    **但这会让「重新分析同一版文档」变成零调用**。所以 `summary` 里带
+    `diff_same_version=true`，让用户看得见「这次没跑 AI 是因为拿同一版比的」，
+    并用接口参数 `force_full=true` 兜底（人工怀疑时的逃生口）。
+    """
+    target_chapters = load_version_chapters(
+        session, version_id=analysis.document_version_id
+    )
+
+    if baseline_version_id is None:
+        logger.warning(
+            "定位不到 diff 基准版本，跳过章节 diff（全部章节送 AI）：analysis_id=%s",
+            analysis.id,
+        )
+        return DiffResult(
+            diffs=(),
+            unchanged_ids=frozenset(),
+            summary={"diff_degraded": True, "diff_same_version": False},
+            degraded=True,
+        )
+
+    baseline_chapters = load_version_chapters(
+        session, version_id=baseline_version_id
+    )
+    diffs = diff_chapters(baseline_chapters, target_chapters)
+    summary = diff_summary(diffs)
+    summary["diff_degraded"] = False
+    same_version = baseline_version_id == analysis.document_version_id
+    summary["diff_same_version"] = same_version
+    if same_version:
+        logger.info(
+            "diff 基准版本就是目标版本（version_id=%s），"
+            "全部章节判为未变、不调用模型（用户可用 force_full=true 兜底）："
+            "analysis_id=%s",
+            baseline_version_id,
+            analysis.id,
+        )
+    return DiffResult(
+        diffs=tuple(diffs),
+        unchanged_ids=unchanged_chapter_ids(diffs),
+        summary=summary,
+        degraded=False,
+        same_version=same_version,
+    )
+
+
 __all__ = [
     "DEFAULT_SKIP_UNCHANGED",
     "DIFF_STATUSES",
@@ -546,13 +722,18 @@ __all__ = [
     "STATUS_MOVED",
     "STATUS_UNCHANGED",
     "ChapterDiff",
+    "DiffResult",
     "body_hash",
+    "compute_diff",
     "content_hash",
     "diff_chapters",
     "diff_summary",
     "diff_warnings",
     "load_skip_unchanged",
+    "load_version_chapters",
     "normalize",
     "path_key",
     "title_path",
+    "unchanged_chapter_ids",
+    "unchanged_ids_from_stats",
 ]

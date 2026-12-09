@@ -29,6 +29,7 @@ PASSWORD_HASH = hash_password(PASSWORD)
 
 BASE = "/api/projects/{project_id}/incremental"
 ANALYSES = BASE + "/analyses"
+IMPACT = BASE + "/analyses/{analysis_id}/impact"
 
 
 def make_user(db: Session, *, global_role: str = "user") -> User:
@@ -145,6 +146,57 @@ def make_document_version(
     return document, version, rows
 
 
+def add_version(
+    db: Session,
+    document: Document,
+    user: User,
+    *,
+    chapters: list[tuple[str, str]] | None = None,
+    status: str = "archived",
+    version_no: int = 2,
+) -> DocumentVersion:
+    """给**已有文档**加一个新版本 + 章节。
+
+    与 `make_document_version` 的区别：那个会**新建文档**，
+    这个复用已有文档——「同一文档的 v1 / v2」是增量分析 diff 的真实形态
+    （diff 基准 = 同一文档的上一版本，跨文档比不了）。
+
+    **默认 `status="archived"`**：同一文档**只能有一个 active 版本**
+    （`uk_versions_active` 是生成列唯一键）。上一版必须是 archived，
+    目标版本才是 active——这正是「上传 v2 → v1 归档 → v2 激活」的真实形态。
+    """
+    version = DocumentVersion(
+        document_id=document.id,
+        version_no=version_no,
+        status=status,
+        file_name=f"{document.name}.md",
+        file_path=f"var/uploads/{document.project_id}/{uuid.uuid4().hex}.md",
+        file_size=128,
+        sha256="b" * 64,
+        chapter_count=len(chapters or []),
+        uploaded_by=user.id,
+    )
+    db.add(version)
+    db.flush()
+
+    for seq, (title, content) in enumerate(
+        chapters or [("登录", "账号密码登录")], start=1
+    ):
+        db.add(
+            DocumentChapter(
+                version_id=version.id,
+                parent_id=None,
+                seq=seq,
+                level=1,
+                title=title,
+                content=content,
+                char_count=len(content),
+            )
+        )
+    db.flush()
+    return version
+
+
 def make_function(
     db: Session,
     project: Project,
@@ -204,6 +256,7 @@ def analysis_payload(
     baseline_revision_id: int | None,
     document_version_id: int,
     split_granularity: str | None = None,
+    force_full: bool | None = None,
 ) -> dict:
     payload = {
         "template_id": template_id,
@@ -213,6 +266,8 @@ def analysis_payload(
         payload["baseline_revision_id"] = baseline_revision_id
     if split_granularity is not None:
         payload["split_granularity"] = split_granularity
+    if force_full is not None:
+        payload["force_full"] = force_full
     return payload
 
 

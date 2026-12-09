@@ -21,6 +21,10 @@
 **核心语义（spec §3.1）**：标签属于**基线实体**，章节本身没有标签。
 种子章节的判定依据是「该章节内是否含有带 `changed` / `affected` 标签的实体」，
 而不是「章节被打了标签」。
+
+**14 期 T222 补了一条通道外的输入**：diff 判定出「正文没变」的章节
+（`unchanged_chapter_ids`）**不进种子**，但要进实体清单（走通道 B 兜底）。
+详见 `resolve_entities` 的 docstring。
 """
 
 from dataclasses import dataclass, field, replace
@@ -570,8 +574,9 @@ def resolve_entities(
     paths: list[ImpactPath],
     seeds: list[ImpactSeed],
     titles: dict[int, str] | None = None,
+    unchanged_chapter_ids: frozenset[int] = frozenset(),
 ) -> list[ImpactEntity]:
-    """把「种子 + 波及」章节集合映射成受影响实体清单（spec §3.2）。
+    """把「种子 + 波及 + 未变」章节集合映射成受影响实体清单（spec §3.2）。
 
     **三个通道**（14 期 T221-3 新增渠道 C）：
 
@@ -591,6 +596,24 @@ def resolve_entities(
       没有独立变更信号 → `unchanged`；
     - 归属**被路径命中的章节** → 渠道 C。本章自身没有变更，
       是被上游章节经引用图传导过来的 → `affected`。
+
+    **14 期 T222 新增第三种情况：未变章节**。
+
+    `unchanged_chapter_ids` 是 diff 判定出「正文没变」的章节（本次没送 AI）。
+    它们**不是种子**，但**必须进清单**——否则会出现一个很荒谬的现象：
+    「本次所有章节都没变」→ 种子集合为空 → `chapter_ids` 为空 →
+    实体清单整个空了，用户什么结果都拿不到。
+
+    所以未变章节走**通道 B**（标签恒为 `unchanged`），理由句用专门的一句。
+
+    **为什么未变章节不设为种子**（这是与最初方案的差异）：种子会在
+    `graph_walk.walk` 里**主动向下游展开**——一个「没变的章节」反而把
+    下游章节标成了 `affected`，制造假阳性；而且种子的理由句会说它是
+    「本次变更的种子章节」，对未变章节这句话是错的。
+    不设为种子就没有这两个问题。
+
+    **未变章节若被变更章节经引用图命中，仍走渠道 C**（`affected`）——
+    那才是正确的「受影响」语义：它自己没变，但上游变了。
 
     **通道 B / C 的三重过滤**（spec plan §2.11，两通道同口径）：
 
@@ -617,10 +640,20 @@ def resolve_entities(
     version_id = analysis.document_version_id
     project_id = analysis.project_id
 
-    # 参与映射的章节 = 种子 ∪ 波及到的章节
+    # 参与映射的章节 = 种子 ∪ 波及到的章节 ∪ 未变章节
     seed_chapter_ids = {seed.chapter_id for seed in seeds}
     chapter_ids = set(seed_chapter_ids)
     chapter_ids.update(path.to_chapter_id for path in paths)
+    # 未变章节：本次没送 AI，但归属实体不能因此消失（见 docstring）。
+    # **只补「既不是种子、也没被路径命中」的**——被命中的走渠道 C，
+    # 种子走通道 B，优先级更高的通道不能被未变这个身份覆盖。
+    unchanged_only_ids = {
+        chapter_id
+        for chapter_id in unchanged_chapter_ids
+        if chapter_id not in seed_chapter_ids
+        and chapter_id not in {path.to_chapter_id for path in paths}
+    }
+    chapter_ids.update(unchanged_only_ids)
     if not chapter_ids:
         return []
 
@@ -659,6 +692,10 @@ def resolve_entities(
         - `hops >= 1`（**渠道 C**：归属被路径命中的章节）→ 说「由上一跳章节 X
           经 N 跳扩散至本章，路径置信度 …」。
 
+        **14 期 T222 新增第三种（未变章节）**：未变章节 `hops` 也是 0
+        （它不是种子、也没被路径命中），但说成「种子章节」是**错的**——
+        它恰恰不是变更源。给它一句专门的话。
+
         **必须是中性表述、不得出现「种子「X」」**（评审 P0-3）：`_via_of` 只返回
         `(from, to)` 两段，2~3 跳时 `from` 是**中间章节**而不是种子——把中间章节
         说成「种子」是错的。
@@ -673,6 +710,12 @@ def resolve_entities(
         confidence = _confidence_of(chapter_id)
         own_title = _safe_title(known_titles.get(chapter_id, ""))
         if hops == 0:
+            if chapter_id in unchanged_only_ids:
+                # 未变章节：说成「种子章节」是错的——它恰恰不是变更源。
+                return (
+                    f"归属章节「{own_title}」内容未变化，"
+                    "本次未纳入 AI 分析，该实体按未变更口径纳入回归范围"
+                )
             return (
                 f"归属章节「{own_title}」是本次变更的种子章节，"
                 "该实体本身无直接变更结论，仍纳入连带回归范围"
@@ -777,14 +820,18 @@ def resolve_entities(
     def _channel_of(chapter_id: int) -> tuple[str, str]:
         """归属章节 → (通道 source, 标签类型)。
 
-        **渠道 C 与通道 B 的分界就是「该章节是不是种子章节」**：
+        **三种情况**（14 期 T222 补了第三种）：
 
         - 种子章节 → `('fallback', 'unchanged')`：本章就是变更源，
           实体只是恰好挂在它下面，没有独立变更信号；
         - 被路径命中的章节 → `('diffusion', 'affected')`：本章自身没有变更，
-          是被上游章节经引用图传导过来的。
+          是被上游章节经引用图传导过来的；
+        - **未变章节**（既非种子、也没被命中）→ `('fallback', 'unchanged')`：
+          本次没送 AI（正文没变），实体按「未变更」口径纳入回归范围。
         """
         if chapter_id in seed_chapter_ids:
+            return "fallback", "unchanged"
+        if chapter_id in unchanged_only_ids:
             return "fallback", "unchanged"
         return DIFFUSION_SOURCE, "affected"
 
@@ -871,6 +918,7 @@ def scan_impact(
     analysis: IncrementalAnalysis,
     include_history: bool = False,
     max_hops: int = 3,
+    unchanged_chapter_ids: frozenset[int] = frozenset(),
 ) -> ImpactResult:
     """**主入口**：一次扫描串起三个阶段（种子 → 扩散 → 映射）。
 
@@ -881,6 +929,11 @@ def scan_impact(
     （统一引擎 `graph_walk` 自己的上限是 5）。
 
     **14 期 T220：删掉 `manual_chapter_ids` 入参**（AC-351）。
+
+    **14 期 T222：新增 `unchanged_chapter_ids`**——diff 判定出「正文没变」
+    的章节（本次没送 AI）。它们**不进种子**（不主动向下游传播），
+    但**要进实体清单**（否则本次全部章节都未变时，清单会整个空掉）。
+    详见 `resolve_entities` 的 docstring。
     """
     version_id = analysis.document_version_id
     hops_limit = _clamp_hops(max_hops)
@@ -897,6 +950,8 @@ def scan_impact(
     for edges in adjacency.values():
         for edge in edges:
             reached.add(edge.to_chapter_id)
+    # 未变章节也要标题（它们进清单，理由句里要显示章节名）
+    reached.update(unchanged_chapter_ids)
     titles = _load_chapter_titles(session, version_id=version_id, chapter_ids=reached)
 
     paths = traverse(adjacency, seeds, max_hops=hops_limit, titles=titles)
@@ -906,6 +961,7 @@ def scan_impact(
         paths=paths,
         seeds=seeds,
         titles=titles,
+        unchanged_chapter_ids=unchanged_chapter_ids,
     )
     return ImpactResult(
         seeds=seeds,

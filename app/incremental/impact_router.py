@@ -43,6 +43,7 @@ from app.common import permissions
 from app.common.db import get_db
 from app.common.deps import current_user
 from app.common.errors import GuestNotAllowed
+from app.incremental import chapter_diff
 from app.incremental import impact as impact_engine
 from app.incremental import service
 from app.incremental.schemas import (
@@ -106,6 +107,10 @@ def scan_impact(
     **14 期 T220：删掉 `chapter_ids` 查询参数**（手动种子通道，AC-351）。
     FastAPI **忽略未知查询参数**——前端在 T226 改造完成前若还带着这个参数，
     请求照样返回 200，只是它不再有任何作用。
+
+    **14 期 T222**：从分析记录的 `stats` 里取回「未变章节」并传给引擎——
+    未变章节**不进种子**（不主动向下游传播），但**要进实体清单**
+    （走通道 B 兜底），否则「本次所有章节都没变」时清单会整个空掉。
     """
     service.ensure_readable(session, project_id=project_id, actor=user)
     _reject_guest(session, project_id=project_id, actor=user)
@@ -118,6 +123,9 @@ def scan_impact(
         analysis=analysis,
         include_history=include_history,
         max_hops=max_hops,
+        unchanged_chapter_ids=chapter_diff.unchanged_ids_from_stats(
+            analysis.stats
+        ),
     )
 
     return ImpactScanOut(

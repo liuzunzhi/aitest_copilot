@@ -150,6 +150,9 @@ class PassResult:
 
     `failed_chapters` 是 12.10 期 T181.5 新增：单章失败时记下
     `{chapter_id, chapter_title, code, message}`，**继续跑后续章节**。
+
+    **14 期 T222 新增 `skipped_unchanged`**：因正文未变而跳过 AI 的章节数。
+    放末尾带默认值——既有按位置构造的调用零影响。
     """
 
     chapter_count: int
@@ -157,6 +160,8 @@ class PassResult:
     conclusions: list[PendingConclusion]
     discarded: list[dict[str, Any]]
     failed_chapters: list[dict[str, Any]] = field(default_factory=list)
+    # 14 期 T222：因未变（正文没变）而**没送 AI** 的章节数。
+    skipped_unchanged: int = 0
 
     @property
     def all_failed(self) -> bool:
@@ -165,6 +170,10 @@ class PassResult:
         「部分成功」的判定依据（12.10 期 T181.5）：
         只有「一章都没成功」才算整次失败——此时没有任何产出，
         报成功是骗人。而「至少一章成功」就是部分成功，不该一票否决。
+
+        **14 期 T222**：全部章节都被跳过（`chapters` 为空）时**不算失败**——
+        本次没有章节需要分析，这是正常结果（不是「所有章节都分析失败」）。
+        `bool(self.chapters)` 这个既有条件天然覆盖了这种情况。
         """
         return bool(self.chapters) and len(self.failed_chapters) == len(self.chapters)
 
@@ -494,6 +503,7 @@ def run_first_pass(
     provider: LLMProvider,
     template: PromptTemplate,
     on_chapter: Callable[[ChapterResult], None] | None = None,
+    unchanged_chapter_ids: frozenset[int] = frozenset(),
 ) -> PassResult:
     """遍历章节跑第一遍。
 
@@ -502,6 +512,18 @@ def run_first_pass(
     **单章容错（12.10 期 T181.5）**：某章失败**不中断整次分析**——
     失败章节被记进 `failed_chapters`，后续章节照常跑。
     「所有章节都失败」由 `PassResult.all_failed` 表达（服务层据此判整次失败）。
+
+    **14 期 T222：未变章节跳过 AI**。
+
+    `unchanged_chapter_ids` 是 diff 判定出「正文没变」的章节 id 集合
+    （`app/incremental/chapter_diff.py` 算出来的）。这些章节**不调模型**——
+    送 AI 是纯浪费（模型会照着没变的正文再判一遍「本章涉及的功能未变更」）。
+
+    **过滤点只有这一处**（循环开头），`_process_chapter` 零改动——
+    既有判定逻辑一行没动（红线 11）。
+
+    **跳过的章节不进 `chapters`**：`PassResult.chapters` 只含真正跑过的章节。
+    `chapter_count` 仍是「版本总章节数」（既有语义不变）。
     """
     chapters = load_chapters(session, analysis.document_version_id)
     chapter_count = len(chapters)
@@ -517,9 +539,14 @@ def run_first_pass(
     discarded: list[dict[str, Any]] = []
     processed: list[DocumentChapter] = []
     failed_chapters: list[dict[str, Any]] = []
+    skipped_unchanged = 0
 
     for chapter in chapters:
         if chapter.char_count == 0:
+            continue
+        # T222：未变章节不送 AI（过滤只有这一处，下面的判定逻辑一行未改）
+        if chapter.id in unchanged_chapter_ids:
+            skipped_unchanged += 1
             continue
         result = _process_chapter(
             chapter=chapter,
@@ -552,6 +579,7 @@ def run_first_pass(
         conclusions=conclusions,
         discarded=discarded,
         failed_chapters=failed_chapters,
+        skipped_unchanged=skipped_unchanged,
     )
 
 

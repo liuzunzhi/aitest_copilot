@@ -54,6 +54,15 @@ class AnalysisCreate(BaseModel):
     baseline_revision_id: int | None = None
     document_version_id: int
     split_granularity: str | None = None
+    # 14 期 T222：**强制全量分析**（D5 拍板）。
+    #
+    # 默认 `False`：未变章节（正文没变）跳过 AI，省调用。
+    # 传 `True` → 忽略 diff 结果，**全部章节送 AI**。
+    #
+    # **这是同一条链路的一个参数，不是另一条代码路径**：
+    # diff 仍然计算并记录在 `stats` 里，只是不用于过滤。
+    # 用途：新需求上线后怀疑「未变章节其实也变了」时的人工兜底。
+    force_full: bool = False
 
 
 class AnalysisOut(BaseModel):

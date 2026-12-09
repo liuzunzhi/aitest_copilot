@@ -62,6 +62,7 @@ from app.common.graph_snapshot import (
 )
 from app.incremental import (
     apply as apply_engine,
+    chapter_diff,
     diffusion_config,
     engine,
     impact as impact_engine,
@@ -220,6 +221,7 @@ def _stats(
     baseline_target_count: int | None = None,
     failed_chapters: list[dict] | None = None,
     graph_flags: dict | None = None,
+    diff_stats: dict | None = None,
 ) -> dict:
     """第一遍的统计快照。
 
@@ -233,6 +235,9 @@ def _stats(
     `graph_flags` 是 14 期 T221 的图快照标记（见 `_GraphBinding.flags`）：
     `graph_snapshot_rebuilt` / `graph_changed_since_baseline` /
     `graph_snapshot_missing` / `degraded`。
+
+    `diff_stats` 是 14 期 T222 的章节 diff 统计（五类判定计数 +
+    `ai_chapters` / `skipped_unchanged` / `diff_degraded`）。
     """
     stats = {
         "chapter_count": chapter_count,
@@ -252,6 +257,8 @@ def _stats(
         stats["failed_chapter_count"] = len(failed_chapters)
     if graph_flags is not None:
         stats.update(graph_flags)
+    if diff_stats is not None:
+        stats.update(diff_stats)
     return stats
 
 
@@ -526,6 +533,65 @@ def _bind_graph_snapshots(
     )
 
 
+def _resolve_diff_base_version(
+    session: Session, *, target_version_id: int
+) -> int | None:
+    """**diff 的比对基准版本**（14 期 T222）。
+
+    **与方案 D 的「基线版本」不是同一个东西**——这一点必须写死，
+    否则将来会有人把它们合并，然后 diff 永远拿目标版本跟自己比。
+
+    | 概念 | 定位方式 | 用途 |
+    |---|---|---|
+    | 方案 D 的「基线版本」 | 基线实体 `source_version_id` 去重 | 绑**基线图快照**（那张图挂在实体溯源的那一版上） |
+    | **本函数的「diff 基准版本」** | **同一文档的上一版本** | **章节 diff 的比对基准** |
+
+    **口径：同一文档里 `version_no` 小于目标版本的最大那个**。
+
+    **为什么不取「当前基线快照」的版本**（最初的方案甲写法）——那是**陷阱**：
+
+    - 目标版本必须是 `status='active'`（`_load_version` 的硬校验）；
+    - `activate_version` 在**同一事务**里给被激活的版本建一条 `baseline_snapshots`；
+    - 所以**目标版本必然有一条基线快照**，且它的 `version_no` 必然是最大的
+      （只有 active 版本才会被激活，激活时取号）。
+
+    推论：「取 version_no 最大的基线快照」**永远等于目标版本** →
+    拿自己跟自己比 → **所有章节都判未变 → 所有章节都跳过 AI →
+    分析跑不出任何结论**。这不是边界情况，是**每一条分析都会命中**。
+
+    **实测证据**：`tests/llm/test_real_docs_e2e.py` 的两条真实文档链路
+    在本 Task 落地后转红（`assert analyzed > 0` 实测 `provider.calls == 0`）——
+    那条用例走的正是「上传 → 激活 → 分析」，而激活时建了基线快照。
+
+    **所以基准必须是「上一版」**：diff 要回答的是
+    「**这一版**相对**上一版**变了什么」。「上一版」= 同一文档里
+    `version_no` 更小的那个版本。
+
+    **不要求上一版被激活过**：用户可能上传了 v2（待确认）又上传 v3（确认），
+    此时 v3 对比 v2 更贴近「我刚才改了什么」。
+
+    **限定同一文档**：不同文档之间章节标题路径可能雷同
+    （两个需求文档都叫「1 概述」），跨文档比对会把「不同文档的同标题章节」
+    判成「未变」→ 漏判变更。
+
+    **返回 `None` 的情形**（→ 降级，不做 diff，全部章节送 AI）：
+    - 该文档**只有这一个版本**（首次分析，没有「上一版」可比）。
+    """
+    target = session.get(DocumentVersion, target_version_id)
+    if target is None:
+        return None
+    row = session.scalar(
+        select(DocumentVersion.id)
+        .where(
+            DocumentVersion.document_id == target.document_id,
+            DocumentVersion.version_no < target.version_no,
+        )
+        .order_by(DocumentVersion.version_no.desc())
+        .limit(1)
+    )
+    return int(row) if row is not None else None
+
+
 def _mark_failed(
     session: Session,
     analysis: IncrementalAnalysis,
@@ -538,6 +604,7 @@ def _mark_failed(
     baseline_target_count: int | None = None,
     failed_chapters: list[dict] | None = None,
     graph_flags: dict | None = None,
+    diff_stats: dict | None = None,
 ) -> None:
     analysis.status = "failed"
     analysis.error_code = code[:64]
@@ -550,6 +617,7 @@ def _mark_failed(
         baseline_target_count=baseline_target_count,
         failed_chapters=failed_chapters,
         graph_flags=graph_flags,
+        diff_stats=diff_stats,
     )
     if extra.get("chapter_id") is not None:
         stats["failed_chapter_id"] = extra["chapter_id"]
@@ -614,6 +682,44 @@ def create_analysis(
     analysis.baseline_graph_snapshot_id = binding.baseline_graph_snapshot_id
     analysis.target_graph_snapshot_id = binding.target_graph_snapshot_id
     session.flush()
+
+    # 14 期 T222：章节 diff（未变章节跳过 AI）。
+    #
+    # **diff 基准版本 ≠ 方案 D 的「基线版本」**：
+    # - 方案 D 定位的是「基线实体溯源到的那一版」→ 用于绑基线图快照；
+    # - diff 基准是「**同一文档的上一版本**」→ 用于章节比对。
+    #
+    # 两者在「实体溯源到目标版本」的真实场景下**恰好是同一版**，
+    # 所以复用方案 D 会导致「拿目标版本跟自己比」= 全部章节跳过 AI。
+    # 详见 `_resolve_diff_base_version` 的 docstring（含踩坑记录）。
+    #
+    # **降级**：定位不到基准版本（首次分析，没有上一版）→ `diff.degraded=True`，
+    # **不跳过任何章节**（全部送 AI）。降级不阻断分析。
+    #
+    # **`force_full` 覆盖开关**：`force_full=true` 时 diff **仍然计算并记录**
+    # （stats 里能看清本章判成了什么），只是**不用于过滤**——
+    # 「同一条链路的一个参数，不是另一条代码路径」。
+    diff_base_version_id = _resolve_diff_base_version(
+        session,
+        target_version_id=version.id,
+    )
+    diff_result = chapter_diff.compute_diff(
+        session,
+        analysis=analysis,
+        baseline_version_id=diff_base_version_id,
+    )
+    skip_unchanged = (
+        chapter_diff.load_skip_unchanged(session) and not payload.force_full
+    )
+    unchanged_ids = diff_result.unchanged_ids if skip_unchanged else frozenset()
+    diff_stats = dict(diff_result.summary)
+    diff_stats["force_full"] = bool(payload.force_full)
+    diff_stats["skip_unchanged"] = bool(skip_unchanged)
+    # **未变章节的 id 要存进 `stats`**：波及扫描是分析跑完之后才跑的，
+    # 那时需要知道「哪些章节本次没送 AI」，才能让它们的实体走通道 B 兜底
+    # 而不是从清单里消失。存 JSON 列 = 零迁移、零新表。
+    diff_stats["unchanged_chapter_ids"] = sorted(unchanged_ids)
+
     write_audit(
         session,
         "incremental.analysis.create",
@@ -633,6 +739,8 @@ def create_analysis(
             "baseline_graph_snapshot_id": binding.baseline_graph_snapshot_id,
             "target_graph_snapshot_id": binding.target_graph_snapshot_id,
             **binding.flags,
+            "force_full": bool(payload.force_full),
+            "skipped_unchanged": len(unchanged_ids),
         },
     )
     session.commit()
@@ -708,6 +816,8 @@ def create_analysis(
             provider=provider,
             template=template,
             on_chapter=_persist,
+            # 14 期 T222：未变章节不送 AI（空集合 = 全量送，行为不变）
+            unchanged_chapter_ids=unchanged_ids,
         )
     except AppError as exc:
         _mark_failed(
@@ -721,6 +831,7 @@ def create_analysis(
             baseline_target_count=baseline_target_count,
             failed_chapters=failed_chapters,
             graph_flags=binding.flags,
+            diff_stats=diff_stats,
         )
         run_log.record_run(
             session,
@@ -750,6 +861,7 @@ def create_analysis(
             baseline_target_count=baseline_target_count,
             failed_chapters=failed_chapters,
             graph_flags=binding.flags,
+            diff_stats=diff_stats,
         )
         run_log.record_run(
             session,
@@ -784,6 +896,7 @@ def create_analysis(
             baseline_target_count=baseline_target_count,
             failed_chapters=result.failed_chapters,
             graph_flags=binding.flags,
+            diff_stats=diff_stats,
         )
         run_log.record_run(
             session,
@@ -816,6 +929,13 @@ def create_analysis(
         analysis.error_message = None
         run_status = "succeeded"
     analysis.finished_at = _now()
+    # `skipped_unchanged` 用**引擎实际跳过的数量**覆盖 diff 统计里的推算值：
+    # diff 统计按「未变 + 移动」算，而引擎只跳过 `char_count > 0` 的那些
+    # （空章节本来就不送 AI，原因是另一个）。两者可能差几个。
+    diff_stats["skipped_unchanged"] = result.skipped_unchanged
+    # `ai_chapters_actual` = **实际送了几章**（`chapter_count` 减去实际跳过的）。
+    # 与 `ai_chapters`（diff 认为该送几章）分开：force_full 时两者会不同。
+    diff_stats["ai_chapters_actual"] = result.chapter_count - result.skipped_unchanged
     analysis.stats = _stats(
         chapter_count=result.chapter_count,
         conclusions=conclusions,
@@ -823,6 +943,7 @@ def create_analysis(
         baseline_target_count=baseline_target_count,
         failed_chapters=result.failed_chapters,
         graph_flags=binding.flags,
+        diff_stats=diff_stats,
     )
     run_log.record_run(
         session,
@@ -1605,7 +1726,15 @@ def _collect_diffusion_targets(
     自动打标签是「锦上添花」，不该让用户的产出跑不起来。
     """
     try:
-        result = impact_engine.scan_impact(session, analysis=analysis)
+        result = impact_engine.scan_impact(
+            session,
+            analysis=analysis,
+            # 14 期 T222：未变章节也要进清单（通道 B 兜底），
+            # 否则「本次全部章节都未变」时渠道 C 拿到的实体也是空的。
+            unchanged_chapter_ids=chapter_diff.unchanged_ids_from_stats(
+                analysis.stats
+            ),
+        )
     except Exception as exc:  # noqa: BLE001 - 自动打标签失败不该阻断产出
         logger.warning(
             "渠道 C 扫描失败，跳过自动打 affected：analysis_id=%s error=%s",

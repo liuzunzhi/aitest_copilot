@@ -460,6 +460,21 @@ def test_diff_warnings_silent_without_mix():
 # ------------------------------------------------------------ 开关
 
 
+@pytest.fixture(autouse=True)
+def _clear_settings_cache():
+    """配置读取有 60s 进程内缓存——用例之间必须清掉。
+
+    **不清会跨用例污染**：`set_setting` 让缓存失效并写入新值，
+    但这个值会被缓存住；事务回滚**不会**让缓存回滚。
+    下一个用例读到的就是上一个用例留下的值（与 `test_graph_walk.py` 同一口径）。
+    """
+    from app.common import settings as settings_service
+
+    settings_service.cache_clear()
+    yield
+    settings_service.cache_clear()
+
+
 def test_load_skip_unchanged_defaults_to_true(db: Session):
     """**默认跳过**（D5 拍板）。
 
