@@ -1740,8 +1740,13 @@ export async function listAppliedLabels(
 
 /* ------------------------------------ 变更波及分析（13 期 · T197 ~ T199） */
 
-/** 种子来源：结论 / 草稿 / 手动勾选 / 历史合并。 */
-export type ImpactSeedSource = 'analysis' | 'draft' | 'manual' | 'history'
+/**
+ * 种子来源：结论 / 草稿 / 历史合并。
+ *
+ * **14 期 T220 删掉 `manual`**：手动选种子通道整个移除（AC-351）——
+ * 种子只由这三条通道进来。
+ */
+export type ImpactSeedSource = 'analysis' | 'draft' | 'history'
 
 /** 实体映射通道：结论通道（保留原标签）/ 归属兜底通道（标签恒为未变更）。 */
 /**
@@ -1774,7 +1779,7 @@ export interface ImpactSeed {
   chapter_id: number
   chapter_title: string
   source: ImpactSeedSource
-  /** 该章节内命中的实体标签集合（手动通道为空）。 */
+  /** 该章节内命中的实体标签集合。 */
   labels: string[]
 }
 

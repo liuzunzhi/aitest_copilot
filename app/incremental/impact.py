@@ -13,7 +13,7 @@
 
 | 能力 | 函数 | 归属 |
 |---|---|---|
-| 种子提取（四通道合并） | `_seed_chapters` | **T194（本 Task）** |
+| 种子提取（三通道合并） | `_seed_chapters` | **T194（本 Task）** |
 | 邻接表 + 3 跳 BFS | `build_adjacency` / `traverse` | T195 |
 | 实体映射 | `resolve_entities` | T196 |
 | 评审回写（写库） | `review_entities` | **T198** |
@@ -135,8 +135,11 @@ def _now() -> datetime:
 class ImpactSeed:
     """一个种子章节。
 
-    `source` 说明它从哪个通道进来（`analysis` / `draft` / `manual` / `history`）；
-    `labels` 是该章节内命中的实体标签集合（手动通道没有标签，为空）。
+    `source` 说明它从哪个通道进来（`analysis` / `draft` / `history`）；
+    `labels` 是该章节内命中的实体标签集合。
+
+    **14 期 T220：删掉 `manual`**——手动通道整个移除（AC-351），
+    种子只由「结论 / 草稿 / 历史合并」三条通道进来。
     """
 
     chapter_id: int

@@ -24,12 +24,10 @@ import {
   buildChapterIndex,
   buildTitleMap,
   computeVisibleChapters,
-  filterAutoSeedIds,
   filterEntitiesByLabels,
   findChapterParentChain,
   traceChain,
 } from '../src/pages/impactChapterIndex.ts'
-import type { ChapterAggregate } from '../src/pages/impactChapterIndex.ts'
 import type {
   Chapter,
   ImpactEntity,
@@ -39,7 +37,7 @@ import type {
 } from '../src/api/index.ts'
 
 /** 期望执行的用例条数（少一条即报错，防「解析出 0 条 = 通过」）。 */
-const EXPECTED_CASES = 43
+const EXPECTED_CASES = 41
 
 let passed = 0
 
@@ -283,11 +281,11 @@ check('未知标签不丢（补在固定顺序之后）', () => {
   assert.deepEqual(index.get(1)?.labels, ['changed', 'weird'])
 })
 
-check('种子来源区分 manual / analysis', () => {
+check('种子来源区分 draft / analysis', () => {
   const index = buildChapterIndex(
-    result([seed(1, '1 登录', 'manual'), seed(2, '2 支付', 'analysis')], [], []),
+    result([seed(1, '1 登录', 'draft'), seed(2, '2 支付', 'analysis')], [], []),
   )
-  assert.equal(index.get(1)?.seedSource, 'manual')
+  assert.equal(index.get(1)?.seedSource, 'draft')
   assert.equal(index.get(2)?.seedSource, 'analysis')
 })
 
@@ -418,22 +416,22 @@ console.log('--- 种子来源筛选 ---')
 check('按种子来源筛选：只留该来源的种子', () => {
   const index = buildChapterIndex(
     result(
-      [seed(1, '1 概述', 'manual'), seed(2, '1.1 登录', 'analysis')],
+      [seed(1, '1 概述', 'draft'), seed(2, '1.1 登录', 'analysis')],
       [path(1, '1 概述', 2, '1.1 登录', 1, 0.9)],
       [],
     ),
   )
-  const visible = computeVisibleChapters(filterTree(), index, [], ['manual'])
-  // 第 1 章是 manual 种子 → 自己可见；第 2 章是 analysis 种子 → 不可见
+  const visible = computeVisibleChapters(filterTree(), index, [], ['draft'])
+  // 第 1 章是 draft 种子 → 自己可见；第 2 章是 analysis 种子 → 不可见
   assert.equal(visible.get(1), true)
   assert.equal(visible.get(2), false)
 })
 
 check('来源筛选与标签筛选是 AND 关系', () => {
-  // 第 1 章 = manual 种子 **且** 有 changed 实体 → 两个维度都命中
+  // 第 1 章 = draft 种子 **且** 有 changed 实体 → 两个维度都命中
   const index = buildChapterIndex(
     result(
-      [seed(1, '1 概述', 'manual')],
+      [seed(1, '1 概述', 'draft')],
       [path(1, '1 概述', 2, '1.1 登录', 1, 0.9)],
       [entity(1, 'changed', 1), entity(2, 'changed', 2)],
     ),
@@ -443,8 +441,8 @@ check('来源筛选与标签筛选是 AND 关系', () => {
   assert.equal(onlyLabel.get(1), true)
   assert.equal(onlyLabel.get(2), true)
 
-  // 标签 + 来源都筛：第 1 章命中（manual + changed），第 2 章来源不命中 → 隐藏
-  const both = computeVisibleChapters(filterTree(), index, ['changed'], ['manual'])
+  // 标签 + 来源都筛：第 1 章命中（draft + changed），第 2 章来源不命中 → 隐藏
+  const both = computeVisibleChapters(filterTree(), index, ['changed'], ['draft'])
   assert.equal(both.get(1), true)
   assert.equal(both.get(2), false)
 })
@@ -496,44 +494,6 @@ check('多标签是 AND 关系（同一实体要同时满足）', () => {
 check('不匹配的标签过滤掉全部', () => {
   const rows = [entity(1, 'changed', 1)]
   assert.equal(filterEntitiesByLabels(rows, ['new']).length, 0)
-})
-
-// ------------------------------------------------------- filterAutoSeedIds
-
-function aggregateOf(
-  chapterId: number,
-  seedSource: ChapterAggregate['seedSource'],
-): ChapterAggregate {
-  return {
-    chapterId,
-    title: `章节 ${chapterId}`,
-    labels: [],
-    seedSource,
-    hops: seedSource ? 0 : 1,
-    strength: null,
-    chain: null,
-  }
-}
-
-console.log('--- filterAutoSeedIds ---')
-
-check('自动种子（analysis / draft）被过滤掉', () => {
-  const map = new Map<number, ChapterAggregate>([
-    [1, aggregateOf(1, 'analysis')],
-    [2, aggregateOf(2, 'draft')],
-  ])
-  assert.deepEqual(filterAutoSeedIds([1, 2], map), [])
-})
-
-check('manual / history / 非种子章节保留', () => {
-  const map = new Map<number, ChapterAggregate>([
-    [1, aggregateOf(1, 'analysis')],
-    [2, aggregateOf(2, 'manual')],
-    [3, aggregateOf(3, 'history')],
-    [4, aggregateOf(4, null)],
-  ])
-  // 99 不在索引里（极端输入）也不能被误删
-  assert.deepEqual(filterAutoSeedIds([1, 2, 3, 4, 99], map), [2, 3, 4, 99])
 })
 
 // ----------------------------------------------------------------- 收尾

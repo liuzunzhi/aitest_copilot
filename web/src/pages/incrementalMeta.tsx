@@ -181,13 +181,12 @@ export function linkStatusTag(status: string) {
 /**
  * 种子来源（13 期）。
  *
- * `manual` 是用户手动勾选的章节——它在优先级里最高（`manual` > `draft` >
- * `analysis` > `history`），所以颜色给得最醒目。
+ * **14 期 T220 删掉 `manual`**：手动选种子通道整个移除（AC-351），
+ * 剩下的三条通道里 `draft`（新增草稿）优先级最高。
  */
 export const IMPACT_SEED_SOURCE_META: Record<string, { label: string; color: string }> = {
   analysis: { label: '变更源', color: 'orange' },
   draft: { label: '新增草稿', color: 'green' },
-  manual: { label: '手动补充', color: 'purple' },
   history: { label: '历史合并', color: 'default' },
 }
 
@@ -196,15 +195,14 @@ export const IMPACT_SEED_SOURCE_META: Record<string, { label: string; color: str
  *
  * **与 `IMPACT_SEED_SOURCE_META` 的区别**：那套是「通道名」（变更源 / 新增草稿），
  * 给标签墙用；这套是「**人工干预 vs 自动分析**」的角标，给章节树节点用——
- * 用户在树上要一眼分出「这一章是我手动勾的」还是「AI 认出来的」。
+ * 用户在树上要一眼分出「这一章是草稿带来的」还是「AI 认出来的」。
  *
- * **配色口径**：`manual` 给紫色（最醒目，人工干预要突出）；`analysis` 给默认色
- * （AI 识别是常态，不该抢戏）；`draft` 绿色；`history` 灰色。
+ * **配色口径**：`analysis` 给默认色（AI 识别是常态，不该抢戏）；
+ * `draft` 绿色；`history` 灰色。
  */
 export const IMPACT_SEED_BADGE_META: Record<string, { label: string; color: string }> = {
   analysis: { label: 'AI 识别', color: 'default' },
   draft: { label: '新增草稿', color: 'green' },
-  manual: { label: '手动补充', color: 'purple' },
   history: { label: '历史合并', color: 'default' },
 }
 

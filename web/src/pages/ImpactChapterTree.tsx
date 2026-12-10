@@ -18,11 +18,6 @@ interface Props {
   /** 受控展开（章节 id 字符串）。 */
   expandedKeys?: string[]
   onSelect?: (chapterId: number) => void
-  /** 是否显示勾选框（勾中 = 手动补充种子）。 */
-  checkable?: boolean
-  /** 勾选的章节 id（受控）。 */
-  checkedKeys?: number[]
-  onCheck?: (chapterIds: number[]) => void
   /**
    * 当前生效的**标签筛选**（多选，AND 关系）。
    *
@@ -41,7 +36,6 @@ function toTreeData(
   chapters: Chapter[],
   aggregateMap: Map<number, ChapterAggregate>,
   visible: Map<number, boolean>,
-  checkedSet: Set<number>,
 ): DataNode[] {
   const build = (nodes: Chapter[]): DataNode[] =>
     nodes
@@ -49,12 +43,6 @@ function toTreeData(
       .map((node) => {
         const aggregate = aggregateMap.get(node.id)
         const children = build(node.children ?? [])
-        // 自动种子（analysis / draft）**不允许再手动勾选**：
-        // manual 的优先级只会把来源角标覆盖成「手动补充」，没有功能收益。
-        // 例外：已经被勾上的（理论只在切换代码前存在）仍可取消，避免勾不回来。
-        const autoSeed =
-          aggregate?.seedSource === 'analysis' || aggregate?.seedSource === 'draft'
-        const locked = autoSeed && !checkedSet.has(node.id)
         return {
           key: node.id,
           title: (
@@ -62,10 +50,8 @@ function toTreeData(
               chapterId={node.id}
               chapterTitle={node.title}
               aggregate={aggregate}
-              locked={locked}
             />
           ),
-          disableCheckbox: locked,
           children: children.length ? children : undefined,
         }
       })
@@ -87,12 +73,10 @@ function NodeTitle({
   chapterId,
   chapterTitle,
   aggregate,
-  locked,
 }: {
   chapterId: number
   chapterTitle: string
   aggregate: ChapterAggregate | undefined
-  locked: boolean
 }) {
   const labels = aggregate?.labels ?? []
   const isSeed = aggregate?.seedSource != null
@@ -143,14 +127,8 @@ function NodeTitle({
     </Space>
   )
 
-  // 自动种子被锁勾选：悬停标题说明原因，否则用户只会看到「灰掉的框」
-  return locked ? (
-    <Tooltip title="该章节已自动识别为种子，无需手动补充">
-      {content}
-    </Tooltip>
-  ) : (
-    content
-  )
+  // 14 期 T226：章节树是**只读**的（手动选种子通道整体删除）。
+  return content
 }
 
 /**
@@ -161,6 +139,11 @@ function NodeTitle({
  * 波及徽标、来源角标，还要接筛选与联动——塞进 `ChapterPicker`
  * 会把它变成「什么都能干」的组件。
  *
+ * **14 期 T226 / T228：章节树是**只读**的**——手动选种子通道整体删除（D3），
+ * 所以本组件**没有**复选框、没有 `checkable` / `checkedKeys` / `onCheck`。
+ * 点树节点 = **聚焦该章节的实体**（定位），**不是**改扫描范围。
+ * （`ChapterPicker` 本身**不删**——草稿面板仍在用它指定归属章节。）
+ *
  * **节点上的标签是派生展示**（spec §3.1）：标签属于基线实体，不属于章节。
  * 树上的标签 = 该章节下实体的标签聚合，**只能读、不能改**。
  */
@@ -170,9 +153,6 @@ export default function ImpactChapterTree({
   selectedKeys = [],
   expandedKeys,
   onSelect,
-  checkable = false,
-  checkedKeys = [],
-  onCheck,
   activeLabels = [],
 }: Props) {
   const visible = useMemo(
@@ -181,14 +161,8 @@ export default function ImpactChapterTree({
   )
 
   const treeData = useMemo(
-    () =>
-      toTreeData(
-        chapters,
-        aggregateMap,
-        visible,
-        new Set(checkedKeys),
-      ),
-    [chapters, aggregateMap, visible, checkedKeys],
+    () => toTreeData(chapters, aggregateMap, visible),
+    [chapters, aggregateMap, visible],
   )
 
   if (!treeData.length) {
@@ -222,20 +196,14 @@ export default function ImpactChapterTree({
         章节上的标签是派生展示（来自该章节下的基线实体），不能直接修改；要改标签请到基线管理给功能/功能点打标，或在下方实体表勾选后点【评审通过】。
       </Typography.Paragraph>
       <Tree
-        checkable={checkable}
         selectable={onSelect !== undefined}
         defaultExpandAll
         treeData={treeData}
         selectedKeys={selectedKeys}
         expandedKeys={expandedKeys}
-        checkedKeys={checkable ? checkedKeys : undefined}
         onSelect={(keys) => {
           if (!keys.length) return
           onSelect?.(Number(keys[0]))
-        }}
-        onCheck={(checked) => {
-          const keys = Array.isArray(checked) ? checked : checked.checked
-          onCheck?.(keys.map((key) => Number(key)))
         }}
       />
     </div>

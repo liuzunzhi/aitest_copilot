@@ -331,7 +331,9 @@ class ImpactSeedOut(BaseModel):
     """一个种子章节。
 
     `source` 说明它从哪个通道进来：`analysis`（结论）/ `draft`（草稿）/
-    `manual`（手动）/ `history`（历史合并）。同章多通道命中时取优先级最高的。
+    `history`（历史合并）。同章多通道命中时取优先级最高的。
+
+    **14 期 T220：删掉 `manual`**——手动选种子通道整个移除（AC-351）。
     """
 
     chapter_id: int
