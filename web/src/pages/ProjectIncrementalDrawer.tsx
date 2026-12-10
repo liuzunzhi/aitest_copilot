@@ -5,11 +5,10 @@ import {
   Drawer,
   Space,
   Table,
-  Tabs,
   Typography,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { fetchChangedEntities } from '../api'
 import type {
@@ -149,10 +148,20 @@ function ChangedEntitySection({
   )
 }
 
-/** 抽屉内的两个 Tab（13.5 期 T211：物理顺序与默认落点解耦）。 */
-type DrawerTabKey = 'overview' | 'impact'
-
-/** 一次分析的详情抽屉：结论总览 + 变更波及分析两个 Tab。 */
+/**
+ * 一次分析的详情抽屉：**单 Tab「分析结果」**（14 期 T226）。
+ *
+ * **14 期 D3 拍板删除双 Tab**（「变更波及分析」+「结论总览与产出」），
+ * 改为**单页纵向排列**：
+ *
+ * - **不用 Collapse 分段**：折叠 = 子节点不在 DOM = e2e 必须先点开才能断言
+ *   （13 期 §8.4 踩过的坑，T208 又踩了一次）；而且单 Tab 的核心价值
+ *   就是「一屏看全」，折叠反而背道而驰；
+ * - **保留原来的 `Typography.Title` 分段**：内容本来就靠标题分区，
+ *   不需要额外的折叠容器。
+ *
+ * **访客看不到影响面板**：这些端点对访客一律 403（spec §3.6）。
+ */
 export default function ProjectIncrementalDrawer({
   open,
   analysis,
@@ -164,21 +173,6 @@ export default function ProjectIncrementalDrawer({
   onRefresh,
 }: Props) {
   const analysisId = analysis?.id ?? null
-
-  /**
-   * Tab 受控状态（13.5 期 T211）。
-   *
-   * **带上 analysisId**：换一条分析记录时不需要 effect 复位——
-   * 记录变了就视为没选过，自动落回「结论总览」（spec §3.7 默认落点不变）。
-   */
-  const [tabState, setTabState] = useState<{
-    analysisId: number | null
-    key: DrawerTabKey
-  }>({ analysisId: null, key: 'overview' })
-  const activeTab: DrawerTabKey =
-    analysisId !== null && tabState.analysisId === analysisId
-      ? tabState.key
-      : 'overview'
 
   /**
    * 波及分析的统计（**只承载引导条要的波及实体数 + 草稿数**）。
@@ -197,12 +191,13 @@ export default function ProjectIncrementalDrawer({
       ? impactStats
       : null
 
-  const switchTab = useCallback((key: DrawerTabKey) => {
-    setTabState((current) => ({
-      analysisId: analysisId ?? current.analysisId,
-      key,
-    }))
-  }, [analysisId])
+  /**
+   * 草稿面板的 DOM 锚点（14 期 T226）。
+   *
+   * **单 Tab 之后「去处理草稿」不再是切 Tab，而是滚动定位**——
+   * 草稿面板与实体表同页共存，切 Tab 反而让用户找不到北。
+   */
+  const draftSectionRef = useRef<HTMLDivElement | null>(null)
 
   const handleStatsChange = useCallback(
     (stats: { entityCount: number; draftCount: number }) => {
@@ -214,6 +209,17 @@ export default function ProjectIncrementalDrawer({
 
   const handlePendingCountChange = useCallback((count: number) => {
     setPendingConflictCount(count)
+  }, [])
+
+  /**
+   * 「去处理草稿」：滚动到草稿面板（14 期 T226）。
+   *
+   * **只滚动自己的容器**：`scrollIntoView` 默认会滚**整个页面**，
+   * 抽屉是 fixed 定位的，滚页面既没效果又可能把抽屉外的背景带走。
+   * `block: 'nearest'` = 目标已可见时**不动**（不打扰用户当前视线）。
+   */
+  const scrollToDrafts = useCallback(() => {
+    draftSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
   }, [])
 
   const conclusionColumns: ColumnsType<IncrementalConclusion> = [
@@ -276,7 +282,7 @@ export default function ProjectIncrementalDrawer({
 
   const overviewTab = analysis ? (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
-      {/* 引导条（13.5 期 T211 / D2 拍板）：放在【结论总览】Tab 顶部，
+      {/* 引导条（13.5 期 T211 / D2 拍板）：放在内容顶部，
           不做抽屉全局横幅——它是「这一页该怎么看」的提示。 */}
       <Alert
         type="info"
@@ -289,9 +295,7 @@ export default function ProjectIncrementalDrawer({
               波及实体 {currentImpactStats ? `${currentImpactStats.entityCount} 个` : '—'} ·
               待处理草稿 {currentImpactStats ? `${currentImpactStats.draftCount} 个` : '—'} ·
               待裁决冲突 {pendingConflictCount} 条
-              {currentImpactStats || isGuest
-                ? null
-                : '（打开 ① 变更波及分析后自动更新）'}
+              {currentImpactStats || isGuest ? null : '（扫描完成后自动更新）'}
             </span>
             <span>
               变更实体清单 / 新增草稿 / 局部结论由第一遍分析<Typography.Text strong>自动产出</Typography.Text>
@@ -375,7 +379,26 @@ export default function ProjectIncrementalDrawer({
         />
       ) : null}
 
-      <div data-testid="incremental-changed-entities">
+      {/*
+        变更波及分析（14 期 T226：单 Tab 后从独立 Tab 并入正文）。
+
+        **访客不渲染**：这些端点对访客一律 403（spec §3.6）。
+      */}
+      {isGuest ? null : (
+        <div data-testid="incremental-impact-section">
+          <Typography.Title level={5} style={{ marginTop: 0 }}>
+            变更波及分析
+          </Typography.Title>
+          <IncrementalImpactPanel
+            analysis={analysis}
+            canWrite
+            onStatsChange={handleStatsChange}
+            onGoToDrafts={scrollToDrafts}
+          />
+        </div>
+      )}
+
+      <div data-testid="incremental-changed-entities" ref={draftSectionRef}>
         <Typography.Title level={5} style={{ marginTop: 0 }}>
           本次变更实体清单
         </Typography.Title>
@@ -465,39 +488,6 @@ export default function ProjectIncrementalDrawer({
    * 顺序只表达「建议先看哪一步」，不改用户落点——5 个既有 e2e 都盯着
    * `incremental-conclusion-table`，换落点会让它们全部失效。
    */
-  const tabItems = analysis
-    ? [
-        // 访客不渲染波及分析：这些端点对访客一律 403（spec §3.6）
-        ...(isGuest
-          ? []
-          : [
-              {
-                key: 'impact',
-                label: (
-                  <span data-testid="incremental-tab-impact">① 变更波及分析</span>
-                ),
-                children: (
-                  <IncrementalImpactPanel
-                    analysis={analysis}
-                    canWrite
-                    onStatsChange={handleStatsChange}
-                    onGoToDrafts={() => switchTab('overview')}
-                  />
-                ),
-              },
-            ]),
-        {
-          key: 'overview',
-          label: (
-            <span data-testid="incremental-tab-overview">
-              {isGuest ? '结论总览与产出' : '② 结论总览与产出'}
-            </span>
-          ),
-          children: overviewTab,
-        },
-      ]
-    : []
-
   return (
     <Drawer
       title={analysis ? `分析记录 #${analysis.id}` : '分析记录'}
@@ -506,13 +496,15 @@ export default function ProjectIncrementalDrawer({
       onClose={onClose}
       loading={loading}
     >
+      {/*
+        单 Tab「分析结果」（14 期 T226 / D3）。
+
+        **保留 `incremental-drawer-tabs` 这个 testid**：C4 红线说
+        「既有 testid 一个不删」——它现在指向整个内容区，
+        e2e 用它判断「抽屉内容已渲染」。
+      */}
       {analysis ? (
-        <Tabs
-          activeKey={activeTab}
-          onChange={(key) => switchTab(key as DrawerTabKey)}
-          items={tabItems}
-          data-testid="incremental-drawer-tabs"
-        />
+        <div data-testid="incremental-drawer-tabs">{overviewTab}</div>
       ) : null}
     </Drawer>
   )

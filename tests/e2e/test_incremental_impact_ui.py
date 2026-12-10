@@ -1,15 +1,15 @@
 """变更波及分析前台核对（13 期 T203）。
 
-页面入口：项目详情 →「增量分析」Tab → 详情抽屉（结论总览 / 变更波及分析）。
+页面入口：项目详情 →「增量分析」Tab → 详情抽屉（**单 Tab「分析结果」**，14 期 T226）。
 
 覆盖：
-- AC-313：抽屉 Tab 切换、链路区、受影响实体清单、草稿区渲染；
+- AC-313：抽屉内容渲染、只读溯源详情、受影响实体清单、草稿区、导出按钮；
 - AC-314 + AC-323：勾选实体 → 评审通过 → 基线侧出现标签，且能经
   `source_analysis_id` 间接溯源到文档（`baseline_labels` 没有新增来源列）；
 - AC-319：草稿编辑 → 采纳 → `baseline_functions` 新增行且
   `source_method='incremental_new'`；
 - AC-315：结清按钮限管理员 → 点击后结论行变 `archived`（行数不变）；
-- 访客看不到「变更波及分析」Tab 与变更实体清单。
+- 访客看不到变更波及分析面板与变更实体清单。
 
 Mock 第一遍只返回空结论，结论 / 章节边 / 草稿由
 `support.seed_impact_rows` 按真实表结构补写；评审回写、草稿采纳、结清
@@ -214,9 +214,10 @@ def test_ac_313_impact_tabs_and_entity_list_ui(
     expect(admin_page.get_by_test_id("new-draft-table")).to_contain_text("退款审核")
     shot(admin_page, "overview-tab", full_page=False)
 
-    # Tab2：变更波及分析（13.5 期 T211：物理顺序在前，带序号徽标）
-    expect(admin_page.get_by_test_id("incremental-tab-impact")).to_contain_text("①")
-    admin_page.get_by_test_id("incremental-tab-impact").click()
+    # 14 期 T226：双 Tab → 单 Tab「分析结果」。
+    # **不再有 Tab 切换**——变更波及分析与结论总览同页共存。
+    expect(admin_page.get_by_test_id("incremental-tab-impact")).to_have_count(0)
+    expect(admin_page.get_by_test_id("incremental-tab-overview")).to_have_count(0)
     expect(admin_page.get_by_test_id("impact-panel")).to_be_visible()
     expect(admin_page.get_by_test_id("impact-chapter-tree")).to_be_visible()
     # 13.5.1 修复：节点标题必须用章节树自带标题，不能退化成「章节 #id」
@@ -228,27 +229,37 @@ def test_ac_313_impact_tabs_and_entity_list_ui(
     )
     expect(admin_page.get_by_test_id("impact-seed-list")).to_contain_text("变更源")
 
-    paths = admin_page.get_by_test_id("impact-paths-collapse")
-    expect(paths).to_be_visible()
-    expect(paths).to_contain_text("第 1 跳")
-    # 逐跳明细在 Popover 里（13.5 期 T208：Collapse 改为紧凑表格 + Popover）：
-    # 明细**默认不在 DOM**，必须先点「查看」再断言——与改造前
-    # 「先展开 Collapse 再断言」是同一个语义，只换交互方式。
-    paths.locator('[data-testid^="impact-path-detail-"]').first.click()
-    popover = admin_page.locator(".ant-popover:visible")
-    expect(popover).to_contain_text("引用")
-    expect(popover).to_contain_text("0.85")
-    admin_page.keyboard.press("Escape")
+    # 14 期 T226：**独立链路区已删**（D3 拍板），链路改由溯源抽屉承载。
+    # `impact-paths-collapse` testid 迁到抽屉内（testid 本身保留）。
+    expect(admin_page.get_by_test_id("impact-paths-collapse")).to_have_count(0)
 
     entity_table = admin_page.get_by_test_id("impact-entity-table")
     expect(entity_table).to_be_visible()
     expect(entity_table).to_contain_text("扫码支付")
     expect(entity_table).to_contain_text("变更")
-    expect(
-        admin_page.get_by_test_id(
-            f"impact-entity-row-function-{ctx['function']['id']}"
-        )
-    ).to_be_visible()
+    entity_row = admin_page.get_by_test_id(
+        f"impact-entity-row-function-{ctx['function']['id']}"
+    )
+    expect(entity_row).to_be_visible()
+
+    # 14 期 T226：点「溯源」打开只读溯源详情，链路在这里展示。
+    admin_page.get_by_test_id(
+        f"impact-trace-open-function-{ctx['function']['id']}"
+    ).click()
+    trace = admin_page.get_by_test_id("impact-trace-drawer")
+    expect(trace).to_be_visible()
+    paths = admin_page.get_by_test_id("impact-paths-collapse")
+    expect(paths).to_be_visible()
+    expect(paths).to_contain_text("第 1 跳")
+    # 逐跳明细表在抽屉里（14 期从 Popover 改成表格：抽屉空间够，不需要浮层）
+    chain_table = admin_page.get_by_test_id("impact-trace-chain-table")
+    expect(chain_table).to_be_visible()
+    expect(chain_table).to_contain_text("引用")
+    expect(chain_table).to_contain_text("0.85")
+    admin_page.keyboard.press("Escape")
+
+    # 14 期 T226：导出 CSV 按钮存在（只读操作，访客也能用）
+    expect(admin_page.get_by_test_id("impact-export-button")).to_be_visible()
 
     # 13.5 期 T207：标签墙可点选筛选（点一次生效、再点取消）
     filter_tag = admin_page.get_by_test_id("impact-filter-tag-changed")
@@ -274,8 +285,8 @@ def test_ac_313_impact_tabs_and_entity_list_ui(
     expect(admin_page.locator(".ant-tooltip:visible")).to_contain_text("409 冲突")
     admin_page.keyboard.press("Escape")
 
-    # 13.5 期 T211 / AC-333：引导条在【结论总览】顶部，数字来自真实扫描
-    admin_page.get_by_test_id("incremental-tab-overview").click()
+    # 13.5 期 T211 / AC-333：引导条在内容顶部，数字来自真实扫描
+    # （14 期 T226：单 Tab 后不再需要切回「结论总览」Tab）
     guide = admin_page.get_by_test_id("impact-overview-guide")
     expect(guide).to_be_visible()
     expect(guide).to_contain_text("波及实体 1 个")
@@ -344,7 +355,8 @@ def test_ac_314_323_review_writes_label_with_trace_ui(
     admin_page.reload()
     _open_incremental(admin_page, ctx["project"]["name"])
     _open_detail(admin_page, ctx["analysis"]["id"])
-    admin_page.get_by_test_id("incremental-tab-impact").click()
+    # 14 期 T226：单 Tab 后变更波及分析就在同一页，不需要切 Tab
+    expect(admin_page.get_by_test_id("impact-panel")).to_be_visible()
 
     row = admin_page.get_by_test_id(
         f"impact-entity-row-function-{ctx['function']['id']}"
@@ -414,10 +426,10 @@ def test_ac_315_settle_from_baseline_management_ui(
 
 
 @pytest.mark.task("T203")
-def test_guest_cannot_see_impact_tab_ui(
+def test_guest_cannot_see_impact_panel_ui(
     api, make_user, page_as, shot
 ) -> None:
-    """访客看不到「变更波及分析」Tab 与变更实体清单。"""
+    """访客看不到变更波及分析面板与变更实体清单。"""
     ctx = _prepare_analysis(api, make_user)
     guest = make_user()
     api.add_member(ctx["project"]["id"], guest["id"], "guest")
@@ -428,7 +440,10 @@ def test_guest_cannot_see_impact_tab_ui(
     page.get_by_test_id(f"incremental-detail-btn-{ctx['analysis']['id']}").click()
     expect(page.get_by_test_id("incremental-conclusion-table")).to_be_visible()
 
-    expect(page.get_by_test_id("incremental-tab-impact")).to_have_count(0)
+    # 14 期 T226：变更波及分析从独立 Tab 变成正文里的一段。
+    # **访客整段不渲染**（这些端点对访客一律 403，spec §3.6）。
+    expect(page.get_by_test_id("incremental-impact-section")).to_have_count(0)
+    expect(page.get_by_test_id("impact-panel")).to_have_count(0)
     expect(page.get_by_test_id("incremental-changed-entity-table")).to_have_count(0)
     expect(page.get_by_text("访客无权限查看变更实体清单与新增草稿。")).to_be_visible()
     shot(page, "guest-readonly", full_page=False)

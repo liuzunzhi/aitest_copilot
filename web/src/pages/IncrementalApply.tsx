@@ -2,7 +2,11 @@ import { useCallback, useEffect, useState } from 'react'
 import { App as AntdApp, Alert, Button, Space, Table, Tag, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 
-import { listAppliedLabels, runIncrementalApply } from '../api'
+import {
+  fetchIncrementalImpact,
+  listAppliedLabels,
+  runIncrementalApply,
+} from '../api'
 import type { AppliedLabel, ApplyResult, ClearReason, IncrementalAnalysis } from '../api'
 import { errorMessage } from '../api/client'
 import { CLEAR_REASON_META } from './baselineMeta'
@@ -56,19 +60,82 @@ export default function IncrementalApply({ projectId, analysis, canWrite, onChan
   const canTrigger = canWrite && analysis.second_pass_status === 'succeeded'
 
   /**
-   * 二次确认（13.5 期 T211 / AC-333 / plan §2.8）。
+   * **预计**会被自动打标的受影响实体数（14 期 T226 / 偏差 #70 / AC-367）。
+   *
+   * **为什么是「预计」而不是准确值**：`apply_stats.diffusion_count`
+   * 是**产出跑完后**才有的统计，而确认弹窗在**产出之前**弹出。
+   * 要拿到准确的 N 只能新加一个后端端点（超出本期范围）。
+   *
+   * **数据源 = `GET /impact` 的渠道 C 实体数**（`source='diffusion'`）——
+   * 那正是产出阶段会自动打标的**同一批**实体。
+   *
+   * **两者可能不等**：目标在产出前被归档 → 实际少写。
+   * 所以文案说的是「**预计**」，不是「将写入 N 条」（后者会被当成承诺）。
+   *
+   * **null = 还没算出来**（请求失败 / 尚未加载 / 没权限）：
+   * 此时**不显示数字**，只说「数量待统计」——
+   * 宁可少说，也不能说错（说「不会自动写入」是**事实错误**：
+   * 开关状态只有产出后才知道）。
+   */
+  const [estimatedDiffusion, setEstimatedDiffusion] = useState<number | null>(null)
+
+  /**
+   * **只对能产出的人拉预估数**。
+   *
+   * 访客调 `GET /impact` 会拿到 403（spec §3.6）——
+   * 无意义的失败请求 + 控制台报错，不如不发。
+   */
+  useEffect(() => {
+    if (!canWrite) return
+    let cancelled = false
+    void (async () => {
+      try {
+        const scan = await fetchIncrementalImpact(projectId, analysis.id)
+        if (cancelled) return
+        const count = scan.entities.filter(
+          (entity) => entity.source === 'diffusion',
+        ).length
+        setEstimatedDiffusion(count)
+      } catch {
+        // 算不出预估数**不该阻断产出**——数字只是提示，不是前置校验。
+        if (!cancelled) setEstimatedDiffusion(null)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [projectId, analysis.id, canWrite])
+
+  /**
+   * 二次确认（13.5 期 T211 / AC-333 / plan §2.8；14 期 T226 改文案）。
    *
    * **恒显、只提醒、不阻断**：本期没有任何载体记录「本轮是否已评审过」，
    * 所以文案写成「无论评审与否都成立」的形态，不做状态判断。
+   *
+   * **14 期 T226 修正（偏差 #70）**：旧文案写的是「**不包含**图谱扩散出的
+   * 受影响实体」——**这句话在 T221-3 之后是错的**：渠道 C 的 `affected`
+   * 现在会被**自动写入**。留着会让用户以为产出不含受影响标签，
+   * 从而做出错误决策（比如先去手工评审一遍）。
    */
   function confirmThenTrigger() {
     modal.confirm({
       title: '确认应用产出？',
       content: (
         <div data-testid="impact-apply-confirm">
-          直接产出将只应用第二遍的裁决结果（
-          <Typography.Text strong>不包含图谱扩散出的受影响实体</Typography.Text>
-          ）。若你已在【变更波及分析】确认过波及范围，可先执行评审回写。确定继续？
+          <Space direction="vertical" size={4}>
+            <span>
+              本次产出将写入第二遍的变更裁决，并把
+              <Typography.Text strong>
+                {estimatedDiffusion === null
+                  ? '图谱扩散自动打标出的受影响标签'
+                  : `预计 ${estimatedDiffusion} 条图谱扩散自动打标出的受影响标签`}
+              </Typography.Text>
+              一并写入。
+            </span>
+            <span>
+              产出后仍可在【基线管理】中调整；撤销只清除标签、保留记录。
+            </span>
+          </Space>
         </div>
       ),
       okText: '继续产出',
@@ -211,6 +278,15 @@ export default function IncrementalApply({ projectId, analysis, canWrite, onChan
           {stats.affected_count}）· 跳过目标缺失 {stats.skipped_missing_count} · 新增跳过{' '}
           {stats.skipped_new_count} · 未变更 {stats.unchanged_count} · 冲突落标{' '}
           {stats.conflict_label_count} · 快照 #{stats.revision_id}（{stats.revision_status}）
+          {/*
+            14 期 T221-3 / D7：图谱扩散自动打标数与**开关状态**分开展示。
+
+            **开关状态单独显示**：开关开着但这次 0 命中时，
+            只显示「自动打标 0 条」会让用户误以为「功能没生效」。
+          */}
+          {stats.auto_affected
+            ? ` · 图谱扩散自动打标 ${stats.diffusion_count} 条`
+            : ' · 本次未启用图谱扩散自动打标'}
         </Typography.Text>
       ) : null}
 

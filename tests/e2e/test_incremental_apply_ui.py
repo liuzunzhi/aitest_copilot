@@ -185,10 +185,15 @@ def test_ac_98_101_apply_then_revoke_ui(admin_page: Page, api, make_user, shot) 
     expect(applied_table).to_contain_text("还没有产出标签")
 
     admin_page.get_by_test_id("incremental-apply-btn").click()
-    # 13.5 期 T211：产出前恒弹二次确认（提醒不是拦截），文案必须如实说明
-    # 「只应用第二遍的裁决结果」。
+    # 13.5 期 T211：产出前恒弹二次确认（提醒不是拦截）。
+    # 14 期 T226 修正文案（偏差 #70）：旧文案「不包含图谱扩散出的受影响实体」
+    # 在 T221-3 之后是**错的**——渠道 C 的 affected 现在会被自动写入。
+    # 新文案如实说明「预计写入 N 条」受影响标签。
     confirm = visible_modal(admin_page)
-    expect(confirm).to_contain_text("不包含图谱扩散出的受影响实体")
+    expect(confirm).to_contain_text("图谱扩散")
+    expect(confirm).to_contain_text("受影响标签")
+    # 旧文案必须**不再出现**（它是错误信息，不是过时信息）
+    expect(confirm).not_to_contain_text("不包含图谱扩散出的受影响实体")
     confirm.get_by_role("button", name="继续产出").click()
     expect(admin_page.locator(".ant-message")).to_contain_text("产出完成")
 

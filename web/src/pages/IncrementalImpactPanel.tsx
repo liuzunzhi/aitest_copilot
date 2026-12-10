@@ -1,16 +1,13 @@
 import {
   Alert,
   App as AntdApp,
-  Popover,
   Select,
   Space,
   Spin,
   Switch,
-  Table,
   Tag,
   Typography,
 } from 'antd'
-import type { ColumnsType } from 'antd/es/table'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import {
@@ -23,25 +20,21 @@ import {
 import type {
   Chapter,
   ImpactEntity,
-  ImpactPath,
   IncrementalAnalysis,
   IncrementalImpactResult,
 } from '../api'
 import { errorMessage } from '../api/client'
 import ImpactChapterTree from './ImpactChapterTree'
 import ImpactEntityTable from './ImpactEntityTable'
+import ImpactTraceDrawer from './ImpactTraceDrawer'
 import {
   IMPACT_SEED_BADGE_META,
   LABEL_META,
   impactSeedSourceTag,
-  linkSourceTag,
-  linkTypeTag,
-  strengthTag,
 } from './incrementalMeta'
 import {
   buildChapterIndex,
   buildTitleMap,
-  filterAutoSeedIds,
   filterEntitiesByLabels,
   findChapterParentChain,
 } from './impactChapterIndex'
@@ -51,9 +44,10 @@ interface Props {
   /** 评审回写（普通成员及以上可用；访客看不到本面板）。 */
   canWrite: boolean
   /**
-   * 「去处理」跳转（13.5 期 T210 / AC-332）：切到【结论总览 · 新增草稿】。
+   * 「去处理」跳转（13.5 期 T210 / AC-332）。
    *
-   * Tab 是抽屉管的——面板只发事件，不自己改路由。
+   * **14 期 T226 改为滚动定位**：单 Tab 之后草稿面板与本面板**同页共存**，
+   * 不再需要切 Tab —— 抽屉收到事件后滚到草稿面板即可。
    */
   onGoToDrafts?: () => void
   /**
@@ -110,6 +104,8 @@ export default function IncrementalImpactPanel({
   const { message } = AntdApp.useApp()
   const projectId = analysis.project_id
   const analysisId = analysis.id
+  /** 分析统计（上下文截断标记从这里取）。 */
+  const stats = analysis.stats
 
   const [data, setData] = useState<IncrementalImpactResult | null>(null)
   // 项目内有没有 active 的功能（没有就无从映射受影响实体）
@@ -120,7 +116,6 @@ export default function IncrementalImpactPanel({
 
   const [maxHops, setMaxHops] = useState(3)
   const [includeHistory, setIncludeHistory] = useState(false)
-  const [manualChapterIds, setManualChapterIds] = useState<number[]>([])
 
   // ---- 13.5 期 T207：标签墙筛选 + 树/表双向联动 ----
   /** 章节树（`listChapters` 的嵌套结构）。 */
@@ -136,11 +131,13 @@ export default function IncrementalImpactPanel({
   /** 表的展开状态（受控：表 → 树联动时要补祖先链）。 */
   const [treeExpandedKeys, setTreeExpandedKeys] = useState<string[]>([])
   /**
-   * 要高亮的**链路行**（13.5 期 T208 表 → 链路联动）。
+   * 待查看溯源的实体（14 期 T226 / AC-362）。
    *
-   * key 形如 `{from}-{to}`；`null` 表示没有高亮行。
+   * **`null` = 抽屉关闭**。抽屉内容是**只读**的，
+   * 本面板是它的持有者——因为抽屉要传 `paths` / `titleMap`，
+   * 这两份数据都在本面板手里。
    */
-  const [focusPathKey, setFocusPathKey] = useState<string | null>(null)
+  const [traceEntity, setTraceEntity] = useState<ImpactEntity | null>(null)
 
   /**
    * 待处理草稿数（13.5 期 T210 / AC-332 / AC-334）。
@@ -155,10 +152,9 @@ export default function IncrementalImpactPanel({
     const scan = await fetchIncrementalImpact(projectId, analysisId, {
       max_hops: maxHops,
       include_history: includeHistory,
-      chapter_ids: manualChapterIds.length ? manualChapterIds.join(',') : undefined,
     })
     setData(scan)
-  }, [projectId, analysisId, maxHops, includeHistory, manualChapterIds])
+  }, [projectId, analysisId, maxHops, includeHistory])
 
   useEffect(() => {
     let cancelled = false
@@ -196,11 +192,6 @@ export default function IncrementalImpactPanel({
   function changeHistory(value: boolean) {
     setLoading(true)
     setIncludeHistory(value)
-  }
-
-  function changeManualChapters(value: number | number[] | null) {
-    setLoading(true)
-    setManualChapterIds(Array.isArray(value) ? value : [])
   }
 
   // ---- 13.5 期 T207：筛选与联动 ----
@@ -241,6 +232,9 @@ export default function IncrementalImpactPanel({
    *
    * **为什么要补祖先链**：antd `Tree` 的受控 `expandedKeys` 不会自动展开
    * 父级——不补的话目标节点藏在折叠的父级里，用户看不到「高亮在哪」。
+   *
+   * **14 期 T226：不再高亮链路行**——独立链路区已删（14 期 D3），
+   * 链路改由溯源抽屉展示，没有「链路行」可高亮了。
    */
   function focusRow(row: ImpactEntity) {
     setHighlightChapterId(row.chapter_id)
@@ -250,26 +244,6 @@ export default function IncrementalImpactPanel({
       for (const id of chain) next.add(String(id))
       return [...next]
     })
-    // 表 → 链路：高亮「到达该实体所在章节」的那条链路。
-    // 种子（hops=0）没有入边，`via_chapters` 只有自己 → 不高亮链路。
-    if (row.hops > 0 && row.via_chapters.length >= 2) {
-      setFocusPathKey(
-        `${row.via_chapters[row.via_chapters.length - 2]}-${row.chapter_id}`,
-      )
-    } else {
-      setFocusPathKey(null)
-    }
-  }
-
-  /**
-   * 链路 → 表：点链路行 → 实体表聚焦该路径的**终点章节**。
-   *
-   * 为什么聚焦终点：`paths` 的语义是「从 A 扩散到 B」，
-   * 受影响实体归属于 **B**（A 是传导来源）。
-   */
-  function focusPath(path: ImpactPath) {
-    setFocusChapterId(path.to_chapter_id)
-    setFocusPathKey(`${path.from_chapter_id}-${path.to_chapter_id}`)
   }
 
   const reviewSelected = useCallback(
@@ -314,7 +288,6 @@ export default function IncrementalImpactPanel({
     const counts: Record<string, number> = {
       analysis: 0,
       draft: 0,
-      manual: 0,
       history: 0,
     }
     for (const seed of seeds) {
@@ -373,99 +346,36 @@ export default function IncrementalImpactPanel({
   const emptyText = useMemo(() => {
     if (!hasAssets) return '当前项目暂无基线功能/流程资产，无法映射受影响实体'
     if (!seeds.length) {
-      // 手动勾了章节却一个种子都没有 = 勾的都不在当前文档版本里
-      if (manualChapterIds.length) return '请勾选要探测的章节。'
       return '本次增量分析未找到包含new/changed/affected基线实体的章节，无法执行变更波及分析'
     }
     if (!entities.length) return '图谱扩散扫描完成，未找到关联波及章节与基线实体'
     return null
-  }, [hasAssets, seeds.length, manualChapterIds.length, entities.length])
-
-  /**
-   * 链路表列（13.5 期 T208）。
-   *
-   * **逐跳明细放 Popover**（D3 拍板）：Collapse 的非活动面板不渲染子节点，
-   * e2e 必须先点开才能断言（13 期 §8.4 的坑）。表格 + Popover 让
-   * 「链路总览」默认可见，明细按需展开。
-   */
-  const pathColumns: ColumnsType<ImpactPath> = [
-    {
-      title: '起点章节',
-      dataIndex: 'from_chapter_title',
-      render: (value: string) => value || '—',
-    },
-    {
-      title: '终点章节',
-      dataIndex: 'to_chapter_title',
-      render: (value: string) => value || '—',
-    },
-    {
-      title: '跳数',
-      dataIndex: 'hops',
-      width: 80,
-      render: (value: number) => `第 ${value} 跳`,
-    },
-    {
-      title: '强度',
-      dataIndex: 'strength',
-      width: 80,
-      render: (value: string) => strengthTag(value),
-    },
-    {
-      title: '置信度',
-      dataIndex: 'path_confidence',
-      width: 90,
-      render: (value: number) => value.toFixed(2),
-    },
-    {
-      title: '明细',
-      key: 'detail',
-      width: 80,
-      /**
-       * 逐跳明细：边类型 / 来源 / 置信度 / 理由（理由为空显示「无」，
-       * 与 12.5 期口径一致）。
-       */
-      render: (_, path) => (
-        <Popover
-          title="逐跳明细"
-          content={
-            <Space direction="vertical" size={4} style={{ maxWidth: 420 }}>
-              {path.chain.length ? (
-                path.chain.map((edge, index) => (
-                  <Space
-                    key={`${index}-${edge.link_type}-${edge.confidence}`}
-                    size={6}
-                    wrap
-                  >
-                    <span>第 {index + 1} 跳</span>
-                    {linkTypeTag(edge.link_type)}
-                    {linkSourceTag(edge.source)}
-                    <Typography.Text type="secondary">
-                      置信 {edge.confidence.toFixed(2)}
-                    </Typography.Text>
-                    <Typography.Text type="secondary">
-                      理由：{edge.rationale ?? '无'}
-                    </Typography.Text>
-                  </Space>
-                ))
-              ) : (
-                <Typography.Text type="secondary">无逐跳明细</Typography.Text>
-              )}
-            </Space>
-          }
-        >
-          <Typography.Link
-            data-testid={`impact-path-detail-${path.from_chapter_id}-${path.to_chapter_id}`}
-          >
-            查看
-          </Typography.Link>
-        </Popover>
-      ),
-    },
-  ]
+  }, [hasAssets, seeds.length, entities.length])
 
   return (
     <Space direction="vertical" size={12} style={{ width: '100%' }} data-testid="impact-panel">
+      {/*
+        上下文截断的统一提示（14 期 T226 / 上游 §5.4.5）。
+
+        **两个布尔合并成一条文案**（上游 §7.1 固定口径）：
+        `context_count_truncated`（数量超上限）与 `context_budget_truncated`
+        （预算不够）**任一为真**就显示同一条——
+        不为每个字段各写一套，也不只判断其中一个。
+
+        **放在面板顶部**（不是实体表里）：这两个标记是**整次分析**的状态，
+        放在某张表上方会让人误以为「只是这张表被截断了」。
+
+        **文案逐字固定**（上游 §7.1）：前端不得为两个字段分别写提示。
+      */}
+      {stats?.context_count_truncated || stats?.context_budget_truncated ? (
+        <Alert
+          type="warning"
+          showIcon
+          data-testid="impact-context-truncated"
+          message="因上下文长度限制，部分引用章节参考信息已被截断"
+        />
+      ) : null}
+
       {/* ---- 标签墙（可点选筛选）---- */}
       <div>
         <Typography.Text strong>按标签筛选</Typography.Text>
@@ -513,9 +423,12 @@ export default function IncrementalImpactPanel({
       <Space wrap size={12}>
         <Space direction="vertical" size={2}>
           <Typography.Text strong>章节与派生标签</Typography.Text>
-          {/* 勾选语义必须在**动手之前**讲清：勾选不是「打标签」，是「补种子」 */}
+          {/*
+            14 期 T226：章节树改为**只读**（D3 拍板删除手动选种子）。
+            点树节点仍是「聚焦该章节的实体」——那不是改扫描范围，是定位。
+          */}
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            勾选章节 = 把它加入本次扫描的种子（优先于自动识别）；取消勾选即恢复自动结果。
+            点章节可定位该章的实体；本次扫描范围由分析结果自动确定。
           </Typography.Text>
         </Space>
         <div style={{ minWidth: 320, maxHeight: 260, overflow: 'auto' }}>
@@ -525,10 +438,6 @@ export default function IncrementalImpactPanel({
             selectedKeys={highlightChapterId !== null ? [highlightChapterId] : []}
             expandedKeys={treeExpandedKeys.length ? treeExpandedKeys : undefined}
             onSelect={focusChapter}
-            checkable
-            checkedKeys={manualChapterIds}
-            // 自动种子不能被手动补充覆盖；勾父级时的**级联**也在这里兜住。
-            onCheck={(ids) => changeManualChapters(filterAutoSeedIds(ids, aggregateMap))}
             activeLabels={activeLabels}
           />
         </div>
@@ -553,8 +462,7 @@ export default function IncrementalImpactPanel({
       </Space>
 
       <Typography.Text type="secondary" data-testid="impact-seed-summary">
-        种子：结论 {seedCounts.analysis} 个 · 草稿 {seedCounts.draft} 个 · 手动补充{' '}
-        {seedCounts.manual} 个
+        种子：结论 {seedCounts.analysis} 个 · 草稿 {seedCounts.draft} 个
         {includeHistory ? ` · 历史合并 ${seedCounts.history} 个` : ''}
       </Typography.Text>
 
@@ -577,42 +485,11 @@ export default function IncrementalImpactPanel({
             <Alert type="info" showIcon message={emptyText} data-testid="impact-empty" />
           ) : null}
 
-          {paths.length ? (
-            <div data-testid="impact-paths-section">
-              <Typography.Title level={5} style={{ marginTop: 0 }}>
-                章节链路（{paths.length}）
-              </Typography.Title>
-              {/* 容器 testid 沿用旧名 `impact-paths-collapse`（D3 硬约束）：
-                  13 期 e2e 用它定位，改名会破既有用例。 */}
-              <div data-testid="impact-paths-collapse">
-                <Table<ImpactPath>
-                  size="small"
-                  rowKey={(path) =>
-                    `${path.from_chapter_id}-${path.to_chapter_id}`
-                  }
-                  columns={pathColumns}
-                  dataSource={paths}
-                  pagination={false}
-                  data-testid="impact-path-table"
-                  rowClassName={(path) =>
-                    focusPathKey ===
-                    `${path.from_chapter_id}-${path.to_chapter_id}`
-                      ? 'impact-entity-row-focused'
-                      : ''
-                  }
-                  onRow={(path) => ({
-                    'data-testid': `impact-path-row-${path.from_chapter_id}-${path.to_chapter_id}`,
-                    onClick: () => focusPath(path),
-                    style: { cursor: 'pointer' },
-                  })}
-                />
-              </div>
-            </div>
-          ) : null}
-
-          {/* T210：即使实体为空也要渲染实体表——空态文案要区分
-              「都没有」与「只是基线外新实体，见草稿面板」，
-              而这两种情形只能由表内的说明条 + 计数条说清楚。 */}
+          {/*
+            T210：即使实体为空也要渲染实体表——空态文案要区分
+            「都没有」与「只是基线外新实体，见草稿面板」，
+            而这两种情形只能由表内的说明条 + 计数条说清楚。
+          */}
           {emptyText ? null : (
             <ImpactEntityTable
               entities={filteredEntities}
@@ -626,10 +503,29 @@ export default function IncrementalImpactPanel({
               chainMap={chainMap}
               draftCount={draftCount}
               onGoToDrafts={onGoToDrafts}
+              onOpenTrace={setTraceEntity}
+              analysisId={analysisId}
             />
           )}
         </>
       )}
+
+      {/*
+        只读溯源详情（14 期 T226 / AC-362）。
+
+        **抽屉放在面板外层**（不是实体表内部）：它要传 `paths` 与
+        `titleMap`——这两份都在本面板手里，放这里最省事。
+
+        **`impact-paths-collapse` testid 已迁到该抽屉内**（C4 红线：
+        被删除交互对应的 testid 迁到新容器）。
+      */}
+      <ImpactTraceDrawer
+        open={traceEntity !== null}
+        entity={traceEntity}
+        paths={paths}
+        titleMap={titleMap}
+        onClose={() => setTraceEntity(null)}
+      />
     </Space>
   )
 }
