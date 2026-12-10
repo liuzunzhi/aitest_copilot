@@ -223,6 +223,7 @@ def _stats(
     graph_flags: dict | None = None,
     diff_stats: dict | None = None,
     context_stats: dict | None = None,
+    chunk_stats: dict | None = None,
 ) -> dict:
     """第一遍的统计快照。
 
@@ -242,6 +243,10 @@ def _stats(
 
     `context_stats` 是 14 期 T223 的上下文统计（`context_chapters` /
     `context_count_truncated` / `context_budget_truncated` / `context_missing`）。
+
+    `chunk_stats` 是 14 期 T225 的切分统计（`chunked_chapters` /
+    `chunk_blocks` / `truncated_chapters` / `skipped_oversize` /
+    `boundary_noise` / `failed_blocks` / `failed_block_count`）。
     """
     stats = {
         "chapter_count": chapter_count,
@@ -265,6 +270,8 @@ def _stats(
         stats.update(diff_stats)
     if context_stats is not None:
         stats.update(context_stats)
+    if chunk_stats is not None:
+        stats.update(chunk_stats)
     return stats
 
 
@@ -612,6 +619,7 @@ def _mark_failed(
     graph_flags: dict | None = None,
     diff_stats: dict | None = None,
     context_stats: dict | None = None,
+    chunk_stats: dict | None = None,
 ) -> None:
     analysis.status = "failed"
     analysis.error_code = code[:64]
@@ -626,6 +634,7 @@ def _mark_failed(
         graph_flags=graph_flags,
         diff_stats=diff_stats,
         context_stats=context_stats,
+        chunk_stats=chunk_stats,
     )
     if extra.get("chapter_id") is not None:
         stats["failed_chapter_id"] = extra["chapter_id"]
@@ -906,6 +915,7 @@ def create_analysis(
             graph_flags=binding.flags,
             diff_stats=diff_stats,
             context_stats=result.context_stats,
+            chunk_stats=result.chunk_stats,
         )
         run_log.record_run(
             session,
@@ -924,6 +934,13 @@ def create_analysis(
         session.commit()
         raise LLMCallFailed("所有章节都分析失败")
 
+    # 14 期 T225：**块级失败也让整次分析变 `partial`**（不是 `failed`）。
+    #
+    # 上游 §5.6：「有失败块 → `partial`」——
+    # 已成功的块不能消失，但也不能报「全部成功」。
+    # 注意与「章节级失败」分开：章节级失败走 `failed_chapters`，
+    # 块级失败走 `chunk_stats.failed_block_count`。
+    failed_block_count = int(result.chunk_stats.get("failed_block_count") or 0)
     if result.failed_chapters:
         analysis.status = "partial"
         first = result.failed_chapters[0]
@@ -932,6 +949,14 @@ def create_analysis(
             f"{len(result.failed_chapters)} 个章节分析失败：{first.get('message') or ''}"
         )[:500]
         run_status = "failed"
+    elif failed_block_count:
+        # 只有块级失败 → 也是 partial（章节本身算成功）。
+        analysis.status = "partial"
+        analysis.error_code = "INCREMENTAL_BLOCK_FAILED"
+        analysis.error_message = (
+            f"{failed_block_count} 个正文块分析失败，其余块结果已保留"
+        )[:500]
+        run_status = "succeeded"
     else:
         analysis.status = "succeeded"
         analysis.error_code = None
@@ -954,6 +979,7 @@ def create_analysis(
         graph_flags=binding.flags,
         diff_stats=diff_stats,
         context_stats=result.context_stats,
+        chunk_stats=result.chunk_stats,
     )
     run_log.record_run(
         session,

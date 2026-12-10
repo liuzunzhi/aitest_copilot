@@ -681,6 +681,27 @@ cd web; npm run build; npm run lint; cd ..
 
 **前置**：T224
 
+> **本期把「不可见的截断」变成「可见的分块 + 统计」。**
+>
+> 改造前正文超预算时是**静默截断尾巴**——模型只看到半个需求，
+> 判定直接失真，而统计里什么都看不到。
+>
+> **上游的「边界噪声」在我们链路里是另一种形态**（与上游 §5.7.3 的描述不同）：
+>
+> 上游假设模型输出实体名，于是校验「名字被块边界切成半截」。
+> 但我们的第一遍模型**只能输出 `target_id`**（名字由服务端按 id 现查），
+> 所以「半截实体名」在我们链路里**无法直接发生**——
+> 它唯一的真实形态是：**模型判了一个 `new`，依据的引文跨越了切分点**
+> （它只看到半截，另一半是自己补全的）。
+>
+> 判据是**结构化**的三条（不靠字符串猜测）：
+> ① 引文在**原文**里存在（不在 → 是编造，交给 `EVIDENCE_INVALID`）；
+> ② 引文**不在本块**里（在本块 → 模型看得到，不是拼出来的）；
+> ③ 引文非空。
+>
+> **overlap 天然修正误伤**：短句跨切分点时后一块的可见区间完整包含它
+> → 条件②不成立 → 不是噪声。
+
 **产出**
 
 | 文件 | 动作 |
@@ -688,6 +709,7 @@ cd web; npm run build; npm run lint; cd ..
 | `app/incremental/chunking.py` | 新建：语义边界切分 / overlap / 不切表格 / 合并去重 |
 | `app/incremental/engine.py` | 改：超长章节走切分 |
 | `app/incremental/context.py` | 改：上下文只进第一块，后续块仅标题列表 |
+| `app/incremental/service.py` | 改：`chunk_stats` 进 `stats`；块级失败 → `partial` |
 | `tests/incremental/test_chunking.py` | 新建：AC-361 |
 
 **验证**
@@ -698,12 +720,67 @@ cd web; npm run build; npm run lint; cd ..
 
 **实跑核对点**
 
-- [ ] 按标题 / 空行 / 句号优先级切分
-- [ ] overlap ≤10% 预算
-- [ ] 表格与代码块不被切断
-- [ ] 块数 >20 时标记 `skipped_oversize`
-- [ ] 块级结果合并去重后按 `(target_type,target_id)` 唯一
-- [ ] 统计 `truncated_chapters` / `boundary_noise` 正确
+- [x] 按标题 / 空行 / 句号优先级切分
+      ← `test_ac_361_split_prefers_paragraph_boundary`（空行边界）/
+        `test_ac_361_heading_is_never_left_dangling_at_block_end`（标题不悬空）/
+        `test_ac_361_oversized_paragraph_is_split_at_sentence_boundary`（句号）/
+        `test_ac_361_hard_split_when_no_boundary_exists`（硬切不丢内容）
+- [x] overlap ≤10% 预算
+      ← `test_ac_361_overlap_is_within_budget`（**断言字面量 0.1**）/
+        `test_ac_361_overlap_repeats_last_paragraph`（确实重复了上一块尾巴）/
+        `test_ac_361_overlap_is_zero_for_protected_unit`（表格后 overlap = 0）
+- [x] 表格与代码块不被切断
+      ← `test_ac_361_table_is_never_cut_across_blocks` /
+        `test_ac_361_code_block_is_never_cut_across_blocks` /
+        `test_ac_361_oversized_table_is_degraded_by_lines`（超预算 → 按行降级）
+- [x] 切分不丢内容
+      ← `test_ac_361_split_keeps_all_content`（原文每一行都能在块里找到）
+- [x] 块内容永远不超预算
+      ← `test_ac_361_chunk_bodies_never_exceed_budget`（超了会被服务端截断）
+- [x] 块数 >20 时标记 `skipped_oversize`
+      ← `test_ac_361_max_blocks_truncates_and_counts`（纯函数）/
+        `test_ac_361_http_skipped_oversize_is_counted`（端到端）
+- [x] 块级结果合并去重后按 `(target_type,target_id)` 唯一
+      ← `test_ac_361_merge_result_is_unique_by_target` /
+        `test_ac_361_merge_key_includes_target_type`（`function#1` ≠ `feature_point#1`）/
+        `test_ac_361_http_merged_conclusion_is_unique_by_target`（端到端，不合并会撞 DB 唯一键）
+- [x] **标签冲突按优先级取，不按置信度**
+      ← `test_ac_361_merge_uses_label_priority_not_confidence` /
+        `test_ac_361_merge_label_priority_order_is_fixed`（`changed > affected > unchanged > new`）/
+        `test_ac_361_http_merge_prefers_changed_over_unchanged`（端到端）
+- [x] **同标签内：理由最长 → 置信度更高 → 块序号更小**（确定性）
+      ← `test_ac_361_merge_same_label_prefers_longest_rationale` /
+        `test_ac_361_merge_is_deterministic_for_equal_rationales`
+- [x] **结论胜出时对应草稿不生成**（`new_suppressed`）
+      ← `test_ac_361_engine_conclusion_wins_suppresses_new_draft`
+- [x] 统计 `truncated_chapters` / `boundary_noise` 正确
+      ← `test_ac_361_http_truncated_chapter_is_counted`（降级留痕）/
+        `test_ac_361_http_boundary_noise_is_counted`（端到端，统计可见）/
+        `test_ac_361_engine_boundary_noise_draft_is_dropped`（草稿确实被丢）/
+        `test_ac_361_engine_overlap_covered_evidence_is_not_noise`（**反向用例，不误伤**）
+- [x] **普通章节逐字节不变**（`body=None` 时 `build_user_prompt` 与改造前一致）
+      ← `test_ac_361_http_normal_chapter_prompt_has_no_chunk_marker`（prompt 里无块标记）/
+        `test_ac_361_http_normal_chapter_is_not_split`（1 次调用 + `chunked_chapters == 0`）；
+        冻结断言 `test_baseline_description_context` / `test_structured_prompt` /
+        `test_prompt_constraints` **43 passed**
+- [x] **单块失败不影响其他块**（上游 §5.6）
+      ← `test_ac_361_http_block_failure_does_not_lose_other_blocks`
+        （`failed_block_count == 1` 且 `< chunk_blocks`，整次 `partial` 不是 `failed`）
+- [x] **引文必须能在「模型看到的那块」里找到**（不是整章）
+      ← `test_ac_361_engine_evidence_must_be_in_chunk_body`
+- [x] **丢弃记录不被块数放大**（同章同目标同原因码去重）
+      ← `test_ac_361_http_discarded_is_not_inflated_by_block_count`
+- [x] **丢弃码是独立的**（`INCREMENTAL_BOUNDARY_NOISE`），与「越界 / 无关 / 引文编造」可区分
+      ← `test_ac_361_http_boundary_noise_is_counted`（断言**字面量**，不用常量自身）
+- [x] **变异测试 14 项全部抓红**
+      ← M1~M6（每个统计字段各一次）+ M7~M9（每条合并规则各一次）+
+        M10（丢弃去重）+ M11（边界噪声判定）+ M12（草稿抑制）+
+        M13（块级失败不中断）+ M14（引文按块校验），
+        **每一项都验证「改坏 → 指定用例报红 → 还原 → 转绿」**
+- [x] **配置非法 → 回落默认值**（不抛异常）
+      ← `test_split_config_falls_back_on_invalid_values`
+- [x] 零迁移（3 个配置项存既有 `system_settings` 表，缺键回落默认；head 保持 `0036`）
+
 
 ---
 
@@ -874,6 +951,7 @@ T212 ──┬── T213 ── T214 ── T215
 | T222-2 | `pytest tests\incremental\test_chapter_diff_flow.py -v` + `tests\incremental` + `tests\common` + 后端全量 + 变异测试 | 定向 **16 passed**（AC-355 跳过 / 强制全量 / 降级 / 实体兜底 / 同版本防御分支）；`tests/incremental` + `tests/common` **873 passed / 0 failed**（基线 858 **+15**）；后端全量 **2226 passed / 111 deselected / exit 0**（基线 2173 **+53**，串行；期间 `tests/llm/test_real_docs_e2e.py` 2 条**真实文档链路转红后修复**——见偏差 #77）；变异测试 **7 项全部抓红**：① diff 基准改回方案 D（实体溯源版本）→ **3 条红**（`analyzed > 0` 实测 `provider.calls == 0`）；② 去掉未变章节进 `chapter_ids` → **5 条红**；③ 未变章节标成 `affected` → **2 条红**；④ 去掉引擎跳过逻辑 → **5 条红**；⑤ `force_full` 不覆盖开关 → **3 条红**；⑥ 未变章节理由句说成「种子章节」→ **1 条红**；⑦ `diff_same_version` 恒 `False` → **2 条红**；提交 `4862cff`（**9 文件**，超红线已登记偏差 #74） | 2026-12-09 |
 | T223 | `pytest tests\incremental\test_context_builder.py -v` + `tests\incremental` + `tests\common` + 后端全量 + 变异测试 + 基线对照 | 定向 **38 passed**（AC-356 9 + AC-357 12 + AC-358 6 + 摘录 5 + 预算 5 + 配置 3 + HTTP 链路 5）；`tests\incremental` + `tests\common` **910 passed / 0 failed**（基线 873 **+37**）；后端全量 **2263 passed / 111 deselected / exit 0**（基线 2226 **+37**，串行；`failures="0" errors="0"`）；**基线对照**：`git stash` 后跑同一命令 → **2226 passed / 0 failed**，证明首轮那 3 条 `tests/automation/test_run_flow.py` 的 `SAVEPOINT does not exist` 是**存量 flaky**（同一套代码第二次跑全绿），非本期引入（见偏差 #94）；冻结断言 `test_baseline_brief` + `test_structured_prompt` + `test_prompt_constraints` + `test_baseline_description_context` **46 passed**；变异测试 **15 项全部抓红**（见下）；零迁移（4 个配置项存既有 `system_settings`）；`git diff -U0 app/incremental/context.py` 只有**新增可选参数 + 纯追加分支**，既有分支无改写（零改动清单第 5 条） | 2026-12-09 |
 | T224 | `pytest tests\incremental\test_context_builder.py -v` + `tests\incremental` + `tests\common` + 后端全量 + 变异测试 | 定向 **54 passed**（T223 37 + T224 17）；`tests\incremental` + `tests\common` **928 passed / 0 failed**（基线 910 **+18**）；后端全量 **2280 passed / 111 deselected / exit 0**（基线 2263 **+17**，串行；`failures="0" errors="0"`）；变异测试 **12 项全部抓红**：① 条件①「溯源章节 ∈ R」失效 → **抓红**；② 豁免条件②「S 正文未出现」失效 → **抓红**；③ 豁免条件③「S 的合法目标」失效 → **抓红**；④ 整条判定恒 `False` → **抓红**；⑤ 空实体名直接判串味 → **抓红**；⑥ 引擎不调校验 → **抓红**；⑦ 豁免集合误用全项目实体 → **抓红**；⑧ 丢弃码字面量改错 → **抓红**（首轮**未抓红**，补了字面量断言后转红）；⑨ `context_leak` 不计数 → **抓红**；⑩ `context_dropped` 恒 `False` → **抓红**；⑪ `context_dropped` 判成「R 非空」 → **抓红**；⑫ 名字归一不做空白折叠 → **抓红**；红线 11 核对（`git diff -U0 app/incremental/engine.py` 删除行**只有 1 行**：import 扩容，既有判定逻辑零改写）；红线 12 核对（`context.hops` 零命中）；零迁移（head 保持 `0036`）；**3 文件**未破红线 | 2026-12-09 |
+| T225 | `pytest tests\incremental\test_chunking.py -v` + `tests\incremental` + `tests\common` + 后端全量 + 变异测试 + 冻结断言 | 定向 **42 passed**（纯函数 24 + HTTP / 引擎链路 18）；`tests\incremental` + `tests\common` **970 passed / 0 failed**；后端全量 **2322 passed / 111 deselected / exit 0**（干净库 `aitest_copilot_clean`，串行；`failures="0" errors="0" skipped="0"`；基线 2280 **+42**）；变异测试 **14 项全部抓红**（M1~M6 统计字段各一次、M7~M9 合并规则各一次、M10 丢弃去重、M11 边界噪声判定、M12 草稿抑制、M13 块级失败不中断、M14 引文按块校验），每项均验证「改坏 → **指定用例**报红 → 还原 → 转绿」；冻结断言 `test_baseline_description_context` + `test_structured_prompt` + `test_prompt_constraints` **43 passed**（普通章节逐字节不变）；零迁移（head 保持 `0036`）；**5 文件**未破红线 | 2026-12-10 |
 
 ---
 
@@ -984,3 +1062,11 @@ T212 ──┬── T213 ── T214 ── T215
 | 99 | **新增丢弃码 `INCREMENTAL_CONTEXT_LEAK`（独立原因码）** | 串味与「越界」「无关」「引文编造」是四种不同的失败原因，用户看 `stats.discarded[]` 时必须能区分——否则「模型被上下文干扰了」这件事在统计上不可见。**字面量固定**并有专门断言（不用常量自身比对，否则改常量用例永远绿——变异 M8 已抓出这个坑） | 2026-12-09 |
 | 100 | **串味校验插在 `label_type == "new"` 分支之后** | 串味是「误判」，不是「发现了新实体」——串味的结论**不转草稿**（草稿会进人工评审队列，污染它）。插在草稿分支之后既满足这个语义，又不动 12.10 期的判定顺序（红线） | 2026-12-09 |
 | 101 | **实体溯源整次分析查一次**，按章过滤在 Python 侧做 | 每章查一次就是 N+1（章节数 × 2 张表）。项目里 active 实体数量有限，一次全查 + Python 侧按 `source_chapter_id ∈ R` 过滤，成本恒定 | 2026-12-09 |
+| 102 | **块标记的措辞由「块」改为「段」** | 测试断言的是字面量 `"段）"`，而原模板写的是 `"块）"`——两者对不上（任务说明里「模板与断言匹配」的描述与实际不符）。**改模板而不是改断言**：断言表达的是「块标记必须进 prompt」这个意图，改模板同样满足它，且断言的 `"第"` + `"段）"` 两个片段仍能定位到标记。**若改成块，断言要么改要么废**——那是在削弱判据 | 2026-12-10 |
+| 103 | **边界噪声的判据落到「引文跨块」，而不是「实体名被切断」** | 上游 §5.7.3 的原文是「跨块拼出的半截实体名」。但我们的第一遍模型**只能输出 `target_id`**（名字由服务端按 id 现查），模型**没有渠道输出名字**——「半截实体名」在这条链路上**不可能发生**。落到我们链路上唯一的真实形态：**模型判了一个 `new`，依据的引文跨越了切分点**（它只看到半截，另一半是自己补全的）。判据用**结构化三条**（引文在原文里存在 / 不在本块里 / 非空），不靠字符串猜测。**丢弃码独立**（`INCREMENTAL_BOUNDARY_NOISE`），因为 `new` 草稿**不走引文校验**，需要一条单独的防线 | 2026-12-10 |
+| 104 | **同章同目标同原因码的丢弃记录去重**（块数会放大计数） | 切分后同一章跑多个块，同一个目标可能在每个块里各被丢一次。逐块累加会让 `discarded_count` 被块数放大（一个越界目标 → 20 块 → 20 条记录），用户看统计会以为「丢了 20 条不同的东西」。去重键 = `(target_type, target_id, code)`——**不同原因码不合并**（越界 vs 引文编造是两种失败，用户要能区分）。**没有目标的条目（`target_id IS NULL`）不去重**：那是「模型吐了不合契约的条目」，每条对应模型的一次独立输出，折叠掉会**少报**——宁可多报不可少报 | 2026-12-10 |
+| 105 | **块级失败让整次分析变 `partial`**，新增错误码 `INCREMENTAL_BLOCK_FAILED` | 上游 §5.6：「有失败块 → `partial`」。**不能变 `failed`**——已成功的块不能消失（§5.6 兜底原则）。与「章节级失败」分开：章节级失败走 `failed_chapters`（整次 `partial` + `run_log.status=failed`），块级失败走 `chunk_stats.failed_block_count`（整次 `partial` + `run_log.status=succeeded`——任务主体是成功的） | 2026-12-10 |
+| 106 | **`new_suppressed` 单独计数**（方案未列） | 「结论胜出时对应草稿不生成」这条规则需要一个可观测的计数，否则用户看到「少了一条草稿」不知道发生了什么。草稿表**没有唯一约束**，合并靠 `(entity_type, name)` 键——草稿的去重只能靠这条口径 | 2026-12-10 |
+| 107 | **块预算按「块 1 / 块 N 取小」算**，并预留块标记长度 | 块 1 带完整上下文摘录（更长），块 N 只带标题列表（更短）——**按最小的那个算**才能保证每块的 prompt 都不超预算（超了会被服务端截断，那正是本期要消灭的「静默截断」）。**块标记插在正文前面**，不预留字符就会把 prompt 顶出预算；预留量按 `CHUNK_MARKER_TEMPLATE` 渲染上界算（切分前不知道最终块数） | 2026-12-10 |
+| 108 | **切分路径的前缀长度按「有块才有约束段」分别算两次** | 约束段与上下文块**联动**（有块才有约束）。块 1 带摘录、块 N 带标题列表，两者的约束段长度可能不同——**分别算**才不会算错预算。宁可算少也不能算多：算多了会超 `incremental_max_input_chars`，请求被服务端截断 | 2026-12-10 |
+| 109 | **切分预算连一块都放不下 → 退回整章截断的旧路径** | `split_chapter` 在 `budget <= 0` 时返回空结果。**不硬切出 0 长度的块**（那等于什么都没送模型，比退回截断更糟）。退回旧路径 = 保持「超预算就截断尾巴」的既有行为，**不是新问题**，且本路径会被 WARN 日志记录 | 2026-12-10 |

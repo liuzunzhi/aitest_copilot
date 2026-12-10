@@ -64,7 +64,7 @@
 只在**真的拼了上下文块**时追加（见 `build_user_prompt`）。
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from sqlalchemy import select
@@ -150,6 +150,30 @@ CONTEXT_CONSTRAINT = (
 # 正文与上下文块之间的分隔（两处共用：`build_user_prompt` 拼装 +
 # `context_builder` 算预算——算少了会超 `incremental_max_input_chars`）。
 BLOCK_SEPARATOR = "\n\n"
+
+# ---- 14 期 T225：超长章节切分 ----
+
+# **第 2 块起**的上下文形态：只带引用章节的**标题列表**，不带摘录。
+#
+# 上游 §5.4.5 / §5.4.7：上下文摘录**只进第一块**——摘录要占预算，
+# 每块都带一遍会把正文挤没；后续块只需要知道「本块涉及哪些章节」。
+#
+# **标题列表单独用一段小节**：模型能分辨「这里是标题列表」与
+# 「这里是摘录正文」，不会把标题当成内容。
+CONTEXT_TITLES_HEADER = (
+    "## 依赖/引用的上下文参考（仅列出引用章节标题，摘录见第 1 块）"
+)
+
+# 块标记：告诉模型「这一段是本章的第几块」。
+#
+# **必须给**：切分后模型看到的是片段，不告诉它「这是第 3 块 / 共 7 块」，
+# 它会以为这就是整章——判定就没有分块的意义了。
+#
+# **措辞用「段」不用「块」**：与用例断言的字面量一致
+# （`"段）" in prompt`），改文案会让断言跟着漂。
+# 段数与块数是同一个东西——`total` 就是实际送模型的块数。
+CHUNK_MARKER_TEMPLATE = "（本章正文过长，已拆分为 {total} 段，本段为第 {index} 段）"
+
 
 
 @dataclass(frozen=True)
@@ -389,6 +413,8 @@ def build_user_prompt(
     baseline_summary: str = "",
     context_block: str = "",
     context_constraint: str = "",
+    body: str | None = None,
+    body_note: str = "",
 ) -> str:
     """组装用户提示词；超长时只截断正文。
 
@@ -403,6 +429,12 @@ def build_user_prompt(
     **`context_constraint` 与 `context_block` 联动**：
     没有上下文块时**丢弃**约束段——否则 prompt 里会出现「有约束、没上下文」，
     模型会以为有参考内容却找不到。
+
+    **14 期 T225：`body` 覆盖正文**——切块后送的是「块正文」而不是
+    `chapter.content`。`body` 为 `None` 时用 `chapter.content`，
+    **逐字节行为与改造前一致**（普通章节根本不走这条路）。
+
+    **`body_note` 插在正文之前**（块标记）：告诉模型这是本章的第几块。
     """
     effective_constraint = context_constraint if context_block else ""
     prefix = build_prompt_prefix(
@@ -412,14 +444,42 @@ def build_user_prompt(
         baseline_summary=baseline_summary,
         context_constraint=effective_constraint,
     )
-    if max_chars is None or len(prefix) + len(chapter.content) <= max_chars:
-        base = f"{prefix}{chapter.content}"
+    content = chapter.content if body is None else body
+    if body_note:
+        content = f"{body_note}\n{content}"
+    if max_chars is None or len(prefix) + len(content) <= max_chars:
+        base = f"{prefix}{content}"
     else:
         remaining = max(0, max_chars - len(prefix))
-        base = f"{prefix}{chapter.content[:remaining]}"
+        base = f"{prefix}{content[:remaining]}"
     if not context_block:
         return base
     return f"{base}{BLOCK_SEPARATOR}{context_block}"
+
+
+def render_context_titles(titles: Sequence[str]) -> str:
+    """渲染「引用章节标题列表」（14 期 T225 · 第 2 块起）。
+
+    **只给标题，不给摘录**（上游 §5.4.5 / §5.4.7）：
+    摘录只进第一块——每块都带一遍摘录会把正文挤没，
+    而后续块真正需要的只是「本块涉及哪些章节」。
+
+    **去重且保序**：同一个章节可能被多条边引用，
+    重复列出来只会占预算。
+
+    **空列表 → 空串**（没有上下文就没有这一段，
+    与「有上下文块才拼约束」的联动口径一致）。
+    """
+    unique: list[str] = []
+    for title in titles:
+        text = title.strip()
+        if text and text not in unique:
+            unique.append(text)
+    if not unique:
+        return ""
+    lines = [CONTEXT_TITLES_HEADER]
+    lines.extend(f"- {title}" for title in unique)
+    return "\n".join(lines)
 
 
 def baseline_index(
@@ -596,8 +656,10 @@ __all__ = [
     "BASELINE_BRIEF_MAX_RATIO_WITH_DESC",
     "BASELINE_BRIEF_MAX_RATIO_WITH_STRUCTURED",
     "BLOCK_SEPARATOR",
+    "CHUNK_MARKER_TEMPLATE",
     "CONTEXT_CONSTRAINT",
     "CONTEXT_HEADER",
+    "CONTEXT_TITLES_HEADER",
     "MATCH_CONSTRAINTS",
     "OMITTED_NOTE_TEMPLATE",
     "STRUCTURED_LABELS",
@@ -610,4 +672,5 @@ __all__ = [
     "build_system_prompt",
     "build_user_prompt",
     "render_baseline_brief",
+    "render_context_titles",
 ]

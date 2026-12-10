@@ -29,7 +29,7 @@
 """
 
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
@@ -39,7 +39,18 @@ from sqlalchemy.orm import Session
 
 from app.common.config import get_settings
 from app.common.errors import LLMCallFailed, LLMOutputInvalid
+from app.incremental.chunking import (
+    Chunk,
+    ChunkItem,
+    is_boundary_noise,
+    load_split_config,
+    merge_chunk_drafts,
+    merge_chunk_items,
+    split_chapter,
+)
 from app.incremental.context import (
+    BLOCK_SEPARATOR,
+    CHUNK_MARKER_TEMPLATE,
     CONTEXT_CONSTRAINT,
     BaselineTarget,
     baseline_index,
@@ -48,6 +59,7 @@ from app.incremental.context import (
     build_system_prompt,
     build_user_prompt,
     render_baseline_brief,
+    render_context_titles,
 )
 from app.incremental.context_builder import (
     EntityTrace,
@@ -126,6 +138,24 @@ _ALLOWED_LABELS = ("new", *CONCLUSION_LABEL_TYPES)
 # 干扰了」这件事在统计上不可见。
 CONTEXT_LEAK_DROPPED = "INCREMENTAL_CONTEXT_LEAK"
 
+# 14 期 T225：边界噪声丢弃码（AC-361）。
+#
+# 「跨块拼出来的半截」（上游 §5.7.3）：模型只看到了块边界处被切断的
+# 半截内容，却输出了一个完整的名字 / 结论。
+#
+# **在我们的链路里它落在 `new` 草稿上**：普通结论的引文由
+# `EVIDENCE_INVALID` 兜（引文对不上本块正文就丢），而 `new` 草稿
+# **不走引文校验**——所以需要这条独立防线。
+BOUNDARY_NOISE_DROPPED = "INCREMENTAL_BOUNDARY_NOISE"
+
+# 14 期 T225：块标记的长度上界（**切分前不知道最终块数**，只能取上界）。
+#
+# 切分时必须给块标记预留字符：标记是插在正文**前面**的，
+# 不预留就会让 prompt 超预算、被服务端截断——那正是 T225 要消灭的
+# 「静默截断」。宁可多留几个字符，也不能让模型看到半个 prompt。
+CHUNK_MARKER_RESERVE = len(CHUNK_MARKER_TEMPLATE.format(total=10**6, index=10**6)) + 1
+
+
 
 @dataclass
 class ParsedConclusion:
@@ -156,6 +186,9 @@ class PendingConclusion:
     label_type: str
     confidence: Decimal | None = None
     rationale: str | None = None
+    # 14 期 T225：来源块序号（合并去重时用于确定性排序）。
+    # **放末尾且带默认值**——既有按位置构造的调用零影响。
+    chunk_index: int = 0
 
 
 @dataclass
@@ -173,6 +206,20 @@ class ChapterResult:
     failed: bool = False
     error_code: str | None = None
     error_message: str | None = None
+    # 14 期 T225：本章是否被切分成了多块。
+    chunked: bool = False
+    # 14 期 T225：块级失败明细（`{chunk_index, code, message}`）。
+    # **块级失败不影响其它块**（上游 §5.6），但要留痕。
+    failed_blocks: list[dict[str, Any]] = field(default_factory=list)
+    # 14 期 T225：块数超出上限被丢弃的块数（→ `skipped_oversize`）。
+    skipped_oversize: int = 0
+    # 14 期 T225：本章有内容被截断 / 丢弃 / 降级（→ `truncated_chapters`）。
+    truncated: bool = False
+    # 14 期 T225：边界噪声丢弃数（→ `boundary_noise`）。
+    boundary_noise: int = 0
+    # 14 期 T225：因「同一目标已有结论胜出」而被抑制的 `new` 草稿数。
+    # **草稿分支不走引文校验**，所以草稿的去重只能靠这条口径。
+    new_suppressed: int = 0
 
 
 @dataclass
@@ -197,6 +244,11 @@ class PassResult:
     # `context_count_truncated` / `context_budget_truncated` / `context_missing`）。
     # **整次分析共用一份**（逐章统计累加在这里），不是每章一份。
     context_stats: dict[str, Any] = field(default_factory=dict)
+    # 14 期 T225：切分相关的汇总统计（`chunked_chapters` / `chunk_blocks` /
+    # `truncated_chapters` / `skipped_oversize` / `boundary_noise` /
+    # `failed_blocks` / `failed_block_count`）。
+    # **整次分析共用一份**（逐章统计累加在这里）。
+    chunk_stats: dict[str, Any] = field(default_factory=dict)
 
     @property
     def all_failed(self) -> bool:
@@ -303,7 +355,12 @@ def _normalize_text(value: str) -> str:
     return " ".join(value.split())
 
 
-def _guard_code(parsed: ParsedConclusion, *, chapter: DocumentChapter) -> str | None:
+def _guard_code(
+    parsed: ParsedConclusion,
+    *,
+    chapter: DocumentChapter,
+    source_text: str | None = None,
+) -> str | None:
     """落库前的三条防呆（AC-283 / AC-284 / AC-285）。命中返回丢弃码，否则 None。
 
     判定顺序（与 `plan.md` §2.4 一致，改动需同步文档）：
@@ -314,6 +371,10 @@ def _guard_code(parsed: ParsedConclusion, *, chapter: DocumentChapter) -> str | 
 
     **不检查**「关键词零交集」：合成测试数据里章节讲登录、目标叫下单是常态，
     关键词规则会成片误杀合法结论。
+
+    **`source_text` 是「模型实际看到的那段正文」**（14 期 T225）：
+    切块后模型只看到块正文，引文必须能在**块正文**里找到——
+    在整章里能找到不算数（那部分模型根本没看见）。
     """
     if parsed.relation in _UNRELATED_RELATIONS:
         return UNRELATED_DROPPED
@@ -323,7 +384,8 @@ def _guard_code(parsed: ParsedConclusion, *, chapter: DocumentChapter) -> str | 
             return UNRELATED_DROPPED
 
     if parsed.evidence:
-        if _normalize_text(parsed.evidence) not in _normalize_text(chapter.content):
+        source = chapter.content if source_text is None else source_text
+        if _normalize_text(parsed.evidence) not in _normalize_text(source):
             return EVIDENCE_INVALID
 
     return None
@@ -343,6 +405,9 @@ def _process_chapter(
     ctx_entity_traces: Mapping[tuple[str, int], EntityTrace] | None = None,
     ctx_chapter_ids: frozenset[int] = frozenset(),
     s_baseline_names: frozenset[str] = frozenset(),
+    body: str | None = None,
+    body_note: str = "",
+    chunk_index: int = 0,
 ) -> ChapterResult:
     """单章节：调模型 → 解析 → 分类。
 
@@ -371,6 +436,10 @@ def _process_chapter(
 
     **`s_baseline_names` 必须是「S 自己的实体」**：
     用全项目的基线目标名会让每个实体都豁免，校验形同虚设。
+
+    **14 期 T225：`body` 覆盖正文**——切块后送的是「块正文」。
+    `body` 为 `None` 时走整章路径，**逐字节行为与改造前一致**。
+    引文校验也改用 `body`（模型没看到的部分不能作为引文依据）。
     """
     system = build_system_prompt(template)
     # 前缀长度必须与 `build_user_prompt` 的口径一致（含硬约束与清单）——
@@ -387,7 +456,8 @@ def _process_chapter(
             context_constraint=CONTEXT_CONSTRAINT if context_block else "",
         )
     )
-    if prefix_len + len(chapter.content) > max_chars:
+    content = chapter.content if body is None else body
+    if prefix_len + len(content) > max_chars:
         logger.warning(
             "章节 %s「%s」Prompt 超过 %s 字符，已截断正文",
             chapter.id,
@@ -402,6 +472,8 @@ def _process_chapter(
         baseline_summary=baseline_target_summary,
         context_block=context_block,
         context_constraint=CONTEXT_CONSTRAINT,
+        body=body,
+        body_note=body_note,
     )
 
     try:
@@ -503,6 +575,39 @@ def _process_chapter(
             # 所以实体名 / 描述直接取基线索引里的值，`suspected_target_*` 留作溯源线索。
             # 越界（`OUT_OF_BASELINE`）的判定在上一段，仍然先于本段——红线不动。
             target = index[key]
+            # 14 期 T225：边界噪声（AC-361）。
+            #
+            # **草稿分支不走引文校验**（`_guard_code` 在它之后），
+            # 所以「跨块拼出来的半截」在这里需要一条独立防线：
+            # 引文在原文里存在、但**不在本块里** → 模型只看到了半截，
+            # 另一半是自己补全的 → 丢弃并记 `boundary_noise`。
+            #
+            # **overlap 天然修正误伤**：短句跨切分点时，后一块的可见
+            # 区间完整包含它 → 不是噪声。
+            if body is not None and is_boundary_noise(
+                evidence=parsed.evidence,
+                chunk_body=body,
+                chapter_content=chapter.content,
+            ):
+                logger.warning(
+                    "章节 %s「%s」丢弃边界噪声草稿：目标 %s#%s 的引文跨块",
+                    chapter.id,
+                    chapter.title,
+                    target_type,
+                    target_id,
+                )
+                result.boundary_noise += 1
+                result.discarded.append(
+                    {
+                        "chapter_id": chapter.id,
+                        "chapter_title": chapter.title,
+                        "target_type": target_type,
+                        "target_id": target_id,
+                        "label_type": label_type,
+                        "code": BOUNDARY_NOISE_DROPPED,
+                    }
+                )
+                continue
             result.new_drafts.append(
                 {
                     "entity_type": target_type,
@@ -516,12 +621,13 @@ def _process_chapter(
                     "suspected_target_type": target_type,
                     "suspected_target_id": target_id,
                     "source": "first_pass",
+                    "chunk_index": chunk_index,
                 }
             )
             continue
 
         # 12.10 期：落库前的三条防呆（越界与 new 已先判，顺序见 plan.md §2.4）
-        guard_code = _guard_code(parsed, chapter=chapter)
+        guard_code = _guard_code(parsed, chapter=chapter, source_text=body)
         if guard_code is not None:
             logger.warning(
                 "章节 %s「%s」丢弃无依据匹配：目标 %s#%s（%s）理由=%r",
@@ -588,9 +694,210 @@ def _process_chapter(
                 label_type=label_type,
                 confidence=parsed.confidence,
                 rationale=parsed.rationale,
+                # 14 期 T225：来源块序号（合并去重的确定性排序键）。
+                chunk_index=chunk_index,
             )
         )
     return result
+
+
+def _dedupe_discarded(
+    discarded: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """同章同目标同原因码的丢弃记录**去重**。
+
+    **为什么**：切分后同一章会跑多个块，同一个目标可能在每个块里
+    各被丢一次。逐块累加会让 `discarded_count` 被块数放大
+    （一个越界目标 → 20 块 → 20 条丢弃记录），用户看统计会以为
+    「丢了 20 条不同的东西」。
+
+    **去重键 = `(target_type, target_id, code)`**：
+    同一个目标、同一个原因码 → 同一件事，只留第一条。
+    **不同原因码不合并**（越界 vs 引文编造是两种失败，用户要能区分）。
+
+    **没有目标的条目（`target_id IS NULL`）不去重**：
+    那是「模型吐了不合契约的条目」，每条对应模型的一次独立输出，
+    折叠掉会让 `discarded_count` 少报——**宁可多报不可少报**。
+    """
+    seen: set[tuple[Any, Any, Any]] = set()
+    unique: list[dict[str, Any]] = []
+    for item in discarded:
+        if item.get("target_id") is None:
+            unique.append(item)
+            continue
+        key = (item.get("target_type"), item.get("target_id"), item.get("code"))
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(item)
+    return unique
+
+
+def _merge_chunk_conclusions(
+    conclusions: Sequence[PendingConclusion],
+    *,
+    chapter: DocumentChapter,
+) -> list[PendingConclusion]:
+    """把多个块的结论合并成章节级结论。
+
+    **合并键 = `(target_type, target_id)`**——这不只是「去重」，
+    更是 `incremental_conclusions` 的唯一键
+    `(analysis_id, chapter_id, target_type, target_id, status)`：
+    不合并就会撞唯一键，落库直接报错。
+
+    **标签冲突按优先级取，不按置信度**（上游 §5.7.2）：
+    块 1 判 `changed`（0.8）、块 2 判 `unchanged`（0.9）→
+    合并结果是 **`changed` / 0.8**。
+    块 2 的 0.9 是「我对『没变』很确定」，不是「我对『变了』很确定」。
+
+    胜出项的 `chunk_index` 保留**胜出那一块的序号**（确定性排序用）。
+    """
+    items = [
+        ChunkItem(
+            target_type=item.target_type,
+            target_id=item.target_id,
+            label_type=item.label_type,
+            confidence=item.confidence,
+            rationale=item.rationale,
+            chunk_index=item.chunk_index,
+        )
+        for item in conclusions
+    ]
+    merged = merge_chunk_items(items)
+    return [
+        PendingConclusion(
+            chapter_id=chapter.id,
+            chapter_title=chapter.title,
+            target_type=item.target_type,
+            target_id=item.target_id,
+            label_type=item.label_type,
+            confidence=item.confidence,
+            rationale=item.rationale,
+            chunk_index=item.chunk_index,
+        )
+        for item in merged
+    ]
+
+
+def _process_chapter_chunked(
+    *,
+    chapter: DocumentChapter,
+    template: PromptTemplate,
+    provider: LLMProvider,
+    index: dict[tuple[str, int], BaselineTarget],
+    chapter_count: int,
+    max_chars: int,
+    chunks: Sequence[Chunk],
+    baseline_brief: str = "",
+    baseline_target_summary: str = "",
+    context_block: str = "",
+    context_titles: str = "",
+    ctx_entity_traces: Mapping[tuple[str, int], EntityTrace] | None = None,
+    ctx_chapter_ids: frozenset[int] = frozenset(),
+    s_baseline_names: frozenset[str] = frozenset(),
+    truncated: bool = False,
+    skipped_oversize: int = 0,
+) -> ChapterResult:
+    """超长章节：**逐块送模型 → 合并去重**（14 期 T225 · AC-361）。
+
+    **块级失败不影响其它块**（上游 §5.6）：
+    某块失败只记 `failed_blocks`，其余块照跑；
+    **只有「该章所有块都失败」才算这一章失败**。
+
+    **上下文摘录只进第 1 块**（上游 §5.4.5 / §5.4.7）：
+    第 2 块起只带「引用章节标题列表」——摘录要占预算，
+    每块都带一遍会把正文挤没。
+
+    **合并在章节内完成**：块级结论按 `(target_type, target_id)` 合并，
+    标签冲突按 `changed > affected > unchanged > new` 取优先级
+    （**不按置信度**——理由见 `merge_chunk_items` 的注释）。
+    """
+    total = len(chunks)
+    all_conclusions: list[PendingConclusion] = []
+    all_discarded: list[dict[str, Any]] = []
+    all_drafts: list[dict[str, Any]] = []
+    failed_blocks: list[dict[str, Any]] = []
+
+    for chunk in chunks:
+        # 块 1 带完整上下文摘录；第 2 块起只带引用章节标题列表。
+        block_context = context_block if chunk.index == 1 else context_titles
+        result = _process_chapter(
+            chapter=chapter,
+            template=template,
+            provider=provider,
+            index=index,
+            chapter_count=chapter_count,
+            max_chars=max_chars,
+            baseline_brief=baseline_brief,
+            baseline_target_summary=baseline_target_summary,
+            context_block=block_context,
+            ctx_entity_traces=ctx_entity_traces,
+            ctx_chapter_ids=ctx_chapter_ids,
+            s_baseline_names=s_baseline_names,
+            body=chunk.body,
+            body_note=CHUNK_MARKER_TEMPLATE.format(total=total, index=chunk.index),
+            chunk_index=chunk.index,
+        )
+        all_conclusions.extend(result.conclusions)
+        all_discarded.extend(result.discarded)
+        all_drafts.extend(result.new_drafts)
+        if result.failed:
+            # **块级失败不中断其它块**（上游 §5.6）
+            failed_blocks.append(
+                {
+                    "chapter_id": chapter.id,
+                    "chapter_title": chapter.title,
+                    "chunk_index": chunk.index,
+                    "code": result.error_code,
+                    "message": result.error_message,
+                }
+            )
+
+    # 该章所有块都失败 → 这一章算失败（进 `failed_chapters`）。
+    all_failed = bool(failed_blocks) and len(failed_blocks) == total
+    first_failure = failed_blocks[0] if failed_blocks else None
+
+    # 同章同目标同原因码的丢弃记录去重（否则块数会把计数放大）。
+    discarded = _dedupe_discarded(all_discarded)
+    # **边界噪声按去重后的条目计**——与 `discarded` 口径一致，
+    # 不按块数累加（同一个目标在两个块里被判噪声只算一次）。
+    boundary_noise = sum(
+        1 for item in discarded if item.get("code") == BOUNDARY_NOISE_DROPPED
+    )
+
+    merged_conclusions = (
+        [] if all_failed else _merge_chunk_conclusions(all_conclusions, chapter=chapter)
+    )
+    # **结论胜出时对应草稿不生成**（上游 §5.7.2）：
+    # 同一目标在别的块被判 `changed`（结论）时，本块判的 `new`（草稿）
+    # 是低优先级的那个——`new` 在标签优先级里排最后。
+    conclusion_keys = {
+        (item.target_type, item.target_id) for item in merged_conclusions
+    }
+    drafts: list[dict[str, Any]] = []
+    new_suppressed = 0
+    for draft in merge_chunk_drafts(all_drafts):
+        key = (draft.get("suspected_target_type"), draft.get("suspected_target_id"))
+        if key in conclusion_keys:
+            new_suppressed += 1
+            continue
+        drafts.append(draft)
+
+    return ChapterResult(
+        chapter=chapter,
+        conclusions=merged_conclusions,
+        discarded=discarded,
+        new_drafts=drafts,
+        failed=all_failed,
+        error_code=first_failure.get("code") if all_failed else None,
+        error_message=first_failure.get("message") if all_failed else None,
+        chunked=True,
+        failed_blocks=failed_blocks,
+        skipped_oversize=skipped_oversize,
+        truncated=truncated,
+        boundary_noise=boundary_noise,
+        new_suppressed=new_suppressed,
+    )
 
 
 def run_first_pass(
@@ -673,6 +980,27 @@ def run_first_pass(
         "context_leak": 0,
     }
 
+    # ---- 14 期 T225：切分配置（整次分析读一次，不是每章一次） ----
+    split_config = load_split_config(session)
+    chunk_totals: dict[str, Any] = {
+        # 被切成多块送模型的章节数。
+        "chunked_chapters": 0,
+        # 实际送模型的块总数。
+        "chunk_blocks": 0,
+        # 有内容被截断 / 降级 / 丢弃的章节数。
+        "truncated_chapters": 0,
+        # 因块数超上限被丢弃的块数。
+        "skipped_oversize": 0,
+        # 跨块拼出的半截引文被丢弃的条数。
+        "boundary_noise": 0,
+        # 块级失败的明细（`{chapter_id, chunk_index, code, message}`）。
+        "failed_blocks": [],
+        # 块级失败的块数（`failed_blocks` 的条数）。
+        "failed_block_count": 0,
+        # 因「同一目标已有结论胜出」而被抑制的 `new` 草稿数。
+        "new_suppressed": 0,
+    }
+
     for chapter in chapters:
         if chapter.char_count == 0:
             continue
@@ -687,6 +1015,8 @@ def run_first_pass(
         # **不能用全项目的基线目标名**——那等于「所有实体都豁免」，
         # 整个串味校验形同虚设。
         s_baseline_names: frozenset[str] = frozenset()
+        # 上下文引用章节的**标题列表**（第 2 块起只带它，不带摘录）。
+        context_titles = ""
         if context_config.enabled:
             # **前缀长度按「含上下文约束段」算**：约束段与上下文块联动，
             # 但预算计算在拼装之前——宁可算少，也不能算多（超预算会被截断）。
@@ -742,20 +1072,125 @@ def run_first_pass(
                     for trace in entity_traces.values()
                     if trace.source_chapter_id == chapter.id
                 )
-        result = _process_chapter(
-            chapter=chapter,
-            template=template,
-            provider=provider,
-            index=index,
-            chapter_count=chapter_count,
-            max_chars=max_chars,
-            baseline_brief=baseline_brief,
-            baseline_target_summary=baseline_target_summary,
-            context_block=context_block,
-            ctx_entity_traces=ctx_entity_traces,
-            ctx_chapter_ids=ctx_chapter_ids,
-            s_baseline_names=s_baseline_names,
-        )
+                # 14 期 T225：引用章节标题列表（第 2 块起只带它，不带摘录）。
+                context_titles = render_context_titles(
+                    [item.title for item in context_result.items]
+                )
+
+        # ---- 14 期 T225：超长章节走切分路径 ----
+        #
+        # **触发条件只有一条**：前缀长度 + 正文长度 > 预算。
+        # 不满足 → **完全走既有路径**（一行不改，prompt 逐字节不变）。
+        #
+        # **前缀长度必须与 `_process_chapter` 口径一致**：
+        # 有上下文块才有上下文约束段——两者联动，不能只算一个。
+        # 块 1 带完整摘录、块 N 带标题列表，两者的约束段长度可能不同，
+        # 所以**分别算**（宁可算少，也不能算多——超预算会被服务端截断）。
+        def _prefix_len(with_constraint: bool) -> int:
+            return len(
+                build_prompt_prefix(
+                    template,
+                    chapter.title,
+                    baseline_brief=baseline_brief,
+                    baseline_summary=baseline_target_summary,
+                    context_constraint=CONTEXT_CONSTRAINT if with_constraint else "",
+                )
+            )
+
+        need_split = _prefix_len(bool(context_block)) + len(chapter.content) > max_chars
+
+        if need_split:
+            # **块预算**（上游 §5.4.5 / §5.4.7）：
+            #   块 1 预算 = max_chars − P − len(上下文块) − len(分隔符)
+            #   块 N 预算 = max_chars − P − len(引用章节标题列表) − len(分隔符)
+            #
+            # **块 1 的预算更小**（带摘录），但**必须按最小的那个算**——
+            # 超预算会被服务端截断，那正是本期要消灭的「静默截断」。
+            # 分隔符只在真的拼了上下文块时才存在。
+            budget_block1 = (
+                max_chars
+                - _prefix_len(bool(context_block))
+                - len(context_block)
+                - (len(BLOCK_SEPARATOR) if context_block else 0)
+                - CHUNK_MARKER_RESERVE
+            )
+            budget_blockn = (
+                max_chars
+                - _prefix_len(bool(context_titles))
+                - len(context_titles)
+                - (len(BLOCK_SEPARATOR) if context_titles else 0)
+                - CHUNK_MARKER_RESERVE
+            )
+            chunk_budget = min(budget_block1, budget_blockn)
+            split_result = split_chapter(
+                chapter.content,
+                budget=chunk_budget,
+                config=split_config,
+            )
+            if not split_result.chunks:
+                # 预算连一块都放不下 → 退回「整章截断」的旧路径。
+                # **不硬切出 0 长度的块**（那等于什么都没送模型）。
+                logger.warning(
+                    "章节 %s「%s」切分预算为 %s，连一块都放不下，退回整章截断",
+                    chapter.id,
+                    chapter.title,
+                    chunk_budget,
+                )
+                split_result = None
+            else:
+                logger.info(
+                    "章节 %s「%s」正文超预算，已切分为 %s 块（丢弃 %s 块）",
+                    chapter.id,
+                    chapter.title,
+                    len(split_result.chunks),
+                    split_result.dropped_blocks,
+                )
+        else:
+            split_result = None
+
+        if split_result is not None:
+            result = _process_chapter_chunked(
+                chapter=chapter,
+                template=template,
+                provider=provider,
+                index=index,
+                chapter_count=chapter_count,
+                max_chars=max_chars,
+                chunks=split_result.chunks,
+                baseline_brief=baseline_brief,
+                baseline_target_summary=baseline_target_summary,
+                context_block=context_block,
+                context_titles=context_titles,
+                ctx_entity_traces=ctx_entity_traces,
+                ctx_chapter_ids=ctx_chapter_ids,
+                s_baseline_names=s_baseline_names,
+                truncated=split_result.truncated,
+                skipped_oversize=split_result.dropped_blocks,
+            )
+            # ---- 切分统计（整次分析共用一份） ----
+            chunk_totals["chunked_chapters"] += 1
+            chunk_totals["chunk_blocks"] += len(split_result.chunks)
+            chunk_totals["truncated_chapters"] += int(split_result.truncated)
+            chunk_totals["skipped_oversize"] += split_result.dropped_blocks
+            chunk_totals["boundary_noise"] += result.boundary_noise
+            chunk_totals["new_suppressed"] += result.new_suppressed
+            chunk_totals["failed_blocks"].extend(result.failed_blocks)
+            chunk_totals["failed_block_count"] += len(result.failed_blocks)
+        else:
+            result = _process_chapter(
+                chapter=chapter,
+                template=template,
+                provider=provider,
+                index=index,
+                chapter_count=chapter_count,
+                max_chars=max_chars,
+                baseline_brief=baseline_brief,
+                baseline_target_summary=baseline_target_summary,
+                context_block=context_block,
+                ctx_entity_traces=ctx_entity_traces,
+                ctx_chapter_ids=ctx_chapter_ids,
+                s_baseline_names=s_baseline_names,
+            )
         conclusions.extend(result.conclusions)
         discarded.extend(result.discarded)
         processed.append(chapter)
@@ -782,10 +1217,12 @@ def run_first_pass(
         failed_chapters=failed_chapters,
         skipped_unchanged=skipped_unchanged,
         context_stats=context_totals,
+        chunk_stats=chunk_totals,
     )
 
 
 __all__ = [
+    "BOUNDARY_NOISE_DROPPED",
     "ChapterResult",
     "CONTEXT_LEAK_DROPPED",
     "EVIDENCE_INVALID",
