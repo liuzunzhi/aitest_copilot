@@ -24,9 +24,11 @@ ROOT = Path(__file__).resolve().parent.parent
 # ---- 期望数量锚点（§3.7 铁律二）----
 # 解析数少于这个值说明解析器瞎了，而不是「恰好都对」。
 # **本期新增端点 / 类型时必须同步改这两个常量。**
-EXPECTED_ENDPOINTS = 8  # 13 期 T197~T199：impact / review / changed-entities
+EXPECTED_ENDPOINTS = 10  # 13 期 T197~T199：impact / review / changed-entities
 #                        / new-drafts / patch / adopt / skip / settle
-EXPECTED_PAIRS = 13  # 11 个实体 schema + 2 个分页信封（13.5 期 T204 加 BaselineContentOut）
+#                        + 14 期 T227 补引用边：PATCH links/{id}、GET links/{id}/history
+EXPECTED_PAIRS = 15  # 11 个实体 schema + 2 个分页信封（13.5 期 T204 加 BaselineContentOut）
+#                      + 14 期 T227 补 ChapterLinkOut / ChapterLinkHistoryItem
 
 # 端点 → (后端 schema 名, 前端 TS 接口名)
 PAIRS = [
@@ -125,6 +127,40 @@ PAIRS = [
         "archived_conclusions",
         "cleared_labels",
     ),
+    # 14 期 T227：引用边编辑与修改记录（T214 / T215 新增，此前零契约覆盖）
+    (
+        "ChapterLinkOut",
+        "ChapterLink",
+        "id",
+        "version_id",
+        "from_chapter_id",
+        "to_chapter_id",
+        "link_type",
+        "entity",
+        "confidence",
+        "source",
+        "status",
+        "rationale",
+        "created_by",
+        "created_at",
+        "updated_by",
+        "updated_at",
+        "voided_by",
+        "voided_at",
+        "void_reason",
+    ),
+    (
+        "ChapterLinkHistoryItem",
+        "ChapterLinkHistory",
+        "id",
+        "action",
+        "actor_id",
+        "actor_name",
+        "before_data",
+        "after_data",
+        "reason",
+        "created_at",
+    ),
 ]
 
 # 分页信封的字段（前后端各一份，但字段名固定）
@@ -168,7 +204,13 @@ def frontend_fields(interface_name: str) -> set[str]:
 
 
 def backend_paths() -> set[tuple[str, str]]:
-    """后端实际注册的本期端点：`(METHOD, 路径模板)`。"""
+    """后端实际注册的本期端点：`(METHOD, 路径模板)`。
+
+    **按端点族筛，不按路径关键字拼**：引用边挂在
+    `documents/{}/versions/{}/links` 下，既不在 `/incremental/` 里、
+    也不含 `impact` 等关键字——用关键字筛会**静默漏掉**，而漏筛在
+    输出里看不出来（脚本照样报绿）。
+    """
     import sys
 
     sys.path.insert(0, str(ROOT))
@@ -176,14 +218,9 @@ def backend_paths() -> set[tuple[str, str]]:
 
     result: set[tuple[str, str]] = set()
     for path, operations in app.openapi()["paths"].items():
-        if "/incremental/" not in path:
-            continue
-        if not any(
-            key in path for key in ("impact", "new-drafts", "settle", "changed-entities")
-        ):
-            continue
         for method in operations:
-            result.add((method.upper(), path))
+            if is_tracked_endpoint(method.upper(), path):
+                result.add((method.upper(), path))
     return result
 
 
@@ -194,8 +231,10 @@ def frontend_calls() -> list[tuple[str, str]]:
     `/projects/{projectId}/incremental/analyses`，`${analysisId}` 展开成
     `{analysisId}`，这样才能和 OpenAPI 的路径模板直接比对。
 
-    **筛选靠常量名**（`IMPACT(` / `NEW_DRAFTS(`）而不是路径字面量——
-    模板里写的是 `${IMPACT(projectId)}`，路径字面量根本不在字符串里。
+    **筛选用「展开并归一化后」的路径**（与后端共用同一套判据
+    `is_tracked_endpoint`）：模板里写的是 `${IMPACT(projectId)}` 这类常量，
+    路径字面量根本不在字符串里，必须先展开。14 期 T227 起改为展开后再判——
+    否则引用边（`links/{id}`）这种**不含任何关键字**的路径会被静默漏掉。
     """
     source = (ROOT / "web" / "src" / "api" / "index.ts").read_text(encoding="utf-8")
     constants = _frontend_path_constants(source)
@@ -206,20 +245,24 @@ def frontend_calls() -> list[tuple[str, str]]:
     )
     for match in pattern.finditer(source):
         method, template = match.group(1).upper(), match.group(3)
-        if "IMPACT(" not in template and "NEW_DRAFTS(" not in template:
-            continue
-        expanded = _expand_constants(template, constants)
         # `${analysisId}` → `{analysisId}`（占位名不重要，只比对层级）
-        calls.append((method, normalize_backend(expanded)))
+        expanded = normalize_backend(_expand_constants(template, constants))
+        if not is_tracked_endpoint(method, expanded):
+            continue
+        calls.append((method, expanded))
     return calls
 
 
 def _frontend_path_constants(source: str) -> dict[str, str]:
-    """抠出前端的路径常量定义：`const IMPACT = (projectId: number) => \`...\``。"""
-    pattern = re.compile(
-        r"^const (\w+) = \(\w+: number\) => `([^`]+)`", re.M | re.S
-    )
-    return {name: template for name, template in pattern.findall(source)}
+    """抠出前端的路径常量定义：`const IMPACT = (projectId: number) => \`...\``。
+
+    **参数个数不固定、模板可以换行**：引用边是
+    `const CHAPTER_LINKS = (projectId, documentId, versionId) =>` 换行再写模板。
+    只认「单参数 + 同行模板」会让这类常量展不开，展不开的路径会退化成
+    `/api{X}/{X}` 然后被端点族判据静默丢掉——只表现为「少一个端点」。
+    """
+    pattern = re.compile(r"^const (\w+) = \(([^)]*)\) =>\s*`([^`]+)`", re.M | re.S)
+    return {name: template for name, _params, template in pattern.findall(source)}
 
 
 def _expand_constants(template: str, constants: dict[str, str]) -> str:
@@ -260,6 +303,36 @@ def normalize_backend(path: str) -> str:
     if not path.startswith("/api/"):
         path = "/api" + path
     return path
+
+
+# ---- 端点族判据（前后端共用同一套；14 期 T227 起按族筛）----
+# 波及分析：13 期 T197~T199
+_IMPACT_PATH_KEYWORDS = ("impact", "new-drafts", "settle", "changed-entities")
+# 引用边编辑 / 修改记录：14 期 T214 / T215（挂在 documents 下，不在 incremental 下）
+_CHAPTER_LINK_EDIT = re.compile(
+    r"^/api/projects/\{X\}/documents/\{X\}/versions/\{X\}/links/\{X\}$"
+)
+_CHAPTER_LINK_HISTORY = re.compile(
+    r"^/api/projects/\{X\}/documents/\{X\}/versions/\{X\}/links/\{X\}/history$"
+)
+
+
+def is_tracked_endpoint(method: str, path: str) -> bool:
+    """这个端点是否属于本脚本的核对范围。
+
+    前后端**必须用同一套判据**：两边各写一份筛法，会出现「后端筛到了、
+    前端没筛到」→ 集合比对永远差一条；或者两边都筛漏 → 双双报绿。
+    """
+    if "/incremental/" in path and any(
+        key in path for key in _IMPACT_PATH_KEYWORDS
+    ):
+        return True
+    normalized = normalize_backend(path)
+    if method == "PATCH":
+        return bool(_CHAPTER_LINK_EDIT.match(normalized))
+    if method == "GET":
+        return bool(_CHAPTER_LINK_HISTORY.match(normalized))
+    return False
 
 
 def check_paths() -> int:

@@ -3,7 +3,8 @@
 页面入口：项目详情 →「增量分析」Tab → 详情抽屉（**单 Tab「分析结果」**，14 期 T226）。
 
 覆盖：
-- AC-313：抽屉内容渲染、只读溯源详情、受影响实体清单、草稿区、导出按钮；
+- AC-313：抽屉内容渲染、只读溯源详情、受影响实体清单、草稿区；
+- AC-363：导出 CSV 只含**当前筛选结果**（真实下载 + 表头 / 行数 / 内容）；
 - AC-314 + AC-323：勾选实体 → 评审通过 → 基线侧出现标签，且能经
   `source_analysis_id` 间接溯源到文档（`baseline_labels` 没有新增来源列）；
 - AC-319：草稿编辑 → 采纳 → `baseline_functions` 新增行且
@@ -15,6 +16,8 @@ Mock 第一遍只返回空结论，结论 / 章节边 / 草稿由
 `support.seed_impact_rows` 按真实表结构补写；评审回写、草稿采纳、结清
 全部走真实接口。
 """
+
+import csv
 
 import pytest
 from playwright.sync_api import Page, expect
@@ -171,10 +174,16 @@ def _open_detail(page: Page, analysis_id: int) -> None:
 
 @pytest.mark.task("T203")
 def test_ac_313_impact_tabs_and_entity_list_ui(
-    admin_page: Page, api, make_user, shot
+    admin_page: Page, api, make_user, shot, tmp_path
 ) -> None:
-    """Tab1 变更实体清单 + 草稿区、Tab2 种子 / 链路 / 实体清单渲染。"""
+    """单 Tab 内容渲染 + 只读溯源详情 + 导出 CSV（当前筛选全量）。"""
     ctx = _prepare_analysis(api, make_user)
+    # AC-363 要证明「导出只含**当前筛选结果**」，必须有标签不同的两个实体可筛。
+    # 只有一条实体时，「导出全表」与「导出筛选结果」两种实现都只产出一行，
+    # 断言恒为真（假绿）——所以这里补一条 `affected` 作对照组。
+    affected_function = _create_function(
+        api, ctx["project"]["id"], ctx["module"]["id"], _name("退款回调")
+    )
     seed_impact_rows(
         ctx["analysis"]["id"],
         conclusions=[
@@ -183,15 +192,24 @@ def test_ac_313_impact_tabs_and_entity_list_ui(
                 "target_id": ctx["function"]["id"],
                 "label_type": "changed",
                 "rationale": "支付接口新增字段",
-            }
+            },
+            {
+                "target_type": "function",
+                "target_id": affected_function["id"],
+                "label_type": "affected",
+                "rationale": "被支付主流程变更牵连",
+            },
         ],
         links=[
             {
+                # 目标必须指向**没有结论**的章节：两条结论分别落在第 1、2 章
+                # （都是种子），种子在遍历里视为已访问，指向种子的边
+                # 会被 `global_visited` 剪掉，路径断言就无从成立。
                 "from_index": 0,
-                "to_index": 1,
+                "to_index": 2,
                 "link_type": "references",
                 "confidence": 0.85,
-                "rationale": "概述引用流程章节",
+                "rationale": "概述引用对账章节",
             }
         ],
         drafts=[
@@ -225,7 +243,7 @@ def test_ac_313_impact_tabs_and_entity_list_ui(
         "章节 #"
     )
     expect(admin_page.get_by_test_id("impact-seed-summary")).to_contain_text(
-        "结论 1 个"
+        "结论 2 个"
     )
     expect(admin_page.get_by_test_id("impact-seed-list")).to_contain_text("变更源")
 
@@ -265,6 +283,40 @@ def test_ac_313_impact_tabs_and_entity_list_ui(
     filter_tag = admin_page.get_by_test_id("impact-filter-tag-changed")
     filter_tag.click()
     expect(filter_tag).to_have_attribute("aria-pressed", "true")
+
+    # 14 期 T227 / AC-363：**筛选生效时**导出，并核对 CSV 内容。
+    # 只断言按钮可见等于什么都没验——「导出全表」「导出当前页」
+    # 「导出筛选结果」三种实现都能通过可见性断言。
+    with admin_page.expect_download() as info:
+        admin_page.get_by_test_id("impact-export-button").click()
+    download = info.value
+    assert download.suggested_filename == (
+        f"影响实体清单-{ctx['analysis']['id']}.csv"
+    )
+    saved = tmp_path / download.suggested_filename
+    download.save_as(str(saved))
+    # `utf-8-sig` 去掉导出时加的 BOM（不加 Excel 打开中文列名是乱码）
+    csv_rows = list(csv.reader(saved.read_text(encoding="utf-8-sig").splitlines()))
+    # 表头逐字固定：改导出格式时这条先红，不会等用户拿到乱码才发现
+    assert csv_rows[0] == [
+        "基线名称",
+        "实体标签",
+        "置信度",
+        "强度",
+        "传导路径",
+        "溯源章节路径",
+        "判定理由",
+        "来源通道",
+    ], csv_rows[0]
+    # 造了 2 条（1 changed + 1 affected），筛「变更」后**只剩 1 行数据**：
+    # 不是 2 行（表头 + 1）就说明导出没跟着筛选走（导出了全表）
+    assert len(csv_rows) == 2, csv_rows
+    assert csv_rows[1][0] == f"功能 · {ctx['function']['name']}"
+    assert csv_rows[1][1] == "变更"
+    # 受影响实体必须**不在**导出里——反证筛选真的生效了，而不是碰巧只有一条
+    exported = "\n".join(",".join(row) for row in csv_rows)
+    assert affected_function["name"] not in exported
+
     filter_tag.click()
     expect(filter_tag).to_have_attribute("aria-pressed", "false")
 
@@ -289,7 +341,7 @@ def test_ac_313_impact_tabs_and_entity_list_ui(
     # （14 期 T226：单 Tab 后不再需要切回「结论总览」Tab）
     guide = admin_page.get_by_test_id("impact-overview-guide")
     expect(guide).to_be_visible()
-    expect(guide).to_contain_text("波及实体 1 个")
+    expect(guide).to_contain_text("波及实体 2 个")
     expect(guide).to_contain_text("待处理草稿 1 个")
 
     shot(admin_page, "impact-tab", full_page=False)
@@ -444,6 +496,10 @@ def test_guest_cannot_see_impact_panel_ui(
     # **访客整段不渲染**（这些端点对访客一律 403，spec §3.6）。
     expect(page.get_by_test_id("incremental-impact-section")).to_have_count(0)
     expect(page.get_by_test_id("impact-panel")).to_have_count(0)
+    # 14 期 T227：「导出」本身是只读操作，但它挂在波及面板里，而访客
+    # **整段不渲染**（`isGuest ? null : ...`）——所以访客拿不到这个按钮。
+    # 断言 0 而不是「可见」：写「可见」会直接红。
+    expect(page.get_by_test_id("impact-export-button")).to_have_count(0)
     expect(page.get_by_test_id("incremental-changed-entity-table")).to_have_count(0)
     expect(page.get_by_text("访客无权限查看变更实体清单与新增草稿。")).to_be_visible()
     shot(page, "guest-readonly", full_page=False)
