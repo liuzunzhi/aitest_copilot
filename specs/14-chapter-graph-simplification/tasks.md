@@ -797,6 +797,16 @@ cd web; npm run build; npm run lint; cd ..
 | `IncrementalImpactPanel.tsx` | 改：删手动种子 / 重扫 / 独立链路区；统计条加上下文截断统一文案 |
 | `ImpactEntityTable.tsx` | 改：行操作（确认 / 撤销）/ 溯源入口 / 导出 CSV（当前筛选全量） |
 | `web/src/api/index.ts` | 改：移除手动种子参数、加新字段 |
+| `web/src/pages/incrementalMeta.tsx` | 改：补渠道 C（`diffusion`）的中文标签 |
+| `web/src/pages/IncrementalApply.tsx` | 改：偏差 #70 的产出确认弹窗文案 |
+| `tests/e2e/test_incremental_impact_ui.py` | 改：单 Tab 交互 + 溯源详情 + 访客断言 |
+| `tests/e2e/test_incremental_apply_ui.py` | 改：产出弹窗文案断言（偏差 #70） |
+
+> **拆成两个提交**（红线「单 Task ≤5 文件」）：
+> ① **T226-a** = `ImpactTraceDrawer.tsx` + `ImpactEntityTable.tsx` +
+> `api/index.ts` + `incrementalMeta.tsx`（**4 文件**）；
+> ② **T226-b** = `ProjectIncrementalDrawer.tsx` + `IncrementalImpactPanel.tsx` +
+> `IncrementalApply.tsx` + 两个 e2e 文件（**5 文件**）。
 
 **验证**
 
@@ -808,17 +818,49 @@ cd web; npm run build; npm run lint; cd ..
 
 **实跑核对点**
 
-- [ ] 只有「分析结果」一个 Tab
-- [ ] 无手动选种子与独立链路区
-- [ ] 实体行可打开只读溯源
-- [ ] `impact-paths-collapse` 仍可定位
-- [ ] 导出 CSV 为当前筛选全量（不受分页影响）
-- [ ] 两个截断布尔任一为真 → **一条**统一文案
-- [ ] 产出确认弹窗展示「将写入 N 条受影响标签」且可取消（D7 / AC-367）
-      ← **注意**：现弹窗文案是「不包含图谱扩散出的受影响实体」，T221-3 后**已不成立**，
-      本 Task 必须一并改文案 + 改 `tests/e2e/test_incremental_apply_ui.py:191` 的断言；
-      N 取 `apply_stats.diffusion_count`（后端已透出，见 T221-3）
-- [ ] lint 仍为 36 warnings
+- [x] 只有「分析结果」一个 Tab
+      ← **删掉 `Tabs` / `tabItems` / `tabState` / `switchTab` / `DrawerTabKey`**；
+        内容改为**单页纵向排列**（**不用 Collapse**：折叠 = 子节点不在 DOM =
+        e2e 必须先点开才能断言，13 期 §8.4 踩过的坑）；
+        `incremental-tab-impact` / `incremental-tab-overview` 两个 testid **不再存在**
+        ← `test_guest_cannot_see_impact_panel_ui`（原 `..._tab_ui`）断言 `to_have_count(0)`
+- [x] 无手动选种子与独立链路区
+      ← **手动种子**：后端 T220 已删 `chapter_ids` 参数，前端的 `manualChapterIds` /
+        `checkable` / `checkedKeys` / `onCheck` / `filterAutoSeedIds` 一并删除
+        （留着是**死代码**——用户勾了没反应）；
+        **独立链路区**：`pathColumns` / `focusPathKey` / `focusPath` / 链路表 JSX 全删；
+        章节树改为**只读**（点节点仍是「聚焦该章实体」，不是改扫描范围）
+- [x] 实体行可打开只读溯源
+      ← `impact-trace-open-{type}-{id}` 按钮 → `ImpactTraceDrawer`；
+        **只读**：抽屉里没有任何写操作（不打标签 / 不评审 / 不撤销）；
+        抽屉由 `IncrementalImpactPanel` 持有（它有 `paths` / `titleMap`）
+- [x] `impact-paths-collapse` 仍可定位
+      ← **迁到 `ImpactTraceDrawer` 的「传导路径」区块**（C4 红线：被删除交互的
+        testid 迁到新容器，名字不改）；
+        **没有相关路径时也要渲染该区块**（内容换成提示）——整块不渲染
+        → testid 定位不到 → e2e 无从断言
+- [x] 导出 CSV 为当前筛选全量（不受分页影响）
+      ← `impact-export-button`；导出 `rows`（筛选后全量）而非 antd Table 当前页；
+        **不受复选框影响**；RFC 4180 转义 + UTF-8 BOM（`\uFEFF` 转义而非字面量）
+- [x] 两个截断布尔任一为真 → **一条**统一文案
+      ← 面板顶部 `impact-context-truncated`：「因上下文长度限制，部分引用章节参考信息已被截断」；
+        **不为两个字段各写一套，也不只判断其中一个**；
+        放**面板顶部**而非实体表内（这两个标记是**整次分析**的状态）
+- [x] 产出确认弹窗展示「将写入 N 条受影响标签」且可取消（D7 / AC-367）
+      ← **偏差 #70 落地**：旧文案「不包含图谱扩散出的受影响实体」在 T221-3 后
+        **已不成立**（渠道 C 的 `affected` 现在会被自动写入）→ 整句删除；
+        新文案「**预计** N 条」——**N 是预估**（`diffusion_count` 只在产出跑完后有值，
+        弹窗在产出**前**弹出），数据源 = `GET /impact` 的渠道 C 实体数；
+        算不出时**不显示数字**（宁可少说也不能说错）
+- [x] lint 仍为 36 warnings
+      ← **36 warnings / 0 errors**（与基线一致，零新增）
+- [x] **零迁移**（本期只动前端，后端一行未改；head 保持 `0036`）
+
+**遗留项（本期不做）**
+
+| # | 项 | 原因 |
+|---|---|---|
+| L1 | 「确认为受影响 / 撤销受影响」行操作 | 「撤销受影响」要正确实现**需要后端新端点**：走 `incremental_labels` 映射才能避免**游离标签**（评审回写特意避开的那个坑）；直接用 `POST /baselines/labels/{id}/clear` 会绕过映射。风险大，留给 T227/T228 |
 
 ---
 
@@ -952,6 +994,8 @@ T212 ──┬── T213 ── T214 ── T215
 | T223 | `pytest tests\incremental\test_context_builder.py -v` + `tests\incremental` + `tests\common` + 后端全量 + 变异测试 + 基线对照 | 定向 **38 passed**（AC-356 9 + AC-357 12 + AC-358 6 + 摘录 5 + 预算 5 + 配置 3 + HTTP 链路 5）；`tests\incremental` + `tests\common` **910 passed / 0 failed**（基线 873 **+37**）；后端全量 **2263 passed / 111 deselected / exit 0**（基线 2226 **+37**，串行；`failures="0" errors="0"`）；**基线对照**：`git stash` 后跑同一命令 → **2226 passed / 0 failed**，证明首轮那 3 条 `tests/automation/test_run_flow.py` 的 `SAVEPOINT does not exist` 是**存量 flaky**（同一套代码第二次跑全绿），非本期引入（见偏差 #94）；冻结断言 `test_baseline_brief` + `test_structured_prompt` + `test_prompt_constraints` + `test_baseline_description_context` **46 passed**；变异测试 **15 项全部抓红**（见下）；零迁移（4 个配置项存既有 `system_settings`）；`git diff -U0 app/incremental/context.py` 只有**新增可选参数 + 纯追加分支**，既有分支无改写（零改动清单第 5 条） | 2026-12-09 |
 | T224 | `pytest tests\incremental\test_context_builder.py -v` + `tests\incremental` + `tests\common` + 后端全量 + 变异测试 | 定向 **54 passed**（T223 37 + T224 17）；`tests\incremental` + `tests\common` **928 passed / 0 failed**（基线 910 **+18**）；后端全量 **2280 passed / 111 deselected / exit 0**（基线 2263 **+17**，串行；`failures="0" errors="0"`）；变异测试 **12 项全部抓红**：① 条件①「溯源章节 ∈ R」失效 → **抓红**；② 豁免条件②「S 正文未出现」失效 → **抓红**；③ 豁免条件③「S 的合法目标」失效 → **抓红**；④ 整条判定恒 `False` → **抓红**；⑤ 空实体名直接判串味 → **抓红**；⑥ 引擎不调校验 → **抓红**；⑦ 豁免集合误用全项目实体 → **抓红**；⑧ 丢弃码字面量改错 → **抓红**（首轮**未抓红**，补了字面量断言后转红）；⑨ `context_leak` 不计数 → **抓红**；⑩ `context_dropped` 恒 `False` → **抓红**；⑪ `context_dropped` 判成「R 非空」 → **抓红**；⑫ 名字归一不做空白折叠 → **抓红**；红线 11 核对（`git diff -U0 app/incremental/engine.py` 删除行**只有 1 行**：import 扩容，既有判定逻辑零改写）；红线 12 核对（`context.hops` 零命中）；零迁移（head 保持 `0036`）；**3 文件**未破红线 | 2026-12-09 |
 | T225 | `pytest tests\incremental\test_chunking.py -v` + `tests\incremental` + `tests\common` + 后端全量 + 变异测试 + 冻结断言 | 定向 **42 passed**（纯函数 24 + HTTP / 引擎链路 18）；`tests\incremental` + `tests\common` **970 passed / 0 failed**；后端全量 **2322 passed / 111 deselected / exit 0**（干净库 `aitest_copilot_clean`，串行；`failures="0" errors="0" skipped="0"`；基线 2280 **+42**）；变异测试 **14 项全部抓红**（M1~M6 统计字段各一次、M7~M9 合并规则各一次、M10 丢弃去重、M11 边界噪声判定、M12 草稿抑制、M13 块级失败不中断、M14 引文按块校验），每项均验证「改坏 → **指定用例**报红 → 还原 → 转绿」；冻结断言 `test_baseline_description_context` + `test_structured_prompt` + `test_prompt_constraints` **43 passed**（普通章节逐字节不变）；零迁移（head 保持 `0036`）；**5 文件**未破红线 | 2026-12-10 |
+| T226-a | `npm run build` + `npm run lint` + `scripts\check_frontend_contract.py` + `scripts\run_e2e.py -k "incremental_impact"` | build 通过；lint **36 warnings / 0 errors**（与基线一致，零新增）；契约脚本「前后端字段与路径全部一致」（**本期不改计数**）；e2e `incremental_impact` + `incremental_apply` **8 passed**；**4 文件**未破红线；零迁移 | 2026-12-10 |
+| T226-b | `npm run build` + `npm run lint` + `scripts\check_frontend_contract.py` + `scripts\run_e2e.py` | build 通过；lint **36 warnings / 0 errors**（与基线一致，零新增）；契约脚本全绿；e2e `incremental_impact` + `incremental_apply` **8 passed**（首轮 **3 failed**：双 Tab 前提 + 旧文案，**改 e2e 后转绿**）；e2e 全量 **109 passed / 2 failed**（2 条是**已知遗留**：项目列表归档相关 `test_ac_31_project_lifecycle_ui` / `test_ac_33_34_archived_project_ui`，不属 14 期）；后端全量 **2322 passed / 111 deselected / 0 failed**（**零回归**：本期只动前端，后端一行未改）；**5 文件**未破红线；零迁移（head 保持 `0036`） | 2026-12-10 |
 
 ---
 
@@ -1066,6 +1110,14 @@ T212 ──┬── T213 ── T214 ── T215
 | 103 | **边界噪声的判据落到「引文跨块」，而不是「实体名被切断」** | 上游 §5.7.3 的原文是「跨块拼出的半截实体名」。但我们的第一遍模型**只能输出 `target_id`**（名字由服务端按 id 现查），模型**没有渠道输出名字**——「半截实体名」在这条链路上**不可能发生**。落到我们链路上唯一的真实形态：**模型判了一个 `new`，依据的引文跨越了切分点**（它只看到半截，另一半是自己补全的）。判据用**结构化三条**（引文在原文里存在 / 不在本块里 / 非空），不靠字符串猜测。**丢弃码独立**（`INCREMENTAL_BOUNDARY_NOISE`），因为 `new` 草稿**不走引文校验**，需要一条单独的防线 | 2026-12-10 |
 | 104 | **同章同目标同原因码的丢弃记录去重**（块数会放大计数） | 切分后同一章跑多个块，同一个目标可能在每个块里各被丢一次。逐块累加会让 `discarded_count` 被块数放大（一个越界目标 → 20 块 → 20 条记录），用户看统计会以为「丢了 20 条不同的东西」。去重键 = `(target_type, target_id, code)`——**不同原因码不合并**（越界 vs 引文编造是两种失败，用户要能区分）。**没有目标的条目（`target_id IS NULL`）不去重**：那是「模型吐了不合契约的条目」，每条对应模型的一次独立输出，折叠掉会**少报**——宁可多报不可少报 | 2026-12-10 |
 | 105 | **块级失败让整次分析变 `partial`**，新增错误码 `INCREMENTAL_BLOCK_FAILED` | 上游 §5.6：「有失败块 → `partial`」。**不能变 `failed`**——已成功的块不能消失（§5.6 兜底原则）。与「章节级失败」分开：章节级失败走 `failed_chapters`（整次 `partial` + `run_log.status=failed`），块级失败走 `chunk_stats.failed_block_count`（整次 `partial` + `run_log.status=succeeded`——任务主体是成功的） | 2026-12-10 |
+| 110 | **T226 拆成 T226-a / T226-b 两个提交**（用户拍板） | 原产出表 5 个文件 + e2e 改造 + `incrementalMeta.tsx` + `IncrementalApply.tsx` = **8 个文件**，超「单 Task ≤5」红线。拆法：① **T226-a** = 溯源抽屉 + 实体表（导出 / 溯源入口）+ API 类型 + 渠道 C 标签（4 文件）；② **T226-b** = 单 Tab 改造 + 删手动种子 / 独立链路区 + 产出文案 + 两个 e2e（5 文件）。**②依赖①**（`onOpenTrace` / `analysisId` 两个 props 是①加的），顺序固定 | 2026-12-10 |
+| 111 | **前端补齐渠道 C（`diffusion`）的类型与标签**（原产出表未列） | 后端 T221-3 起实体有**第三个通道** `source='diffusion'`，但前端 `ImpactEntitySource` 类型联合里没有它、`IMPACT_ENTITY_SOURCE_META` 也没有它的中文标签——**兜底会把英文 `diffusion` 原样显示给用户**。不改就是给用户看英文 | 2026-12-10 |
+| 112 | **单 Tab 不用 Collapse，改为单页纵向排列**（用户拍板） | Collapse 折叠 = **子节点不在 DOM** = e2e 必须先点开才能断言（13 期 §8.4 的坑，T208 又踩了一次）；而且单 Tab 的核心价值是「一屏看全」，折叠反而背道而驰。内容本来就靠 `Typography.Title` 分段，不需要额外的折叠容器 | 2026-12-10 |
+| 113 | **「去处理草稿」改为滚动定位**（用户拍板） | 单 Tab 之后草稿面板与实体表**同页共存**，切 Tab 反而让用户找不到北。`scrollIntoView({block:'nearest'})`——`nearest` = 目标已可见时**不动**（不打扰用户当前视线） | 2026-12-10 |
+| 114 | **产出确认弹窗的 N 用「预计」措辞**，数据源为 `GET /impact` 的渠道 C 实体数 | **AC-367 要求展示「将写入 N 条」**，但 `diffusion_count` **只在产出跑完后**才有（它是 `apply_stats` 里的字段），而弹窗在产出**前**弹出——**拿不到准确值**。三种方案里选「前端自己拉一次扫描数渠道 C 实体」：① 不显示数字 → 违反 AC；③ 后端加预估端点 → 超本期范围（要改后端）。**用「预计」而不是「将写入」**：两者可能不等（目标在产出前被归档 → 实际少写），说「将写入」会被当成承诺。**算不出时不显示数字**（宁可少说也不能说错） | 2026-12-10 |
+| 115 | **溯源抽屉展示「与该章有关的所有路径」，不只取入边** | 首版只取「终点 = 实体所属章节」的路径（入边）——**种子章节里的实体（`hops=0`）没有入边**，于是「无传导路径」对**一半以上的实体**成立，而用户真正想看的是「我这个变更传到了哪里」。e2e 首轮就抓到了（`第 1 跳` 断言失败）。改为取「起点或终点 = 该章」的**全部**路径（按置信度降序）——用户要看到**全部**传导路径，不是「最好的那条」 | 2026-12-10 |
+| 116 | **上下文截断统一文案放「面板顶部」而非实体表内**（用户拍板） | `context_count_truncated` / `context_budget_truncated` 是**整次分析**的状态，不是某张表的属性。放在实体表上方会让人误以为「只是这张表被截断了」 | 2026-12-10 |
+| 117 | **「确认为受影响 / 撤销受影响」本期不做**，登记为遗留项 L1 | 「撤销受影响」要正确实现**需要后端新端点**：必须走 `incremental_labels` 映射才能避免**游离标签**（评审回写特意避开的那个坑，见 `impact_router.py` 的注释）；直接用 `POST /baselines/labels/{id}/clear` 会绕过映射。**前端先出「导出」与「溯源」**，撤销留给 T227/T228 | 2026-12-10 |
 | 106 | **`new_suppressed` 单独计数**（方案未列） | 「结论胜出时对应草稿不生成」这条规则需要一个可观测的计数，否则用户看到「少了一条草稿」不知道发生了什么。草稿表**没有唯一约束**，合并靠 `(entity_type, name)` 键——草稿的去重只能靠这条口径 | 2026-12-10 |
 | 107 | **块预算按「块 1 / 块 N 取小」算**，并预留块标记长度 | 块 1 带完整上下文摘录（更长），块 N 只带标题列表（更短）——**按最小的那个算**才能保证每块的 prompt 都不超预算（超了会被服务端截断，那正是本期要消灭的「静默截断」）。**块标记插在正文前面**，不预留字符就会把 prompt 顶出预算；预留量按 `CHUNK_MARKER_TEMPLATE` 渲染上界算（切分前不知道最终块数） | 2026-12-10 |
 | 108 | **切分路径的前缀长度按「有块才有约束段」分别算两次** | 约束段与上下文块**联动**（有块才有约束）。块 1 带摘录、块 N 带标题列表，两者的约束段长度可能不同——**分别算**才不会算错预算。宁可算少也不能算多：算多了会超 `incremental_max_input_chars`，请求被服务端截断 | 2026-12-10 |
