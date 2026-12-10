@@ -1141,6 +1141,31 @@ export interface AnalysisStats {
   /** 失败时记录卡住的那一章（spec §4.2.1） */
   failed_chapter_id?: number
   failed_chapter_title?: string | null
+  /**
+   * 14 期 T223：1 跳引用上下文是否生效（全局开关）。
+   *
+   * **开关状态也进统计**：否则「开关关着」与「开关开着但没找到引用章节」
+   * 在统计上长得一模一样（都是 0），排查时无从下手。
+   */
+  context_enabled?: boolean
+  /** 实际装进 prompt 的引用章节数。 */
+  context_chapters?: number
+  /**
+   * 14 期 T223：引用章节**数量**超上限被截（`max_chapters`）。
+   *
+   * 与 `context_budget_truncated` **分层**：一个是「装不全」，一个是「装不下」。
+   */
+  context_count_truncated?: boolean
+  /**
+   * 14 期 T223：上下文**预算**不够，装了一部分。
+   *
+   * 与 `context_count_truncated` 可同时为真（先按数量取前 N，再按预算装入）。
+   */
+  context_budget_truncated?: boolean
+  /** 14 期 T223：R 非空但一个都没装上（预算为 0）→ 本章完全没有上下文。 */
+  context_dropped?: boolean
+  /** 14 期 T224：被串味校验丢弃的结论条数。 */
+  context_leak?: number
 }
 
 /** 12.10 期 T181.5：单个失败章节的留痕。 */
@@ -1655,6 +1680,25 @@ export interface ApplyStats {
   skipped_new_count: number
   unchanged_count: number
   conflict_label_count: number
+  /**
+   * 14 期 T221-3（D7）：**图谱扩散自动打标**的受影响标签条数。
+   *
+   * **只在产出跑完后有值**（`apply_stats` 是产出结果）。
+   * 产出**前**的「预计写入 N 条」要用 `GET /impact` 的渠道 C 实体数——
+   * 两者可能不等（目标在产出前被归档 → 实际少写）。
+   */
+  diffusion_count: number
+  /**
+   * 14 期 T221-3（D7）：**自动打标开关的状态**（不是「本次写了几条」）。
+   *
+   * 与 `diffusion_count` **解耦**：
+   * - 开关开着但这次 0 命中 → `auto_affected=true` + `diffusion_count=0`
+   *   （前端要说「开关开着，这次没有扩散出的受影响实体」）；
+   * - 开关关着 → `auto_affected=false`（前端要说「本次不会自动打标」）。
+   *
+   * 混用会让前端在「开着但 0 命中」时误报「功能没生效」。
+   */
+  auto_affected: boolean
 }
 
 /** `apply` 与 `applied-labels` 共用的响应形状。 */
@@ -1700,7 +1744,18 @@ export async function listAppliedLabels(
 export type ImpactSeedSource = 'analysis' | 'draft' | 'manual' | 'history'
 
 /** 实体映射通道：结论通道（保留原标签）/ 归属兜底通道（标签恒为未变更）。 */
-export type ImpactEntitySource = 'conclusions' | 'fallback'
+/**
+ * 实体映射通道（13 期）。
+ *
+ * - `conclusions`：通道 A，本轮结论直接命中的实体（保留原标签）；
+ * - `fallback`：通道 B，归属种子 / 未变章节的实体（标签恒 `unchanged`）；
+ * - `diffusion`：**渠道 C**（14 期 T221-3），归属**被路径命中**章节的实体
+ *   （标签 `affected`）——这批是「图谱扩散自动打标」的来源。
+ *
+ * `diffusion` 是后端 `DIFFUSION_SOURCE` 的字面量，**必须对上**——
+ * 对不上时前端会把它当未知值原样显示成英文。
+ */
+export type ImpactEntitySource = 'conclusions' | 'fallback' | 'diffusion'
 
 /** 路径置信度分档。**由后端算好**，前端只渲染 Tag。 */
 export type ImpactStrength = 'strong' | 'medium' | 'weak'

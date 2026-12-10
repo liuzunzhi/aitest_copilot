@@ -214,10 +214,16 @@ export const IMPACT_SEED_BADGE_META: Record<string, { label: string; color: stri
  * `fallback` 是「归属兜底通道」——实体不是这轮分析认定的，只是它的
  * `source_chapter_id` 落在被波及的章节里。标签恒为「未变更」，
  * **默认不勾选**（用户要知道图谱带出了什么，但不该纳入评审范围）。
+ *
+ * `diffusion` 是**渠道 C**（14 期 T221-3 / D7）：实体归属**被路径命中**的章节
+ * ——本章自身没有变更，是被上游章节经引用图传导过来的，标签 `affected`。
+ * **这批是产出阶段自动打标的来源**（`apply_stats.diffusion_count` 统计的就是它），
+ * 所以配色与 `fallback` 区分开——用户要一眼看出「哪些是自动打的」。
  */
 export const IMPACT_ENTITY_SOURCE_META: Record<string, { label: string; color: string }> = {
   conclusions: { label: '结论通道', color: 'blue' },
   fallback: { label: '归属兜底通道', color: 'default' },
+  diffusion: { label: '图谱扩散通道', color: 'cyan' },
 }
 
 /**

@@ -6,6 +6,9 @@ import { useMemo, useState } from 'react'
 
 import type { BaselineContent, ImpactEntity } from '../api'
 import {
+  IMPACT_ENTITY_SOURCE_META,
+  LABEL_META,
+  STRENGTH_META,
   impactEntitySourceTag,
   labelTag,
   strengthTag,
@@ -64,11 +67,23 @@ interface Props {
    */
   draftCount?: number
   /**
-   * 「去处理」：把跳转请求上抛（切到【结论总览 · 新增草稿】）。
+   * 「去处理」：把跳转请求上抛（单 Tab 后改为滚动定位到草稿面板）。
    *
-   * **跳转本身在抽屉里**（Tab 受控后由 T211 接入）；本组件只发事件。
+   * **跳转本身在抽屉里**；本组件只发事件。
    */
   onGoToDrafts?: () => void
+  /**
+   * 打开只读溯源详情（14 期 T226 / AC-362）。
+   *
+   * **本组件只发事件**：溯源抽屉由父级持有（它还要传 `paths` / `titleMap`）。
+   */
+  onOpenTrace?: (row: ImpactEntity) => void
+  /**
+   * 导出文件名里的分析 id（14 期 T226 / AC-363）。
+   *
+   * **只用于文件名**，不参与数据。缺省时用「影响实体清单」。
+   */
+  analysisId?: number
 }
 
 /**
@@ -85,6 +100,89 @@ const DUPLICATE_LABEL_HINT =
 
 function rowKeyOf(row: ImpactEntity): string {
   return `${row.target_type}-${row.target_id}`
+}
+
+/**
+ * CSV 单个字段的转义（14 期 T226 / AC-363）。
+ *
+ * **不做转义 = CSV 结构坏掉**：理由里有逗号 / 引号 / 换行时，
+ * Excel 会把一行读成多行、列全部错位——用户看到的是一张乱表，
+ * 比不导出更糟。
+ *
+ * 规则（RFC 4180）：
+ * - 含 `,` `"` 换行 时整体加双引号；
+ * - 字段内的 `"` 翻倍（`""`）；
+ * - 换行统一成 `\r\n`（Excel 的行结束符）。
+ */
+function csvCell(value: string | number | null | undefined): string {
+  const text = value === null || value === undefined ? '' : String(value)
+  const normalized = text.replace(/\r\n|\r|\n/g, '\r\n')
+  if (/[",\r\n]/.test(normalized)) {
+    return `"${normalized.replace(/"/g, '""')}"`
+  }
+  return normalized
+}
+
+/**
+ * 导出 CSV（14 期 T226 / AC-363）。
+ *
+ * **导出的是「当前筛选结果的全量」，不是当前页**——
+ * antd Table 的分页只是显示层的切片，导出必须给完整清单。
+ *
+ * **章节列导出可读标题**（与表格里的「传导路径 / 溯源章节路径」两列一致）：
+ * 导出的是给人看的清单，裸 id 对用户没有意义；查不到标题时降级 `章节 #id`
+ * （与表格同一口径，不静默丢信息）。
+ *
+ * **加 UTF-8 BOM**（`\uFEFF`）：否则 Excel 打开中文列名是乱码。
+ * 这是 Windows Excel + UTF-8 无 BOM 的老问题，浏览器里看不出来，
+ * 一落到用户手上就是「导出一堆乱码」。
+ *
+ * **BOM 写成 `\uFEFF` 转义而不是字面量**：字面量在源码里**不可见**，
+ * diff 看不到、编辑器一保存就可能悄悄丢掉——那种 bug 极难排查。
+ */
+function downloadCsv(
+  rows: ImpactEntity[],
+  fileName: string,
+  titleMap?: Map<number, string>,
+) {
+  const titleOf = (id: number): string => {
+    const title = titleMap?.get(id)
+    return title && title.trim() ? title : `章节 #${id}`
+  }
+  const header = [
+    '基线名称',
+    '实体标签',
+    '置信度',
+    '强度',
+    '传导路径',
+    '溯源章节路径',
+    '判定理由',
+    '来源通道',
+  ]
+  const lines = rows.map((row) =>
+    [
+      targetLabel(row.target_type, row.target_id, row.target_name),
+      LABEL_META[row.label_type]?.label ?? row.label_type,
+      row.path_confidence.toFixed(2),
+      STRENGTH_META[row.strength]?.label ?? row.strength,
+      row.via_chapters.map(titleOf).join(' → '),
+      row.hops === 0
+        ? `种子章节 · ${row.chapter_title || titleOf(row.chapter_id)}`
+        : `第 ${row.hops} 跳 · ${row.via_chapters.map(titleOf).join(' → ')}`,
+      row.rationale ?? '',
+      IMPACT_ENTITY_SOURCE_META[row.source]?.label ?? row.source,
+    ]
+      .map(csvCell)
+      .join(','),
+  )
+  const csv = [header.map(csvCell).join(','), ...lines].join('\r\n')
+  const blob = new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = fileName
+  anchor.click()
+  URL.revokeObjectURL(url)
 }
 
 /**
@@ -134,6 +232,8 @@ export default function ImpactEntityTable({
   chainMap,
   draftCount = 0,
   onGoToDrafts,
+  onOpenTrace,
+  analysisId,
 }: Props) {
   const [selectedKeys, setSelectedKeys] = useState<string[]>([])
   // 忽略集合只在前端生效：`Set` 放 state 里必须换新实例才会触发渲染
@@ -392,16 +492,38 @@ export default function ImpactEntityTable({
     {
       title: '操作',
       key: 'actions',
-      width: 80,
+      width: 140,
       render: (_, row) => (
-        <Button
-          size="small"
-          type="link"
-          data-testid={`impact-row-ignore-btn-${row.target_type}-${row.target_id}`}
-          onClick={() => ignoreOne(row)}
-        >
-          忽略
-        </Button>
+        <Space size={4}>
+          {/*
+            溯源入口（14 期 T226 / AC-362）。
+
+            **用按钮而不是「点行」**：行点击已经绑给了树联动
+            （`onRowFocus` → 高亮章节树），再叠一个「点行打开抽屉」
+            会让同一个手势有两套含义，用户猜不到点行会发生什么。
+
+            **读操作，访客也能用**：溯源详情是只读的，
+            不该按 `canWrite` 藏起来。
+          */}
+          {onOpenTrace ? (
+            <Button
+              size="small"
+              type="link"
+              data-testid={`impact-trace-open-${row.target_type}-${row.target_id}`}
+              onClick={() => onOpenTrace(row)}
+            >
+              溯源
+            </Button>
+          ) : null}
+          <Button
+            size="small"
+            type="link"
+            data-testid={`impact-row-ignore-btn-${row.target_type}-${row.target_id}`}
+            onClick={() => ignoreOne(row)}
+          >
+            忽略
+          </Button>
+        </Space>
       ),
     },
   ]
@@ -446,6 +568,33 @@ export default function ImpactEntityTable({
       <Space wrap style={{ marginBottom: 8 }}>
         <Typography.Text strong>受影响实体（{rows.length}）</Typography.Text>
         <Typography.Text type="secondary">已选 {activeKeys.length} 条</Typography.Text>
+        {/*
+          导出 CSV（14 期 T226 / AC-363）。
+
+          **导出的是「当前筛选结果的全量」，不是当前页**——
+          antd Table 的分页只是显示层的切片。
+
+          **不受复选框选中状态影响**：「导出」= 「给我看这份清单」，
+          不是「导出我勾的那几条」——勾选是给「评审通过」用的。
+
+          **访客也能导出**（只读操作），所以不放在 `canWrite` 分支里。
+        */}
+        <Button
+          size="small"
+          disabled={rows.length === 0}
+          data-testid="impact-export-button"
+          onClick={() =>
+            downloadCsv(
+              rows,
+              analysisId
+                ? `影响实体清单-${analysisId}.csv`
+                : '影响实体清单.csv',
+              titleMap,
+            )
+          }
+        >
+          导出 CSV
+        </Button>
         {canWrite ? (
           <>
             {/* AC-337：409 冲突提示挂在**按钮**上（不是每行）——
