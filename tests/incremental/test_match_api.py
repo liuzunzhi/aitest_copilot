@@ -927,3 +927,157 @@ def test_apply_rejects_non_member(client: TestClient, db: Session):
 
     assert response.status_code == 403
     assert response.json()["code"] == "NOT_PROJECT_MEMBER"
+
+# ---------------------------------------------------------------- T238 固化通道②（复用既有采纳端点）
+
+
+def _draft_from_match(client: TestClient, db: Session):
+    """跑出一批**新增类**结果，返回 (chain, analysis_id, 第一条 pending 草稿)。
+
+    **零新增后端**：草稿由 `execute_match_run` 同事务落库（T237），
+    这里只是把已有链路串起来。
+    """
+    from app.models.baseline_new_drafts import BaselineNewDraft
+
+    chain = H.build_chain(db, chapters=[("1 登录", "扫码登录。")])
+    _baseline_function(db, chain)
+    headers = H.login(client, chain["admin"])
+    response = client.post(_url(chain), json=_body(chain), headers=headers)
+    assert response.status_code == 201, response.text
+    analysis_id = response.json()["analysis_id"]
+    _run(db, chain, analysis_id)
+
+    draft = db.scalar(
+        select(BaselineNewDraft).where(
+            BaselineNewDraft.analysis_id == analysis_id,
+            BaselineNewDraft.status == "pending",
+        )
+    )
+    assert draft is not None, "匹配应产出 pending 草稿"
+    return chain, analysis_id, draft
+
+
+def _adopt_url(chain: dict, draft_id: int) -> str:
+    return f"{H.BASE.format(project_id=chain['project'].id)}/new-drafts/{draft_id}/adopt"
+
+
+def test_ac_391_adopt_creates_entity_with_new_label(client: TestClient, db: Session):
+    """采纳 → 新建功能（`source_method='incremental_new'`）+ `new` 标签 + 草稿 adopted。"""
+    from app.models.baseline import BaselineFunction, BaselineLabel
+
+    chain, _analysis_id, draft = _draft_from_match(client, db)
+    module_id = chain["structure"]["module"].id
+
+    response = client.post(
+        _adopt_url(chain, draft.id),
+        json={"parent_id": module_id},
+        headers=H.login(client, chain["admin"]),
+    )
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["status"] == "adopted"
+    assert payload["adopted_entity_type"] == "function"
+
+    created = db.get(BaselineFunction, payload["adopted_entity_id"])
+    assert created is not None
+    assert created.name == draft.name
+    # 04 期预留但一直无写入方的取值：本通道正好填上
+    assert created.source_method == "incremental_new"
+
+    labels = db.scalars(
+        select(BaselineLabel).where(
+            BaselineLabel.target_type == "function",
+            BaselineLabel.target_id == created.id,
+            BaselineLabel.label_type == "new",
+        )
+    ).all()
+    assert len(labels) == 1
+
+    fresh = db.get(type(draft), draft.id)
+    assert fresh.status == "adopted"
+    assert fresh.adopted_entity_id == created.id
+
+
+def test_ac_392_adopt_without_parent_is_rejected(client: TestClient, db: Session):
+    """缺父级 → 400 `ADOPT_TARGET_INVALID`；**不建实体**、草稿仍 pending。"""
+    from app.models.baseline import BaselineFunction
+
+    chain, _analysis_id, draft = _draft_from_match(client, db)
+    before = db.scalar(select(func.count()).select_from(BaselineFunction))
+
+    response = client.post(
+        _adopt_url(chain, draft.id),
+        json={},
+        headers=H.login(client, chain["admin"]),
+    )
+
+    assert response.status_code == 400
+    assert response.json()["code"] == "ADOPT_TARGET_INVALID"
+    after = db.scalar(select(func.count()).select_from(BaselineFunction))
+    assert after == before
+    fresh = db.get(type(draft), draft.id)
+    assert fresh.status == "pending"
+
+
+def test_draft_list_reuses_existing_endpoint(client: TestClient, db: Session):
+    """Tab ② 的列表**复用既有端点** `GET /analyses/{id}/new-drafts?status=pending`。"""
+    chain, analysis_id, draft = _draft_from_match(client, db)
+
+    response = client.get(
+        f"{H.BASE.format(project_id=chain['project'].id)}"
+        f"/analyses/{analysis_id}/new-drafts",
+        params={"status": "pending"},
+        headers=H.login(client, chain["admin"]),
+    )
+
+    assert response.status_code == 200, response.text
+    ids = [item["id"] for item in response.json()["items"]]
+    assert draft.id in ids
+
+
+def test_ac_393_apply_and_adopt_are_independent_endpoints():
+    """两个固化通道是**两个独立端点**（路径不同、语义不同，绝不合并）。"""
+    from app.main import app
+
+    paths = set(app.openapi()["paths"])
+    apply_path = "/api/projects/{project_id}/incremental/analyses/{analysis_id}/match-results/apply"
+    adopt_path = "/api/projects/{project_id}/incremental/new-drafts/{draft_id}/adopt"
+
+    assert apply_path in paths
+    assert adopt_path in paths
+    assert apply_path != adopt_path
+
+
+def test_adopt_rejects_guest(client: TestClient, db: Session):
+    """访客 403 `GUEST_NOT_ALLOWED`（采纳也是写操作，复用既有拦截口径）。"""
+    chain, _analysis_id, draft = _draft_from_match(client, db)
+    guest = H.make_user(db)
+    H.add_member(db, chain["project"], guest, "guest")
+
+    response = client.post(
+        _adopt_url(chain, draft.id),
+        json={"parent_id": chain["structure"]["module"].id},
+        headers=H.login(client, guest),
+    )
+
+    assert response.status_code == 403
+    assert response.json()["code"] == "GUEST_NOT_ALLOWED"
+
+
+def test_adopt_twice_is_rejected(client: TestClient, db: Session):
+    """已采纳再采纳 → 409（明确报错，不重复建实体）。
+
+    错误码以**既有实现**为准：`NEW_DRAFT_NOT_EDITABLE`（不是
+    `ADOPT_ALREADY_DECIDED`——那个码用于「复用候选已决策」的另一条路径）。
+    """
+    chain, _analysis_id, draft = _draft_from_match(client, db)
+    headers = H.login(client, chain["admin"])
+    body = {"parent_id": chain["structure"]["module"].id}
+
+    first = client.post(_adopt_url(chain, draft.id), json=body, headers=headers)
+    assert first.status_code == 200, first.text
+    second = client.post(_adopt_url(chain, draft.id), json=body, headers=headers)
+
+    assert second.status_code == 409
+    assert second.json()["code"] == "NEW_DRAFT_NOT_EDITABLE"
