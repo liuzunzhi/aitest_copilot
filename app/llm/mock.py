@@ -16,6 +16,11 @@
 
 **07 / 08 / 10 期新增的分支只影响各自的前缀**——
 既有分支的行为一个字节没变，05 / 06 的断言不受影响。
+
+**15 期再新增第八套**：`[MATCH_SYSTEM]` 前缀 → 匹配契约默认响应
+（`match="null"`，即「新增」）。不加这条分支的话，新链路的请求会落到
+`else` 返回 `{"conclusions": []}`——没有 `match` 字段 → L2 护栏
+（越界 / 自相矛盾 / 无理由）全部命中 → 结果全丢弃。
 """
 
 import json
@@ -138,6 +143,22 @@ CHAPTER_LINK_DEFAULT_RESPONSE = json.dumps(
     {"chapters": [], "references": []},
     ensure_ascii=False,
 )
+# 15 期：匹配助手（新链路）。默认「新增」（`match="null"`）——
+# Mock 不知道真实基线 id，编一个出来必然越界被丢弃；默认判新增
+# 让 e2e 与单测都能稳定跑通，需要「命中」的场景用 `queue` 显式喂。
+# 前缀与 `app/incremental/match_prompt.MATCH_SYSTEM_PREFIX` 逐字一致
+# （一致性由 `tests/incremental/test_match_prompt.py` 钉住）。
+MATCH_SYSTEM_PREFIX = "[MATCH_SYSTEM]"
+MATCH_DEFAULT_RESPONSE = json.dumps(
+    {
+        "match": "null",
+        "has_history": False,
+        "impact_level": "none",
+        "confidence": 0.5,
+        "reasons": ["mock 默认结果"],
+    },
+    ensure_ascii=False,
+)
 
 
 class MockProvider:
@@ -173,6 +194,8 @@ class MockProvider:
             content = PROCESS_BASELINE_DEFAULT_RESPONSE
         elif req.system.startswith(CHAPTER_LINK_SYSTEM_PREFIX):
             content = CHAPTER_LINK_DEFAULT_RESPONSE
+        elif req.system.startswith(MATCH_SYSTEM_PREFIX):
+            content = MATCH_DEFAULT_RESPONSE
         else:
             content = self.default_response
         prompt_tokens = len(req.system) + len(req.user)
@@ -195,6 +218,8 @@ __all__ = [
     "DEFAULT_RESPONSE",
     "DERIVE_DEFAULT_RESPONSE",
     "DERIVE_SYSTEM_PREFIX",
+    "MATCH_DEFAULT_RESPONSE",
+    "MATCH_SYSTEM_PREFIX",
     "MockProvider",
     "PROCESS_BASELINE_DEFAULT_RESPONSE",
     "PROCESS_BASELINE_SYSTEM_PREFIX",
