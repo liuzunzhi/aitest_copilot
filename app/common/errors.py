@@ -1162,6 +1162,26 @@ class NewDraftDuplicate(AppError):
     code = "NEW_DRAFT_DUPLICATE"
 
 
+# ------------------------------------- 新链路·匹配（15 期 T235）
+#
+# **只加 400 / 404 两个码**：409 语义（`DUPLICATE_LABEL`）复用既有码，
+# 前端的 `client.ts` 错误码映射不需要为新链路新增 409 条目。
+
+
+class MatchInputEmpty(AppError):
+    """15 期：没勾章节就发起匹配——没有输入就没有依据，不许发起。"""
+
+    status_code = 400
+    code = "MATCH_INPUT_EMPTY"
+
+
+class MatchChapterNotFound(AppError):
+    """15 期：章节不存在、不属于该项目，或不属于生效的文档版本。"""
+
+    status_code = 404
+    code = "MATCH_CHAPTER_NOT_FOUND"
+
+
 def install_error_handlers(app: FastAPI) -> None:
     """把 AppError 统一渲染成 {"code","message",**extra}。"""
 
@@ -1260,6 +1280,8 @@ __all__ = [
     "LabelNotFound",
     "LastProjectAdmin",
     "MemberNotFound",
+    "MatchChapterNotFound",
+    "MatchInputEmpty",
     "ModuleNotEmpty",
     "ModuleNotFound",
     "NewDraftDuplicate",

@@ -47,6 +47,8 @@ from app.common.errors import (
     InvalidConflictResolution,
     InvalidSplitGranularity,
     LLMCallFailed,
+    MatchChapterNotFound,
+    MatchInputEmpty,
     NoActiveDocumentVersion,
     SecondPassConflictsPending,
     SecondPassNotReady,
@@ -71,7 +73,7 @@ from app.incremental import (
 )
 from app.incremental.context import baseline_index
 from app.incremental.engine import ChapterResult, PassResult
-from app.incremental.schemas import AnalysisCreate, ConflictResolve
+from app.incremental.schemas import AnalysisCreate, ConflictResolve, MatchAnalysisCreate
 from app.llm import run_log
 from app.llm.provider import LLMProvider
 from app.models.baseline import (
@@ -83,7 +85,12 @@ from app.models.baseline import (
 from app.models.baseline_new_drafts import BaselineNewDraft
 from app.models.chapter_graph import ChapterGraphSnapshot
 from app.models.chapter_link import DocumentChapterLink
-from app.models.document import BaselineSnapshot, Document, DocumentVersion
+from app.models.document import (
+    BaselineSnapshot,
+    Document,
+    DocumentChapter,
+    DocumentVersion,
+)
 from app.models.incremental import (
     SPLIT_GRANULARITIES,
     IncrementalAnalysis,
@@ -2142,6 +2149,7 @@ def list_applied_labels(
 
 __all__ = [
     "create_analysis",
+    "create_match_analysis",
     "ensure_readable",
     "get_analysis",
     "list_analyses",
@@ -2153,3 +2161,182 @@ __all__ = [
     "run_apply",
     "run_second_pass",
 ]
+
+
+# ------------------------------------------------------------ 新链路（15 期）
+#
+# 以下是 15 期新链路（基线精准比对 + 图扩散 + 防呆匹配）的服务层。
+# **既有函数一个都没动**——旧链路的 22 个端点与 4 张结果表零改动是双轨制的
+# 核心前提。这里只**追加**新链路需要的东西。
+
+
+MATCH_TEMPLATE_NAME = "增量分析·匹配助手·防呆"
+
+
+def _load_match_template(session: Session) -> PromptTemplate:
+    """取匹配模板（按**名字**取，不按 `template_id`）。
+
+    **为什么按名字**：模板 id 是自增的，迁移播种顺序一变就错；名字是稳定契约
+    （与旧页面过滤新链路记录的口径一致——都按 `template_name`）。
+
+    **必须 `status='active'`**：downgrade 会把模板**停用**（不物理删），
+    停用后既不该被选中也不该被建记录。
+    """
+    template = session.scalar(
+        select(PromptTemplate).where(
+            PromptTemplate.task_type == "incremental",
+            PromptTemplate.name == MATCH_TEMPLATE_NAME,
+        )
+    )
+    if template is None:
+        raise TemplateNotFound("匹配提示词模板不存在")
+    if template.status != "active":
+        raise TemplateDisabled("匹配提示词模板已停用")
+    return template
+
+
+def _load_match_chapters(
+    session: Session, *, project_id: int, chapter_ids: list[int]
+) -> list[DocumentChapter]:
+    """校验并取回勾选的章节。
+
+    **章节必须属于本项目的生效文档版本**：任一章节不属 → 404。
+    **空列表 → 400**（没勾章节就跑匹配没有意义）。
+
+    顺序按传入的 `chapter_ids` 保留——`root_chapter_ids` 记的是**用户勾选的
+    顺序**（前端按树上顺序勾选），不是库里的 `seq` 顺序。
+    """
+    if not chapter_ids:
+        raise MatchInputEmpty("请至少勾选一个章节")
+
+    unique_ids = list(dict.fromkeys(chapter_ids))
+    rows = session.scalars(
+        select(DocumentChapter)
+        .join(DocumentVersion, DocumentVersion.id == DocumentChapter.version_id)
+        .join(Document, Document.id == DocumentVersion.document_id)
+        .where(
+            DocumentChapter.id.in_(unique_ids),
+            Document.project_id == project_id,
+        )
+    ).all()
+    found = {row.id: row for row in rows}
+    missing = [chapter_id for chapter_id in unique_ids if chapter_id not in found]
+    if missing:
+        raise MatchChapterNotFound(f"章节不存在或不属于该项目：{sorted(missing)}")
+
+    active_version_ids = set(
+        session.scalars(
+            select(DocumentVersion.id).where(
+                DocumentVersion.id.in_({row.version_id for row in rows}),
+                DocumentVersion.status == "active",
+            )
+        )
+    )
+    not_active = [
+        chapter_id
+        for chapter_id, row in found.items()
+        if row.version_id not in active_version_ids
+    ]
+    if not_active:
+        raise MatchChapterNotFound(f"章节不属于生效的文档版本：{sorted(not_active)}")
+
+    return [found[chapter_id] for chapter_id in unique_ids]
+
+
+def create_match_analysis(
+    session: Session,
+    *,
+    project_id: int,
+    actor: User,
+    payload: MatchAnalysisCreate,
+) -> IncrementalAnalysis:
+    """**只建记录，不跑第一遍**（新链路的建记录端点）。
+
+    与旧链路 `create_analysis` 的三处关键差异：
+
+    | 项 | 旧链路 | 新链路 |
+    |---|---|---|
+    | `status` | `running` → 跑完回填 | **直接 `succeeded`**（没有「第一遍」这个阶段） |
+    | `template_id` | 前端传的模板 id | **匹配模板**（按名字取，不让前端选） |
+    | `root_chapter_ids` | 无 | **存本次分析根**（可复现） |
+
+    **为什么直接 `succeeded`**：新链路的分析记录**没有「第一遍」这个阶段**，
+    匹配由后续的 `scope-run` 异步执行。不复用旧链路的 `status` 语义——旧链路的
+    `succeeded` 表示「第一遍跑完了」。
+
+    **图快照照旧绑定**（复用 `_bind_graph_snapshots`）：上游 / 下游扩散都要靠它
+    保证可复现（spec §2.12 R12）。
+
+    **事务**：只 add + flush，**由调用方 commit**（与 `create_analysis` 的
+    「写审计 → commit」顺序一致）。
+    """
+    # 校验顺序（spec §5.4）：项目 404 → 归档 409 → 角色 403 → 章节 404/400
+    # → 基线快照 400。
+    _ensure_writable_project(session, project_id)
+    _ensure_admin(session, project_id=project_id, actor=actor)
+
+    template = _load_match_template(session)
+    revision = _load_revision(
+        session, project_id=project_id, revision_id=payload.baseline_revision_id
+    )
+    chapters = _load_match_chapters(
+        session, project_id=project_id, chapter_ids=payload.chapter_ids
+    )
+    version = session.get(DocumentVersion, chapters[0].version_id)
+    document = session.get(Document, version.document_id)
+
+    analysis = IncrementalAnalysis(
+        project_id=project_id,
+        template_id=template.id,
+        template_version=template.version_no,
+        provider="mock",
+        baseline_revision_id=revision.id,
+        document_id=document.id,
+        document_version_id=version.id,
+        split_granularity=DEFAULT_GRANULARITY,
+        status="succeeded",
+        started_at=_now(),
+        finished_at=_now(),
+        root_chapter_ids=[chapter.id for chapter in chapters],
+        created_by=actor.id,
+    )
+    session.add(analysis)
+    session.flush()
+
+    binding = _bind_graph_snapshots(
+        session,
+        project_id=project_id,
+        actor_id=actor.id,
+        revision=revision,
+        target_version_id=version.id,
+    )
+    analysis.baseline_graph_snapshot_id = binding.baseline_graph_snapshot_id
+    analysis.target_graph_snapshot_id = binding.target_graph_snapshot_id
+    analysis.stats = {
+        **binding.flags,
+        "match_roots": [chapter.id for chapter in chapters],
+        "match_root_count": len(chapters),
+    }
+    session.flush()
+
+    write_audit(
+        session,
+        "incremental.match.analysis.create",
+        actor_id=actor.id,
+        actor_role=actor.global_role,
+        project_id=project_id,
+        target_type="incremental_analysis",
+        target_id=analysis.id,
+        after_data={
+            "template_id": template.id,
+            "template_version": template.version_no,
+            "baseline_revision_id": revision.id,
+            "document_id": document.id,
+            "document_version_id": version.id,
+            "root_chapter_ids": analysis.root_chapter_ids,
+            "baseline_graph_snapshot_id": binding.baseline_graph_snapshot_id,
+            "target_graph_snapshot_id": binding.target_graph_snapshot_id,
+            **binding.flags,
+        },
+    )
+    return analysis

@@ -38,6 +38,8 @@ __all__ = [
     "ImpactSeedOut",
     "ImpactSettleOut",
     "ImpactStatsOut",
+    "MatchAnalysisCreate",
+    "MatchAnalysisOut",
     "NewDraftAdoptIn",
     "NewDraftAdoptOut",
     "NewDraftOut",
@@ -572,4 +574,43 @@ class ImpactSettleOut(BaseModel):
     settled_at: datetime
     archived_conclusions: int
     cleared_labels: int
+
+
+# ---------------------------------------------------------------- 15 期 新链路
+
+
+class MatchAnalysisCreate(BaseModel):
+    """新链路建分析的入参（`POST /match-analyses`）。
+
+    **不含 `template_id`**：新链路用**专属模板**（`增量分析·匹配助手·防呆`），
+    前端选错模板会导致旧引擎拿 `{"match": ...}` 去校验 `{"conclusions": ...}`
+    根结构 → 整章失败。模板由后端按名字取，前端**没有选择权**。
+
+    **不含 `document_version_id`**：章节 id 已经隐含了版本（章节属于哪个
+    版本是库里确定的事实），让前端再传一次版本号只会带来「两者不一致」
+    的歧义。后端从章节反查版本。
+
+    **`baseline_revision_id` 是必填**：新链路必须明确「比的是哪一版基线」
+    （P1-13 裁决）——不能自动取「最新 approved」，因为用户要能明确知道
+    这次比的是哪一版。
+    """
+
+    baseline_revision_id: int
+    chapter_ids: list[int]
+
+
+class MatchAnalysisOut(BaseModel):
+    """新链路建分析的响应。
+
+    **只回 `analysis_id` 与几个标识字段**——匹配结果要等 `scope-run` 跑完
+    才产生（异步），这里返回完整记录没有意义。
+    """
+
+    analysis_id: int
+    status: str
+    baseline_revision_id: int
+    document_id: int
+    document_version_id: int
+    root_chapter_ids: list[int] = []
+    template_name: str | None = None
 
