@@ -5,6 +5,7 @@
 - `POST /match-analyses`  建分析记录（**只建记录，不跑第一遍**）
 - `POST /analyses/{analysis_id}/scope-run`  异步跑匹配（**立即返回**）
 - `GET  /analyses/{analysis_id}/scope-progress`  进度查询
+- `POST /analyses/{analysis_id}/match-results/apply`  **【应用变更】**（成员可写）
 
 **既有端点零改动**：本文件是**独立路由文件**，`router.py` 的 10 个端点、
 `impact_router.py` 的 8 个端点、`links_router.py` 的 9 个端点**一个字节都没动**
@@ -26,6 +27,8 @@ from app.common.deps import current_user
 from app.common.errors import IncrementalAnalysisNotFound
 from app.incremental import service
 from app.incremental.schemas import (
+    ImpactReviewIn,
+    ImpactReviewOut,
     MatchAnalysisCreate,
     MatchAnalysisOut,
     MatchProgressLogOut,
@@ -160,6 +163,42 @@ def get_scope_progress(
         started_at=snapshot.started_at,
         finished_at=snapshot.finished_at,
     )
+
+
+@router.post(
+    "/analyses/{analysis_id}/match-results/apply",
+    response_model=ImpactReviewOut,
+)
+def apply_match_results(
+    project_id: int,
+    analysis_id: int,
+    payload: ImpactReviewIn,
+    session: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> ImpactReviewOut:
+    """【应用变更】：把勾选的匹配行写成基线标签（**成员可写**，访客 403）。
+
+    **零新增写逻辑**：`service.apply_match_results` 复用
+    `impact.review_entities`（resolve_revision + write_labels + 审计）。
+
+    **原子性**：任一条撞重复 → 409 `DUPLICATE_LABEL`，异常浮出后请求会话
+    关闭 → **本批整批回滚**（不在服务层手动 commit）。
+    """
+    service.ensure_match_member_writable(
+        session, project_id=project_id, actor=user
+    )
+    analysis = service.load_analysis(
+        session, project_id=project_id, analysis_id=analysis_id
+    )
+    reviewed, skipped = service.apply_match_results(
+        session,
+        project_id=project_id,
+        analysis=analysis,
+        actor=user,
+        items=[item.model_dump() for item in payload.items],
+    )
+    session.commit()
+    return ImpactReviewOut(reviewed_count=reviewed, skipped_missing=skipped)
 
 
 __all__ = ["router"]

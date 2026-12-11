@@ -37,6 +37,7 @@ from app.common import permissions
 from app.common import progress as progress_store
 from app.common.audit import write_audit
 from app.common.db import session_scope
+from app.common.deps import SYSTEM_ADMIN
 from app.common.errors import (
     AppError,
     ApplyConflictsPending,
@@ -46,13 +47,16 @@ from app.common.errors import (
     ConflictAlreadyResolved,
     ConflictNotFound,
     DocumentVersionNotAnalyzable,
+    GuestNotAllowed,
     IncrementalAnalysisNotFound,
     InvalidConflictResolution,
+    InvalidImpactReview,
     InvalidSplitGranularity,
     LLMCallFailed,
     MatchChapterNotFound,
     MatchInputEmpty,
     NoActiveDocumentVersion,
+    NotProjectMember,
     SecondPassConflictsPending,
     SecondPassNotReady,
     SecondPassTemplateMissing,
@@ -109,7 +113,7 @@ from app.models.incremental import (
     IncrementalMatchResult,
     PromptTemplate,
 )
-from app.models.project import Project
+from app.models.project import Project, ProjectMember
 from app.models.user import User
 
 DEFAULT_GRANULARITY = "chapter"
@@ -2160,8 +2164,10 @@ __all__ = [
     "MATCH_PROGRESS_TASK_TYPE",
     "MATCH_TEMPLATE_NAME",
     "MatchRunSummary",
+    "apply_match_results",
     "create_analysis",
     "create_match_analysis",
+    "ensure_match_member_writable",
     "ensure_readable",
     "execute_match_run",
     "get_analysis",
@@ -2170,6 +2176,7 @@ __all__ = [
     "list_conflicts",
     "list_conclusions",
     "list_decisions",
+    "materialize_new_drafts",
     "prepare_scope_run",
     "resolve_conflict",
     "run_apply",
@@ -2550,6 +2557,9 @@ def execute_match_run(
         )
         if rows:
             session.add_all(rows)
+            session.flush()
+            # T237：新增类结果同事务落草稿（Tab ② 的数据来源）
+            materialize_new_drafts(session, analysis=analysis)
 
         stats = dict(analysis.stats or {})
         stats.update(run.stats)
@@ -2669,3 +2679,143 @@ def run_scope_match_async(
     )
     thread.start()
     return thread
+
+# ------------------------------------------------------------ 新链路·固化（15 期 T237）
+
+# 【应用变更】只接受两类标签（与 `baseline_labels` 的产出段口径一致）
+_MATCH_APPLY_LABEL_TYPES = ("changed", "affected")
+
+
+def ensure_match_member_writable(
+    session: Session, *, project_id: int, actor: User
+) -> None:
+    """【应用变更】的权限：**成员可写；访客 403**（spec §5.1）。
+
+    与建记录 / `scope-run`（限管理员）不同——固化是「成员确认变更」，
+    不是发起分析。非成员仍是 `NOT_PROJECT_MEMBER`（先判成员、再判访客，
+    顺序反了会泄露「这项目有访客角色」）。
+    """
+    permissions.ensure_project(session, project_id)
+    if actor.global_role == SYSTEM_ADMIN:
+        return
+    member = session.get(ProjectMember, (project_id, actor.id))
+    if member is None:
+        raise NotProjectMember("不是该项目成员")
+    if member.role == "guest":
+        raise GuestNotAllowed("访客不能固化匹配结果")
+
+
+def apply_match_results(
+    session: Session,
+    *,
+    project_id: int,
+    analysis: IncrementalAnalysis,
+    actor: User,
+    items: list[dict],
+) -> tuple[int, int]:
+    """【应用变更】：把勾选的匹配行写成基线标签（AC-388 / AC-389 / AC-390）。
+
+    **写标签必须复用 `impact.review_entities`**（= `resolve_revision` +
+    `write_labels` + 审计），**零新增写逻辑**：直接 INSERT `baseline_labels`
+    会产生游离标签（无 `incremental_labels` 映射），产出段清不掉。
+
+    校验（固定顺序）：
+
+    1. 标签类型 ∈ `(changed, affected)` —— 非法 → 400 `INVALID_IMPACT_REVIEW`；
+    2. 目标必须出现在**本次分析的 active 结果行**里 —— 否则 400；
+    3. 标签类型必须与该行的 `category` 一致（变更 → changed / 受影响 → affected）——
+       否则 400（防止把「受影响」强行标成「变更」）；
+    4. 至少一条 —— 空列表 400。
+
+    目标已归档 / 已删除 → `write_labels` 计入 `skipped_missing`，**不报错**。
+    重复固化 → 既有 409 `DUPLICATE_LABEL`；**本批原子性由请求边界回滚保证**
+    （异常浮出 → `get_db` 关闭会话 → 整个事务丢弃）。
+
+    返回 `(reviewed_count, skipped_missing)`。
+    """
+    if not items:
+        raise InvalidImpactReview("请至少勾选一条匹配结果")
+
+    rows = session.scalars(
+        select(IncrementalMatchResult).where(
+            IncrementalMatchResult.analysis_id == analysis.id,
+            IncrementalMatchResult.status == "active",
+        )
+    ).all()
+    by_target = {
+        (row.matched_target_type, row.matched_target_id): row
+        for row in rows
+        if row.matched_target_type is not None and row.matched_target_id is not None
+    }
+
+    cleaned: list[dict] = []
+    for item in items:
+        label_type = str(item.get("label_type") or "")
+        if label_type not in _MATCH_APPLY_LABEL_TYPES:
+            raise InvalidImpactReview(
+                f"标签只能是 {'/'.join(_MATCH_APPLY_LABEL_TYPES)}，收到「{label_type}」"
+            )
+        key = (str(item.get("target_type") or ""), int(item.get("target_id") or 0))
+        row = by_target.get(key)
+        if row is None:
+            raise InvalidImpactReview("该目标不在本次匹配结果中")
+        if row.category != label_type:
+            raise InvalidImpactReview(
+                "标签类型与匹配类别不一致（变更 → changed / 受影响 → affected）"
+            )
+        cleaned.append(
+            {"target_type": key[0], "target_id": key[1], "label_type": label_type}
+        )
+
+    return impact_engine.review_entities(
+        session, project_id=project_id, analysis=analysis, actor=actor, items=cleaned
+    )
+
+
+def materialize_new_drafts(session: Session, *, analysis: IncrementalAnalysis) -> int:
+    """把 `category='new'` 的匹配行落成草稿（Tab ② 的数据来源）。
+
+    **何时调用**：`execute_match_run` 写完结果行之后**同事务**调用——
+    「跑完分析」Tab ② 立刻有内容，不需要用户先点一次【应用变更】。
+
+    溯源继承归属分析记录的 `document_id` / `document_version_id`
+    （spec §3.8.5），章节取结果行的 `root_chapter_id`；
+    已经是草稿的行（`draft_id` 非空）跳过。
+    """
+    rows = session.scalars(
+        select(IncrementalMatchResult).where(
+            IncrementalMatchResult.analysis_id == analysis.id,
+            IncrementalMatchResult.status == "active",
+            IncrementalMatchResult.category == "new",
+            IncrementalMatchResult.draft_id.is_(None),
+        )
+    ).all()
+    if not rows:
+        return 0
+
+    actor = session.get(User, analysis.created_by)
+    created = 0
+    for row in rows:
+        chapter = session.get(DocumentChapter, row.root_chapter_id)
+        draft = drafts_service.create_draft(
+            session,
+            project_id=analysis.project_id,
+            actor=actor,
+            payload={
+                "analysis_id": analysis.id,
+                "document_id": analysis.document_id,
+                "document_version_id": analysis.document_version_id,
+                "source_chapter_id": row.root_chapter_id,
+                "source_chapter_title": chapter.title if chapter else None,
+                "entity_type": row.entity_type,
+                "name": row.entity_name,
+                "label_type": "new",
+                "confidence": row.confidence,
+                "rationale": ("；".join(row.reasons or [])[:500] or None),
+                "source": "first_pass",
+            },
+        )
+        row.draft_id = draft.id
+        created += 1
+    session.flush()
+    return created

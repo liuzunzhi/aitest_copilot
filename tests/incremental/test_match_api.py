@@ -626,3 +626,304 @@ def test_scope_run_async_runs_to_completion(client: TestClient, db: Session, mon
     )
     assert count > 0
     progress_store.clear(task_id)
+
+# ---------------------------------------------------------------- T237 固化通道①
+
+
+def _apply_url(chain: dict, analysis_id: int) -> str:
+    return (
+        f"{H.BASE.format(project_id=chain['project'].id)}"
+        f"/analyses/{analysis_id}/match-results/apply"
+    )
+
+
+def _analysis_with_matched(
+    client: TestClient,
+    db: Session,
+    *,
+    match: str = "modify",
+    two_entities: bool = False,
+):
+    """建一条分析并跑出**已命中**的结果（默认一条实体）。"""
+    chapter_text = (
+        "账号密码登录。\n短信验证码登录。" if two_entities else "账号密码登录。"
+    )
+    chain = H.build_chain(db, chapters=[("1 登录", chapter_text)])
+    fn1 = _baseline_function(db, chain, name="账号密码登录")
+    fn2 = _baseline_function(db, chain, name="短信验证码登录") if two_entities else None
+    headers = H.login(client, chain["admin"])
+    response = client.post(_url(chain), json=_body(chain), headers=headers)
+    assert response.status_code == 201, response.text
+    analysis_id = response.json()["analysis_id"]
+
+    payloads = []
+    for function in [fn1, fn2]:
+        if function is None:
+            continue
+        payloads.append(
+            json.dumps(
+                {
+                    "match": match,
+                    "matched_target_type": "function",
+                    "matched_target_id": function.id,
+                    "impact_level": "low",
+                    "confidence": 0.9,
+                    "reasons": ["同一功能"],
+                }
+            )
+        )
+    _run(db, chain, analysis_id, queue=payloads)
+    return chain, analysis_id, fn1, fn2
+
+
+def _apply(client: TestClient, chain, analysis_id, items, headers=None):
+    return client.post(
+        _apply_url(chain, analysis_id),
+        json={"items": items},
+        headers=headers or H.login(client, chain["admin"]),
+    )
+
+
+def _label_rows(db: Session, function_id: int):
+    from app.models.baseline import BaselineLabel
+    from app.models.incremental import IncrementalLabel
+
+    labels = db.scalars(
+        select(BaselineLabel).where(BaselineLabel.target_id == function_id)
+    ).all()
+    mappings = db.scalars(
+        select(IncrementalLabel).where(IncrementalLabel.target_id == function_id)
+    ).all()
+    return labels, mappings
+
+
+def test_ac_388_apply_changed_writes_label_and_mapping(client: TestClient, db: Session):
+    """勾选 `changed` 行 → 标签 + 映射**两者都在**（缺映射就是游离标签）。"""
+    chain, analysis_id, fn1, _fn2 = _analysis_with_matched(client, db)
+
+    response = _apply(
+        client,
+        chain,
+        analysis_id,
+        [{"target_type": "function", "target_id": fn1.id, "label_type": "changed"}],
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["reviewed_count"] == 1
+    assert response.json()["skipped_missing"] == 0
+
+    labels, mappings = _label_rows(db, fn1.id)
+    assert [row.label_type for row in labels] == ["changed"]
+    assert len(mappings) == len(labels) == 1
+    assert mappings[0].baseline_label_id == labels[0].id
+
+
+def test_ac_389_apply_affected_writes_label(client: TestClient, db: Session):
+    chain, analysis_id, fn1, _fn2 = _analysis_with_matched(client, db, match="depend")
+
+    response = _apply(
+        client,
+        chain,
+        analysis_id,
+        [{"target_type": "function", "target_id": fn1.id, "label_type": "affected"}],
+    )
+
+    assert response.status_code == 200, response.text
+    labels, _mappings = _label_rows(db, fn1.id)
+    assert [row.label_type for row in labels] == ["affected"]
+
+
+def test_ac_390_duplicate_apply_returns_409(client: TestClient, db: Session):
+    """重复固化 → 409 `DUPLICATE_LABEL`，且不会多写一条标签。"""
+    chain, analysis_id, fn1, _fn2 = _analysis_with_matched(client, db)
+    items = [{"target_type": "function", "target_id": fn1.id, "label_type": "changed"}]
+
+    first = _apply(client, chain, analysis_id, items)
+    assert first.status_code == 200, first.text
+    second = _apply(client, chain, analysis_id, items)
+
+    assert second.status_code == 409
+    assert second.json()["code"] == "DUPLICATE_LABEL"
+    labels, _mappings = _label_rows(db, fn1.id)
+    assert len(labels) == 1
+
+
+def test_ac_390_batch_is_atomic_on_duplicate(client: TestClient, db: Session):
+    """一条撞重复 → 本批**整批回滚**（模拟请求边界回滚）。
+
+    真实链路里异常浮出后 `get_db` 关闭会话、事务丢弃；这里显式
+    `db.rollback()` 模拟同一边界（夹具事务不会自动回滚已 flush 的行）。
+    """
+    from app.incremental import service as inc_service
+    from app.models.baseline import BaselineLabel
+    from app.models.incremental import IncrementalLabel
+    from app.common.errors import DuplicateLabel
+
+    chain, analysis_id, fn1, fn2 = _analysis_with_matched(
+        client, db, two_entities=True
+    )
+    # 先成功写 fn1
+    ok = _apply(
+        client,
+        chain,
+        analysis_id,
+        [{"target_type": "function", "target_id": fn1.id, "label_type": "changed"}],
+    )
+    assert ok.status_code == 200, ok.text
+
+    analysis = inc_service.load_analysis(
+        db, project_id=chain["project"].id, analysis_id=analysis_id
+    )
+    with pytest.raises(DuplicateLabel):
+        inc_service.apply_match_results(
+            db,
+            project_id=chain["project"].id,
+            analysis=analysis,
+            actor=chain["admin"],
+            items=[
+                {"target_type": "function", "target_id": fn1.id, "label_type": "changed"},
+                {"target_type": "function", "target_id": fn2.id, "label_type": "changed"},
+            ],
+        )
+    db.rollback()
+
+    # fn2 的标签与映射都必须没留下（整批回滚）
+    assert (
+        db.scalar(
+            select(func.count())
+            .select_from(BaselineLabel)
+            .where(BaselineLabel.target_id == fn2.id)
+        )
+        == 0
+    )
+    assert (
+        db.scalar(
+            select(func.count())
+            .select_from(IncrementalLabel)
+            .where(IncrementalLabel.target_id == fn2.id)
+        )
+        == 0
+    )
+
+
+def test_apply_rejects_new_label_type(client: TestClient, db: Session):
+    """`label_type='new'` → 400（新增类走草稿采纳，不走这条通道）。"""
+    chain, analysis_id, fn1, _fn2 = _analysis_with_matched(client, db)
+
+    response = _apply(
+        client,
+        chain,
+        analysis_id,
+        [{"target_type": "function", "target_id": fn1.id, "label_type": "new"}],
+    )
+
+    assert response.status_code == 400
+    assert response.json()["code"] == "INVALID_IMPACT_REVIEW"
+
+
+def test_apply_rejects_target_not_in_results(client: TestClient, db: Session):
+    """目标不在本次结果 → 400（不能借这个端点给任意目标打标签）。"""
+    chain, analysis_id, fn1, _fn2 = _analysis_with_matched(client, db)
+    other = _baseline_function(db, chain, name="别的功能")
+
+    response = _apply(
+        client,
+        chain,
+        analysis_id,
+        [{"target_type": "function", "target_id": other.id, "label_type": "changed"}],
+    )
+
+    assert response.status_code == 400
+    assert response.json()["code"] == "INVALID_IMPACT_REVIEW"
+
+
+def test_apply_rejects_category_mismatch(client: TestClient, db: Session):
+    """匹配类别是 changed，却提交 affected → 400。"""
+    chain, analysis_id, fn1, _fn2 = _analysis_with_matched(client, db)
+
+    response = _apply(
+        client,
+        chain,
+        analysis_id,
+        [{"target_type": "function", "target_id": fn1.id, "label_type": "affected"}],
+    )
+
+    assert response.status_code == 400
+    assert response.json()["code"] == "INVALID_IMPACT_REVIEW"
+
+
+def test_apply_rejects_empty_items(client: TestClient, db: Session):
+    chain, analysis_id, _fn1, _fn2 = _analysis_with_matched(client, db)
+
+    response = _apply(client, chain, analysis_id, [])
+
+    assert response.status_code == 400
+    assert response.json()["code"] == "INVALID_IMPACT_REVIEW"
+
+
+def test_apply_skips_archived_target(client: TestClient, db: Session):
+    """目标已归档 → 计入 `skipped_missing`，**不报错**。"""
+    chain, analysis_id, fn1, _fn2 = _analysis_with_matched(client, db)
+    fn1.status = "archived"
+    db.flush()
+
+    response = _apply(
+        client,
+        chain,
+        analysis_id,
+        [{"target_type": "function", "target_id": fn1.id, "label_type": "changed"}],
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["reviewed_count"] == 0
+    assert response.json()["skipped_missing"] == 1
+
+
+def test_apply_allowed_for_member(client: TestClient, db: Session):
+    """普通成员可固化（与建记录「限管理员」不同）。"""
+    chain, analysis_id, fn1, _fn2 = _analysis_with_matched(client, db)
+    member = H.make_user(db)
+    H.add_member(db, chain["project"], member, "member")
+
+    response = _apply(
+        client,
+        chain,
+        analysis_id,
+        [{"target_type": "function", "target_id": fn1.id, "label_type": "changed"}],
+        headers=H.login(client, member),
+    )
+
+    assert response.status_code == 200, response.text
+
+
+def test_apply_rejects_guest(client: TestClient, db: Session):
+    chain, analysis_id, fn1, _fn2 = _analysis_with_matched(client, db)
+    guest = H.make_user(db)
+    H.add_member(db, chain["project"], guest, "guest")
+
+    response = _apply(
+        client,
+        chain,
+        analysis_id,
+        [{"target_type": "function", "target_id": fn1.id, "label_type": "changed"}],
+        headers=H.login(client, guest),
+    )
+
+    assert response.status_code == 403
+    assert response.json()["code"] == "GUEST_NOT_ALLOWED"
+
+
+def test_apply_rejects_non_member(client: TestClient, db: Session):
+    chain, analysis_id, fn1, _fn2 = _analysis_with_matched(client, db)
+    outsider = H.make_user(db)
+
+    response = _apply(
+        client,
+        chain,
+        analysis_id,
+        [{"target_type": "function", "target_id": fn1.id, "label_type": "changed"}],
+        headers=H.login(client, outsider),
+    )
+
+    assert response.status_code == 403
+    assert response.json()["code"] == "NOT_PROJECT_MEMBER"
