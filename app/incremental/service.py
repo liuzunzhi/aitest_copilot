@@ -25,15 +25,18 @@
 import copy
 import json
 import logging
+import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from app.common import permissions
+from app.common import progress as progress_store
 from app.common.audit import write_audit
+from app.common.db import session_scope
 from app.common.errors import (
     AppError,
     ApplyConflictsPending,
@@ -63,12 +66,17 @@ from app.common.graph_snapshot import (
     load_active_edges,
 )
 from app.incremental import (
+    anchor as anchor_engine,
     apply as apply_engine,
     chapter_diff,
     diffusion_config,
     engine,
     impact as impact_engine,
     links,
+    match_config,
+    match_context,
+    match_scope,
+    matcher,
     second_pass,
 )
 from app.incremental.context import baseline_index
@@ -98,6 +106,7 @@ from app.models.incremental import (
     IncrementalConflict,
     IncrementalDecision,
     IncrementalLabel,
+    IncrementalMatchResult,
     PromptTemplate,
 )
 from app.models.project import Project
@@ -2148,17 +2157,23 @@ def list_applied_labels(
 
 
 __all__ = [
+    "MATCH_PROGRESS_TASK_TYPE",
+    "MATCH_TEMPLATE_NAME",
+    "MatchRunSummary",
     "create_analysis",
     "create_match_analysis",
     "ensure_readable",
+    "execute_match_run",
     "get_analysis",
     "list_analyses",
     "list_applied_labels",
     "list_conflicts",
     "list_conclusions",
     "list_decisions",
+    "prepare_scope_run",
     "resolve_conflict",
     "run_apply",
+    "run_scope_match_async",
     "run_second_pass",
 ]
 
@@ -2340,3 +2355,317 @@ def create_match_analysis(
         },
     )
     return analysis
+# ------------------------------------------------------------ 新链路·匹配执行（15 期 T236）
+
+# 进度任务类型（只用于 `progress.py` 的快照标识，不落库）
+MATCH_PROGRESS_TASK_TYPE = "incremental_match"
+
+
+@dataclass(frozen=True)
+class MatchRunSummary:
+    """一轮匹配的执行摘要（后台线程与单测共用）。"""
+
+    analysis_id: int
+    result_count: int
+    discarded_count: int
+    stats: dict
+
+
+def _root_chapter_inputs(
+    session: Session,
+    analysis: IncrementalAnalysis,
+    roots: list[int],
+) -> list[match_context.ChapterInput]:
+    """把分析根取成「章节 id + 标题 + 正文」（顺序按 `root_chapter_ids`）。
+
+    **只取属于本分析文档版本的章节**：`root_chapter_ids` 是创建记录时校验过的，
+    但用户可能在两次 `scope-run` 之间换了文档版本——取不到的章节直接跳过，
+    不让整轮匹配因为一条悬空 id 失败。
+    """
+    rows = {
+        row.id: row
+        for row in session.scalars(
+            select(DocumentChapter).where(
+                DocumentChapter.id.in_(roots),
+                DocumentChapter.version_id == analysis.document_version_id,
+            )
+        )
+    }
+    return [
+        match_context.ChapterInput(
+            chapter_id=chapter_id,
+            title=rows[chapter_id].title,
+            text=rows[chapter_id].content or "",
+        )
+        for chapter_id in roots
+        if chapter_id in rows
+    ]
+
+
+def _finish_match_progress(
+    task_id: str | None,
+    *,
+    project_id: int,
+    status: str,
+    error_code: str | None = None,
+    error_message: str | None = None,
+) -> None:
+    """写进度终态（任务不存在时静默跳过）。"""
+    if not task_id:
+        return
+    progress_store.finish(
+        task_id,
+        project_id=project_id,
+        status=status,
+        error_code=error_code,
+        error_message=error_message,
+    )
+
+
+def execute_match_run(
+    session: Session,
+    *,
+    analysis: IncrementalAnalysis,
+    provider: LLMProvider,
+    progress_task_id: str | None = None,
+) -> MatchRunSummary:
+    """跑一轮匹配：范围扩散 → 抽实体 → 装配候选 → 逐实体调模型 → 落库。
+
+    **事务边界**：只 `flush` 不 `commit`——提交由调用方掌握（后台线程用
+    `session_scope`，单测用夹具事务）。**失败整批不落库**：异常向上抛，
+    外层回滚（与「推导失败整批回滚」同构）。
+
+    **重跑语义**：同一分析重跑时**不物理删除**旧结果（R7），而是把上一批
+    `status='active'` 的行**归档**（`status='archived'`）——唯一键含 `status`，
+    归档行与新行共存，历史可追溯。
+    """
+    roots = list(analysis.root_chapter_ids or [])
+    if not roots:
+        raise MatchInputEmpty("该分析记录没有分析根，请重新勾选章节")
+
+    template = _load_match_template(session)
+    upstream_config = match_config.load_upstream_config(session)
+
+    scope = match_scope.expand_scope(
+        session,
+        target_graph_snapshot_id=analysis.target_graph_snapshot_id,
+        root_chapter_ids=roots,
+    )
+    chapter_inputs = _root_chapter_inputs(session, analysis, roots)
+    entities = match_context.extract_entities(chapter_inputs)
+    candidates = match_context.build_candidates(session, project_id=analysis.project_id)
+
+    if progress_task_id:
+        progress_store.start(
+            progress_task_id,
+            task_type=MATCH_PROGRESS_TASK_TYPE,
+            project_id=analysis.project_id,
+            total=min(len(entities), matcher.MAX_ENTITIES),
+        )
+
+    def _on_progress(done: int, total: int) -> None:
+        """每处理完一个实体更新一次进度（**只写内存，不碰业务事务**）。"""
+        if not progress_task_id:
+            return
+        title = entities[done - 1].name if 0 < done <= len(entities) else ""
+        progress_store.update(
+            progress_task_id,
+            project_id=analysis.project_id,
+            line=progress_store.ProgressLogLine(
+                index=done,
+                total=total,
+                title=title,
+                level=1,
+                new_modules=0,
+                new_functions=0,
+                new_points=0,
+            ),
+        )
+
+    try:
+        run = matcher.run_match(
+            provider=provider,
+            entities=entities,
+            candidates=candidates,
+            system_prompt=template.system_prompt,
+            user_prompt=template.user_prompt,
+            session=session,
+            project_id=analysis.project_id,
+            analysis_id=analysis.id,
+            template_id=template.id,
+            template_version=template.version_no,
+            progress_callback=_on_progress,
+        )
+
+        anchored = anchor_engine.anchor_by_key(session, candidates)
+        chapter_text = {item.chapter_id: item.text for item in chapter_inputs}
+        degraded_chapters: set[int] = set()
+        rows: list[IncrementalMatchResult] = []
+        for outcome in run.outcomes:
+            evidence = None
+            if outcome.matched_target_id is not None:
+                anchor = anchored.get(
+                    (outcome.matched_target_type, outcome.matched_target_id)
+                )
+                if anchor is not None:
+                    evidence = anchor_engine.build_diff_excerpt(
+                        anchor,
+                        chapter_text.get(outcome.root_chapter_id),
+                        text_limit=upstream_config.diff_text_limit,
+                    )
+                    if evidence.get("degraded"):
+                        degraded_chapters.add(outcome.root_chapter_id)
+            chain = scope.path_for(outcome.root_chapter_id)
+            rows.append(
+                IncrementalMatchResult(
+                    analysis_id=analysis.id,
+                    root_chapter_id=outcome.root_chapter_id,
+                    entity_type=outcome.entity_type,
+                    entity_name=outcome.entity_name,
+                    matched_target_type=outcome.matched_target_type,
+                    matched_target_id=outcome.matched_target_id,
+                    category=outcome.category,
+                    impact_level=outcome.impact_level,
+                    confidence=outcome.confidence,
+                    reasons=list(outcome.reasons),
+                    diff_excerpt=(
+                        json.dumps(evidence, ensure_ascii=False)
+                        if evidence is not None
+                        else None
+                    ),
+                    graph_path=list(chain) if chain else None,
+                    guard_note=outcome.guard_note,
+                    status="active",
+                )
+            )
+
+        # 重跑：先归档上一批（**UPDATE，不 DELETE**），再写本批
+        session.execute(
+            update(IncrementalMatchResult)
+            .where(
+                IncrementalMatchResult.analysis_id == analysis.id,
+                IncrementalMatchResult.status == "active",
+            )
+            .values(status="archived")
+        )
+        if rows:
+            session.add_all(rows)
+
+        stats = dict(analysis.stats or {})
+        stats.update(run.stats)
+        stats["match_upstream_truncated"] = scope.upstream_truncated
+        stats["match_graph_snapshot_missing"] = scope.graph_snapshot_missing
+        stats["match_scope_chapter_count"] = len(scope.scope_chapter_ids)
+        # 降级计数的口径是**章节数**（不是实体数）
+        stats["match_diff_degraded_count"] = len(degraded_chapters)
+        analysis.stats = stats
+        session.flush()
+    except AppError as exc:
+        _finish_match_progress(
+            progress_task_id,
+            project_id=analysis.project_id,
+            status=progress_store.STATUS_FAILED,
+            error_code=exc.code,
+            error_message=exc.message,
+        )
+        raise
+    except Exception as exc:  # noqa: BLE001 - 非业务异常也要落成终态
+        _finish_match_progress(
+            progress_task_id,
+            project_id=analysis.project_id,
+            status=progress_store.STATUS_FAILED,
+            error_code="LLM_CALL_FAILED",
+            error_message=f"匹配执行失败：{exc}",
+        )
+        raise
+
+    _finish_match_progress(
+        progress_task_id,
+        project_id=analysis.project_id,
+        status=progress_store.STATUS_SUCCEEDED,
+    )
+    return MatchRunSummary(
+        analysis_id=analysis.id,
+        result_count=len(rows),
+        discarded_count=len(run.discarded),
+        stats=stats,
+    )
+
+
+def prepare_scope_run(
+    session: Session,
+    *,
+    project_id: int,
+    actor: User,
+    analysis_id: int,
+    chapter_ids: list[int] | None = None,
+    baseline_revision_id: int | None = None,
+) -> IncrementalAnalysis:
+    """`POST /scope-run` 的**请求内校验**（返回后线程再跑匹配）。
+
+    校验顺序与建记录一致：项目 404 → 归档 409 → 角色 403 → 章节 404/400。
+    `baseline_revision_id` 可省略；给了且与分析记录不一致 → 400（基线口径
+    不能被一次请求悄悄改掉）。
+    """
+    _ensure_writable_project(session, project_id)
+    _ensure_admin(session, project_id=project_id, actor=actor)
+    analysis = load_analysis(session, project_id=project_id, analysis_id=analysis_id)
+
+    if (
+        baseline_revision_id is not None
+        and baseline_revision_id != analysis.baseline_revision_id
+    ):
+        raise BaselineRevisionRequired(
+            "请求的基线快照与本次分析记录不一致，请重新发起分析"
+        )
+
+    if chapter_ids is not None:
+        chapters = _load_match_chapters(
+            session, project_id=project_id, chapter_ids=chapter_ids
+        )
+        analysis.root_chapter_ids = [chapter.id for chapter in chapters]
+        session.flush()
+    return analysis
+
+
+def run_scope_match_async(
+    *,
+    project_id: int,
+    analysis_id: int,
+    provider: LLMProvider,
+    progress_task_id: str | None,
+) -> threading.Thread:
+    """启动后台线程跑匹配，**立即返回**（不等匹配完成）。
+
+    **三个硬要求**（plan §2.6）：① 自己开 session（`session_scope`），
+    不复用请求 session（响应返回后它就被 close 了）；② 独立事务，
+    失败整批回滚；③ 进度只写 `progress.py`（进程内存）。
+
+    `provider` 由**请求线程**取好传进来：后台线程再调 `get_provider` 会另开
+    一条连接查配置，测试里还可能绕过 `dependency_overrides` 打到真实接口。
+    """
+
+    def _job() -> None:
+        try:
+            with session_scope() as session:
+                analysis = load_analysis(
+                    session, project_id=project_id, analysis_id=analysis_id
+                )
+                execute_match_run(
+                    session,
+                    analysis=analysis,
+                    provider=provider,
+                    progress_task_id=progress_task_id,
+                )
+        except Exception:  # noqa: BLE001 - 后台线程不能把异常抛给解释器
+            logger.exception(
+                "匹配后台任务失败：project_id=%s analysis_id=%s",
+                project_id,
+                analysis_id,
+            )
+
+    thread = threading.Thread(
+        target=_job, daemon=True, name=f"match-{analysis_id}"
+    )
+    thread.start()
+    return thread

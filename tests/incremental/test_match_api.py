@@ -12,13 +12,18 @@
 （比如项目已归档却先报「你不是管理员」）。
 """
 
+import json
+import uuid
+
+import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app.models.incremental import (
     IncrementalAnalysis,
     IncrementalConclusion,
+    IncrementalMatchResult,
     PromptTemplate,
 )
 from tests.incremental import helpers as H
@@ -311,3 +316,313 @@ def test_failed_validation_creates_no_record(client: TestClient, db: Session):
 
     after = db.scalar(select(func.count()).select_from(IncrementalAnalysis))
     assert after == before
+
+# ---------------------------------------------------------------- T236 匹配执行
+
+
+def _match_analysis(client: TestClient, db: Session, *, chapters=None):
+    """建一条新链路分析记录（走 T235 的端点），返回 (chain, analysis_id)。"""
+    chain = _chain(db) if chapters is None else H.build_chain(db, chapters=chapters)
+    headers = H.login(client, chain["admin"])
+    body = _body(chain)
+    response = client.post(_url(chain), json=body, headers=headers)
+    assert response.status_code == 201, response.text
+    return chain, response.json()["analysis_id"]
+
+
+def _baseline_function(db: Session, chain, *, name="账号密码登录"):
+    """一条基线功能。**模块名必须唯一**（`build_chain` 已建过「支付模块」）。"""
+    structure = H.make_function(
+        db,
+        chain["project"],
+        chain["admin"],
+        module_name=f"匹配模块-{uuid.uuid4().hex[:6]}",
+        function_name=name,
+    )
+    db.flush()
+    return structure["function"]
+
+
+def _run(db: Session, chain, analysis_id, *, queue=None, progress_task_id=None):
+    from app.incremental import matcher as matcher_mod
+    from app.incremental import service as inc_service
+    from app.llm.mock import MockProvider
+
+    analysis = inc_service.load_analysis(
+        db, project_id=chain["project"].id, analysis_id=analysis_id
+    )
+    provider = MockProvider(queue=queue)
+    summary = inc_service.execute_match_run(
+        db,
+        analysis=analysis,
+        provider=provider,
+        progress_task_id=progress_task_id,
+    )
+    return summary, provider, analysis, matcher_mod
+
+
+def test_execute_match_run_writes_new_rows(client: TestClient, db: Session):
+    """Mock 默认判新增 → 每条实体落一行 `category='new'`。"""
+    chain, analysis_id = _match_analysis(client, db)
+    _baseline_function(db, chain)
+
+    summary, _provider, analysis, _m = _run(db, chain, analysis_id)
+
+    rows = db.scalars(
+        select(IncrementalMatchResult).where(
+            IncrementalMatchResult.analysis_id == analysis.id
+        )
+    ).all()
+    assert summary.result_count == len(rows) > 0
+    assert {row.category for row in rows} == {"new"}
+    assert {row.impact_level for row in rows} == {"none"}
+    assert all(row.matched_target_id is None for row in rows)
+
+
+def test_execute_match_run_dedupes_entities_across_chapters(client: TestClient, db: Session):
+    """同一实体名只落**一行**（P1-5：唯一键不含 root_chapter_id）。"""
+    chapters = [
+        ("1 登录", "登录失败次数限制"),
+        ("2 安全", "登录失败次数限制"),
+    ]
+    chain, analysis_id = _match_analysis(client, db, chapters=chapters)
+    _baseline_function(db, chain)
+
+    _summary, _provider, analysis, _m = _run(db, chain, analysis_id)
+
+    rows = db.scalars(
+        select(IncrementalMatchResult).where(
+            IncrementalMatchResult.analysis_id == analysis.id
+        )
+    ).all()
+    names = [row.entity_name for row in rows]
+    assert names.count("登录失败次数限制") == 1
+
+
+def test_execute_match_run_modify_has_diff_excerpt(client: TestClient, db: Session):
+    """命中基线 → `diff_excerpt` 有证据段；无溯源也写得下 `unavailable`。"""
+    chain, analysis_id = _match_analysis(client, db)
+    function = _baseline_function(db, chain)
+    queue = [
+        json.dumps(
+            {
+                "match": "modify",
+                "matched_target_type": "function",
+                "matched_target_id": function.id,
+                "impact_level": "low",
+                "confidence": 0.9,
+                "reasons": ["同一功能"],
+            }
+        )
+    ]
+
+    _summary, _provider, analysis, _m = _run(db, chain, analysis_id, queue=queue)
+
+    row = db.scalar(
+        select(IncrementalMatchResult).where(
+            IncrementalMatchResult.analysis_id == analysis.id,
+            # **按实体名定位**：不带 `order_by` 的 select 会按唯一索引顺序返回，
+            # 中文排序不是插入顺序——用 `scalar()` 拿「第一行」会拿错条。
+            IncrementalMatchResult.entity_name == "账号密码登录。",
+        )
+    )
+    assert row.category == "changed"
+    assert row.matched_target_id == function.id
+    assert row.diff_excerpt is not None
+    evidence = json.loads(row.diff_excerpt)
+    assert evidence["diff_source"] == "unavailable"  # 手工基线无溯源
+
+
+def test_rerun_archives_previous_rows(client: TestClient, db: Session):
+    """重跑：上一批归档（**UPDATE，不 DELETE**），不撞唯一键。"""
+    chain, analysis_id = _match_analysis(client, db)
+    _baseline_function(db, chain)
+    _run(db, chain, analysis_id)
+
+    _run(db, chain, analysis_id)
+
+    rows = db.scalars(
+        select(IncrementalMatchResult).where(
+            IncrementalMatchResult.analysis_id == analysis_id
+        )
+    ).all()
+    actives = [row for row in rows if row.status == "active"]
+    archived = [row for row in rows if row.status == "archived"]
+    assert actives
+    assert archived
+    assert len(rows) == len(actives) + len(archived)
+
+
+def test_stats_use_match_prefix(client: TestClient, db: Session):
+    """统计键全部 `match_` 前缀，且带分析根与范围信息。"""
+    chain, analysis_id = _match_analysis(client, db)
+    _baseline_function(db, chain)
+
+    _summary, _provider, analysis, _m = _run(db, chain, analysis_id)
+
+    stats = analysis.stats or {}
+    assert stats["match_new_count"] >= 1
+    assert stats["match_roots"] == [c.id for c in chain["chapters"]]
+    assert stats["match_scope_chapter_count"] >= 1
+    assert stats["match_graph_snapshot_missing"] is False
+    assert stats["match_diff_degraded_count"] == 0
+
+
+def test_progress_reaches_succeeded(client: TestClient, db: Session):
+    """进度从 running 走到 succeeded，`completed == total`。"""
+    from app.common import progress as progress_store
+
+    chain, analysis_id = _match_analysis(client, db)
+    _baseline_function(db, chain)
+    task_id = f"task-{uuid.uuid4().hex[:8]}"
+    progress_store.clear(task_id)
+
+    _run(db, chain, analysis_id, progress_task_id=task_id)
+
+    snapshot = progress_store.get(task_id, project_id=chain["project"].id)
+    assert snapshot is not None
+    assert snapshot.status == progress_store.STATUS_SUCCEEDED
+    assert snapshot.completed == snapshot.total
+
+
+def test_progress_failed_and_no_rows_on_error(client: TestClient, db: Session, monkeypatch):
+    """执行失败 → 进度 failed，且**该批零落库**（事务原子性）。"""
+    from app.common import progress as progress_store
+    from app.incremental import matcher as matcher_mod
+
+    chain, analysis_id = _match_analysis(client, db)
+    _baseline_function(db, chain)
+    task_id = f"task-{uuid.uuid4().hex[:8]}"
+    progress_store.clear(task_id)
+
+    def _boom(**_kwargs):
+        raise RuntimeError("模型服务挂了")
+
+    monkeypatch.setattr(matcher_mod, "run_match", _boom)
+
+    with pytest.raises(RuntimeError):
+        _run(db, chain, analysis_id, progress_task_id=task_id)
+
+    snapshot = progress_store.get(task_id, project_id=chain["project"].id)
+    assert snapshot is not None
+    assert snapshot.status == progress_store.STATUS_FAILED
+    assert snapshot.error_code == "LLM_CALL_FAILED"
+
+    count = db.scalar(
+        select(func.count())
+        .select_from(IncrementalMatchResult)
+        .where(IncrementalMatchResult.analysis_id == analysis_id)
+    )
+    assert count == 0
+
+
+def test_execute_match_run_requires_roots(client: TestClient, db: Session):
+    """没有分析根 → 400 `MATCH_INPUT_EMPTY`。"""
+    from app.incremental import service as inc_service
+    from app.llm.mock import MockProvider
+
+    chain, analysis_id = _match_analysis(client, db)
+    analysis = inc_service.load_analysis(
+        db, project_id=chain["project"].id, analysis_id=analysis_id
+    )
+    analysis.root_chapter_ids = []
+
+    with pytest.raises(Exception) as excinfo:
+        inc_service.execute_match_run(
+            db, analysis=analysis, provider=MockProvider()
+        )
+
+    assert "MATCH_INPUT_EMPTY" in str(getattr(excinfo.value, "code", ""))
+
+
+# ---------------------------------------------------------------- 请求内校验
+
+
+def test_prepare_scope_run_updates_roots(client: TestClient, db: Session):
+    """`chapter_ids` 给了 → 改写分析根（重跑换范围）。"""
+    from app.incremental import service as inc_service
+
+    chain, analysis_id = _match_analysis(client, db)
+    only = [chain["chapters"][0].id]
+    analysis = inc_service.load_analysis(
+        db, project_id=chain["project"].id, analysis_id=analysis_id
+    )
+
+    inc_service.prepare_scope_run(
+        db,
+        project_id=chain["project"].id,
+        actor=chain["admin"],
+        analysis_id=analysis_id,
+        chapter_ids=only,
+    )
+
+    assert analysis.root_chapter_ids == only
+
+
+def test_prepare_scope_run_rejects_baseline_mismatch(client: TestClient, db: Session):
+    """请求的基线快照与分析记录不一致 → 400。"""
+    from app.incremental import service as inc_service
+
+    chain, analysis_id = _match_analysis(client, db)
+    other = H.make_revision(db, chain["project"], status="approved", version_no=9)
+    db.flush()
+
+    with pytest.raises(Exception) as excinfo:
+        inc_service.prepare_scope_run(
+            db,
+            project_id=chain["project"].id,
+            actor=chain["admin"],
+            analysis_id=analysis_id,
+            baseline_revision_id=other.id,
+        )
+
+    assert "BASELINE_REVISION_REQUIRED" in str(getattr(excinfo.value, "code", ""))
+
+
+def test_scope_run_async_runs_to_completion(client: TestClient, db: Session, monkeypatch):
+    """后台线程跑通：进度到终态、结果落库、线程正常结束。
+
+    **测试里把 `session_scope` 换成夹具会话**：线程默认会开独立连接做**真提交**，
+    而夹具数据挂在未提交的外层事务上——另一个连接看不到它，还会把数据留进库里
+    （既有教训：跨连接残留会让全量回归出现无业务原因的断言失败）。
+    这里替换成「复用夹具会话」，测的是**编排与进度接线**；
+    「独立连接」由 `session_scope` 本身的既有实现保证（基线推导同款）。
+    """
+    from contextlib import contextmanager
+
+    from app.common import progress as progress_store
+    from app.incremental import service as inc_service
+    from app.llm.mock import MockProvider
+
+    chain, analysis_id = _match_analysis(client, db)
+    _baseline_function(db, chain)
+    task_id = f"task-{uuid.uuid4().hex[:8]}"
+    progress_store.clear(task_id)
+
+    @contextmanager
+    def _same_session():
+        yield db
+
+    monkeypatch.setattr(inc_service, "session_scope", _same_session)
+
+    thread = inc_service.run_scope_match_async(
+        project_id=chain["project"].id,
+        analysis_id=analysis_id,
+        provider=MockProvider(),
+        progress_task_id=task_id,
+    )
+    thread.join(timeout=30)
+
+    assert not thread.is_alive()
+    snapshot = progress_store.get(task_id, project_id=chain["project"].id)
+    assert snapshot is not None
+    assert snapshot.status == progress_store.STATUS_SUCCEEDED
+    assert snapshot.completed == snapshot.total
+
+    count = db.scalar(
+        select(func.count())
+        .select_from(IncrementalMatchResult)
+        .where(IncrementalMatchResult.analysis_id == analysis_id)
+    )
+    assert count > 0
+    progress_store.clear(task_id)

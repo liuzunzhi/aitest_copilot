@@ -40,6 +40,10 @@ __all__ = [
     "ImpactStatsOut",
     "MatchAnalysisCreate",
     "MatchAnalysisOut",
+    "MatchProgressLogOut",
+    "MatchProgressOut",
+    "MatchScopeRunIn",
+    "MatchScopeRunOut",
     "NewDraftAdoptIn",
     "NewDraftAdoptOut",
     "NewDraftOut",
@@ -613,4 +617,59 @@ class MatchAnalysisOut(BaseModel):
     document_version_id: int
     root_chapter_ids: list[int] = []
     template_name: str | None = None
+
+
+class MatchScopeRunIn(BaseModel):
+    """`POST /analyses/{id}/scope-run` 的入参（15 期 T236）。
+
+    **两个字段都可选**：
+    - `chapter_ids` 省略 → 沿用建记录时存下的分析根；
+    - `baseline_revision_id` 省略 → 沿用分析记录上的基线快照。
+      给了但与分析记录不一致 → **400 `BASELINE_REVISION_REQUIRED`**
+      （基线口径不能被一次请求悄悄改掉）。
+
+    `progress_task_id` 由前端生成（12.9 期既有做法，`crypto.randomUUID()`）——
+    后端只按它写进度，不自己生成，这样前端在**发起之前**就能开始轮询。
+    """
+
+    chapter_ids: list[int] | None = None
+    baseline_revision_id: int | None = None
+    progress_task_id: str | None = None
+
+
+class MatchScopeRunOut(BaseModel):
+    """异步匹配的启动响应（**立即返回**，不等匹配完成）。"""
+
+    analysis_id: int
+    task_id: str | None = None
+    status: str
+
+
+class MatchProgressLogOut(BaseModel):
+    """进度的单个实体行（只读观测，不含结论内容）。"""
+
+    index: int
+    total: int
+    title: str
+    level: int = 1
+
+
+class MatchProgressOut(BaseModel):
+    """`GET /analyses/{id}/scope-progress?task_id=` 的响应。
+
+    **任务不存在或已过期 → 404**（前端据此显示「进度不可用」并**停止轮询**，
+    但**不中断**正在后台跑的匹配）。
+    """
+
+    task_id: str
+    task_type: str
+    status: str
+    total: int
+    completed: int
+    current_chapter_title: str | None = None
+    logs: list[MatchProgressLogOut] = []
+    error_code: str | None = None
+    error_message: str | None = None
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
 
