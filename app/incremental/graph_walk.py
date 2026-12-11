@@ -311,11 +311,78 @@ def walk(
     )
 
 
+def build_reverse_adjacency(
+    edges: Iterable[SnapshotEdge],
+    config: DiffusionConfig,
+) -> dict[int, list[WalkEdge]]:
+    """把边集建成**反向**邻接表（被引用章节 → 引用方）。
+
+    **为什么反向就是建反向邻接表，而不是改 `walk`**
+
+    `walk` 的 `global_visited` / `path_visited` / 断环计数 / 路径排序
+    全部经过 14 期验证。反向只是**种子方向相反**——把反向邻接表建出来，
+    `walk` 一行都不用改（plan §2.5 P1-10 裁决）。
+
+    **与 `build_adjacency` 的唯一区别：键的方向**
+
+    | | 正向 | 反向 |
+    |---|---|---|
+    | 归组键 | `from_chapter_id` | `to_chapter_id` |
+    | 走向 | `from → to` | `to → from`（产出边上 `from` 是被引用方） |
+
+    **过滤口径与 `build_adjacency` 逐条一致**（有意重复实现，不抽公共函数）：
+    抽函数就得改 `build_adjacency`，而 R6 要求它**零改动**；
+    一致性由 `test_graph_reverse.py::test_reverse_filter_parity` 锁定
+    ——两边对同一组边筛出**镜像等价**的边集。
+
+    - `link_type` 在 `config.edge_types` 里；
+    - `to_chapter_id IS NOT NULL`（`mentions_entity` 指向实体不是章节）；
+    - `confidence IS NULL` 按 `config.null_confidence_as` 归一（默认 1.0）。
+
+    **不按 `source` 加权 / 折减 / 惩罚**：与正向同口径，`rule` / `manual` / `ai`
+    只要类型在配置里就同等参与置信度连乘。
+
+    **产出边是「遍历方向」而不是「引用方向」**：返回的
+    `WalkEdge(from_chapter_id=被引用方, to_chapter_id=引用方)`。
+    因此 `walk` 产出的路径天然是 `被引用方 → 引用方`，
+    路径的 `to_chapter_id` 就是「需要回归的引用方章节」。
+    **展示时要换回来**（用户看到的是「根章 ← 引用方」），
+    那是装配响应时的事（plan §2.5），本函数不掺展示语义。
+    """
+    adjacency: dict[int, list[WalkEdge]] = {}
+    for edge in edges:
+        if edge.link_type not in config.edge_types:
+            continue
+        if edge.to_chapter_id is None:
+            continue
+        walk_edge = WalkEdge(
+            # **方向对调**：遍历从「被引用方」走向「引用方」。
+            from_chapter_id=edge.to_chapter_id,
+            to_chapter_id=edge.from_chapter_id,
+            link_type=edge.link_type,
+            confidence=(
+                edge.confidence
+                if edge.confidence is not None
+                else config.null_confidence_as
+            ),
+            source=edge.source,
+        )
+        adjacency.setdefault(walk_edge.from_chapter_id, []).append(walk_edge)
+
+    # 与 `build_adjacency` 同样排序：邻接表顺序决定「谁先到」，
+    # 不排序的话同一条边的不同插入顺序会给出不同的路径集合。
+    for bucket in adjacency.values():
+        bucket.sort(key=lambda item: (item.to_chapter_id, item.link_type, item.source))
+
+    return adjacency
+
+
 __all__ = [
     "WalkEdge",
     "WalkPath",
     "WalkResult",
     "WalkSeed",
     "build_adjacency",
+    "build_reverse_adjacency",
     "walk",
 ]
