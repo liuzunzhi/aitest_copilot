@@ -23,6 +23,14 @@ class Settings(BaseSettings):
     # 数据库连接串，必填
     db_dsn: str = Field(..., min_length=1, description="MySQL DSN")
 
+    # 单测专用库连接串（可选）。配置后 `tests/conftest.py` 会在会话开始把
+    # 测试连接切到该库，避免会话级清理删光开发库的业务数据（users / projects）。
+    # 库名需带 _test / _e2e / _clean 标记，否则清理夹具仍会拒绝执行。
+    test_db_dsn: str | None = Field(
+        default=None,
+        description="单测专用 MySQL DSN；不配则沿用 db_dsn",
+    )
+
     # Redis 连接串
     redis_url: str = Field(default="redis://127.0.0.1:6379/0", min_length=1)
 

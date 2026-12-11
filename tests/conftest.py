@@ -1,6 +1,7 @@
 """测试公共夹具。"""
 
 import os
+import sys
 from collections.abc import Iterator
 
 import pytest
@@ -9,7 +10,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
-from app.common.db import get_db, get_engine
+from app.common.config import get_settings
+from app.common.db import get_db, get_engine, reset_engine
 from app.common.settings import cache_clear
 from app.main import app as fastapi_app
 from app.models.llm import LLMProviderConfig
@@ -49,6 +51,27 @@ def _diagnose_db_unreachable(exc: Exception) -> str:
     )
 
 
+def _switch_to_test_database() -> str | None:
+    """把单测连接切到独立测试库（`TEST_DB_DSN`），保护开发库数据。
+
+    `.env` 的 `DB_DSN` 通常指向开发库，而会话级清理会 DELETE 全部业务表
+    （2026-12-10 曾把开发库的 admin 与项目数据清空）。所以单测优先用
+    `TEST_DB_DSN`。当前库名已带测试标记时尊重显式设置、不再切换——
+    e2e 由 `scripts/run_e2e.py` 注入指向 `*_e2e` 的 `DB_DSN` 即属此类。
+    """
+    settings = get_settings()
+    current_db = (sa.engine.make_url(settings.db_dsn).database or "").lower()
+    if any(marker in current_db for marker in _SAFE_PURGE_DB_MARKERS):
+        return None
+    if not settings.test_db_dsn:
+        return None
+
+    os.environ["DB_DSN"] = settings.test_db_dsn
+    get_settings.cache_clear()
+    reset_engine()
+    return settings.test_db_dsn
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _require_database() -> None:
     """session 级守卫：**数据库连不上就立刻中断整个会话**。
@@ -67,6 +90,8 @@ def _require_database() -> None:
     """
     if os.getenv("SKIP_DB_PRECHECK") == "1":
         return
+
+    _switch_to_test_database()
     try:
         connection = get_engine().connect()
     except Exception as exc:  # noqa: BLE001 - 这里要翻译成可操作的指引
@@ -83,6 +108,26 @@ def _require_database() -> None:
 _PRESERVED_TABLES = frozenset(
     {"alembic_version", "system_settings", "prompt_templates", "llm_providers"}
 )
+
+# 只有库名带这些标记的库才允许被会话级清理自动清空，其余必须显式授权。
+_SAFE_PURGE_DB_MARKERS = ("_test", "_e2e", "_clean")
+_PURGE_OVERRIDE_ENV = "ALLOW_DB_PURGE"
+
+
+def _purge_guard(engine: sa.Engine) -> tuple[bool, str]:
+    """判断当前库是否允许被自动清空。
+
+    清理会 DELETE 掉 users / projects 等全部业务表。`.env` 的 `DB_DSN`
+    默认指向开发库时，跑一次 `pytest` 就足以删光 admin 账号与项目数据
+    （2026-12-10 真实发生过）。所以默认只认库名带测试标记的库；
+    开发库必须显式设置 `ALLOW_DB_PURGE=1` 才清。
+    """
+    if os.getenv(_PURGE_OVERRIDE_ENV) == "1":
+        return True, f"{_PURGE_OVERRIDE_ENV}=1 显式授权"
+    db_name = (engine.url.database or "").lower()
+    if any(marker in db_name for marker in _SAFE_PURGE_DB_MARKERS):
+        return True, f"库名 {db_name} 带测试标记"
+    return False, db_name
 
 
 def _purge_residual_rows() -> None:
@@ -120,6 +165,19 @@ def _purge_residual_test_data(_require_database) -> Iterator[None]:
     的前提一致。`SKIP_DB_PRECHECK=1`（不连库的场景）时整体跳过。
     """
     if os.getenv("SKIP_DB_PRECHECK") == "1":
+        yield
+        return
+
+    engine = get_engine()
+    allowed, reason = _purge_guard(engine)
+    if not allowed:
+        print(
+            f"\n[测试隔离] 跳过会话级业务表清理：库 `{reason}` 不带测试标记，"
+            f"自动清理会删光开发库的账号与项目数据。\n"
+            f"  确需在开发库上跑全量用例时，显式设置 {_PURGE_OVERRIDE_ENV}=1；"
+            f"更推荐把 DB_DSN 指向独立测试库（库名带 _test / _e2e / _clean）。\n",
+            file=sys.stderr,
+        )
         yield
         return
 
