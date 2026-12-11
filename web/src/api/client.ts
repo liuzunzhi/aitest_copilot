@@ -104,6 +104,8 @@ const CODE_TEXT: Record<string, string> = {
   // 12.10 期 T181.5：超时 / 限流是**可重试**的瞬时故障，提示必须可行动
   LLM_TIMEOUT: '大模型分析超时，请稍后重试',
   LLM_RATE_LIMITED: '大模型服务限流，请稍后重试',
+  // 额度耗尽：重试无用，必须让用户去充值 / 重置额度
+  LLM_QUOTA_EXCEEDED: '大模型账户额度不足，请充值或重置额度后重试',
   /* 增量分析第二期（第二遍 + 引用图） */
   INVALID_CHAPTER_LINK: '引用关系不合法：目标章节与实体名必须二选一',
   DUPLICATE_CHAPTER_LINK: '相同的引用关系已存在',

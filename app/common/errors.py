@@ -571,6 +571,25 @@ class LLMRateLimited(LLMCallFailed):
     code = "LLM_RATE_LIMITED"
 
 
+class LLMQuotaExceeded(LLMCallFailed):
+    """大模型账户**余额 / 额度不足**（402）。
+
+    **为什么单独一个错误码**：额度耗尽既不是「网络抖了」也不是「模型返回坏内容」，
+    重试再多次也不会好——用户唯一能做的是充值或重置额度。
+
+    真实事故：MiniMax 余额不足时返回 `base_resp.status_code=1008`
+    （必要时包在 HTTP 200 里）。旧实现只校验 `choices`，于是被读成
+    「模型输出不合法」，甚至在 Mock 兜底时显示成「识别 0 条」——
+    提示完全不可行动。
+
+    继承 `LLMCallFailed`：既有 `except LLMCallFailed` 全部照旧工作，
+    只有需要区分「额度」的地方才看 `code`（同 `LLMTimeout` / `LLMRateLimited`）。
+    """
+
+    status_code = 402
+    code = "LLM_QUOTA_EXCEEDED"
+
+
 class InvalidChapterLink(AppError):
     """AC-87：补链目标二选一不满足、章节不属该版本或引用自身。"""
 
@@ -1234,6 +1253,7 @@ __all__ = [
     "LLMProviderInvalid",
     "LLMProviderNameTaken",
     "LLMProviderNotFound",
+    "LLMQuotaExceeded",
     "LLMRateLimited",
     "LLMTimeout",
     "LabelAlreadyCleared",

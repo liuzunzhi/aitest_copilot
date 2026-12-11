@@ -12,7 +12,7 @@ import json
 import httpx
 import pytest
 
-from app.common.errors import LLMCallFailed
+from app.common.errors import LLMCallFailed, LLMQuotaExceeded, LLMRateLimited
 from app.llm.openai_compat import (
     DEFAULT_MAX_TOKENS,
     OpenAICompatProvider,
@@ -286,6 +286,78 @@ def test_ac_110_non_json_body_converges():
         )
 
     assert "结构不合法" in str(exc.value)
+
+
+# ------------------------------------------------- 额度不足（402 / base_resp 1008）
+
+
+def test_quota_in_http_200_base_resp():
+    """MiniMax 余额不足：HTTP 200 + `base_resp.status_code=1008`。
+
+    **这是真实事故的形状**：旧实现只校验 `choices`，会把它读成
+    「模型输出不合法」，用户完全不知道该去充值。
+    """
+    payload = {"base_resp": {"status_code": 1008, "status_msg": "insufficient balance"}}
+
+    with pytest.raises(LLMQuotaExceeded) as exc:
+        _provider(lambda r: httpx.Response(200, json=payload)).chat(
+            LLMRequest(system="s", user="u")
+        )
+
+    assert exc.value.code == "LLM_QUOTA_EXCEEDED"
+    assert exc.value.status_code == 402
+    assert "额度不足" in str(exc.value)
+    assert "1008" in str(exc.value)
+    assert API_KEY not in str(exc.value)
+
+
+def test_quota_in_http_402():
+    """HTTP 402 → 额度不足（不看 body 也给可行动文案）。"""
+    with pytest.raises(LLMQuotaExceeded) as exc:
+        _provider(lambda r: httpx.Response(402)).chat(LLMRequest(system="s", user="u"))
+
+    assert "充值" in str(exc.value)
+
+
+def test_quota_in_429_body_is_quota_not_rate_limit():
+    """429 + `insufficient_quota` → 额度不足（不能笼统说「限流，请稍后重试」）。"""
+    payload = {"error": {"message": "insufficient_quota", "type": "insufficient_quota"}}
+
+    with pytest.raises(LLMQuotaExceeded):
+        _provider(lambda r: httpx.Response(429, json=payload)).chat(
+            LLMRequest(system="s", user="u")
+        )
+
+
+def test_plain_429_stays_rate_limited():
+    """裸 429（无限额字样）→ 仍是限流，既有口径零变化。"""
+    with pytest.raises(LLMRateLimited):
+        _provider(lambda r: httpx.Response(429)).chat(LLMRequest(system="s", user="u"))
+
+
+def test_success_content_mentioning_quota_words_is_not_quota_error():
+    """**误判防线**：成功响应里出现「余额」等词，不能被当成额度错误。"""
+    content = '{"references": [], "note": "账户余额与额度"}'
+    payload = {"choices": [{"message": {"content": content}}]}
+
+    response = _provider(lambda r: httpx.Response(200, json=payload)).chat(
+        LLMRequest(system="s", user="u")
+    )
+
+    assert response.content == content
+
+
+def test_empty_content_is_actionable_not_output_invalid():
+    """空内容 → 可行动提示，而不是笼统的「输出不合法」。"""
+    payload = {"choices": [{"message": {"content": "   "}}]}
+
+    with pytest.raises(LLMCallFailed) as exc:
+        _provider(lambda r: httpx.Response(200, json=payload)).chat(
+            LLMRequest(system="s", user="u")
+        )
+
+    assert "空内容" in str(exc.value)
+    assert exc.value.code == "LLM_CALL_FAILED"
 
 
 @pytest.mark.parametrize(

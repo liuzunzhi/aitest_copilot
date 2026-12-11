@@ -20,7 +20,11 @@
   避免长连接泄漏与跨线程问题；
 - **异常统一收敛到 `LLMCallFailed`**：超时、连接失败、401、500、
   响应结构不对——对前端都是同一件事：「模型调不动」。
+  其中**超时 / 限流 / 额度不足**各有专属错误码（504 / 429 / 402），
+  因为它们对用户的行动指引完全不同。
   消息给可读原因，但**永远不带 API Key**。
+- **HTTP 200 也可能是错误**：MiniMax 用 `base_resp.status_code` 报业务错误
+  （1008 = 余额不足、1002 = 限流、1004 = 鉴权失败），必须先识别再读内容。
 
 `transport` 参数让测试能注入 `httpx.MockTransport`，**不产生真实 socket**。
 """
@@ -29,7 +33,12 @@ from __future__ import annotations
 
 import httpx
 
-from app.common.errors import LLMCallFailed, LLMRateLimited, LLMTimeout
+from app.common.errors import (
+    LLMCallFailed,
+    LLMQuotaExceeded,
+    LLMRateLimited,
+    LLMTimeout,
+)
 from app.llm.schemas import LLMRequest, LLMResponse, TokenUsage
 
 # 「关闭思维链」的请求体参数，**按模型族**分派。
@@ -67,6 +76,97 @@ _THINKING_DISABLED_PARAMS: tuple[tuple[str, dict], ...] = (
 # **注意**：provider **不会自动套用**这个值——「不传就保持原样」是硬要求，
 # 存量行为必须逐字节不变。要不要用、用多少，由配置层 / 调用层显式决定。
 DEFAULT_MAX_TOKENS = 8000
+
+# ---------------------------------------------------------------- 供应商错误识别
+#
+# **为什么需要**：各家供应商对「余额不足」的返回方式不统一——
+# 有的用 HTTP 402/429，有的干脆 **HTTP 200 + 业务错误码**（MiniMax 就是后者）。
+# 旧实现只认 HTTP 状态码，于是额度耗尽会被读成「限流」「输出不合法」，
+# 甚至在 Mock 兜底时显示「识别 0 条」。这里的职责是**把错误说准**。
+
+# 错误响应体里表示「余额 / 额度不足」的关键词（大小写不敏感）
+_QUOTA_KEYWORDS: tuple[str, ...] = (
+    "insufficient_quota",
+    "insufficient balance",
+    "insufficient_credit",
+    "insufficient credit",
+    "quota exceeded",
+    "exceeded your current quota",
+    "余额不足",
+    "额度不足",
+    "余额",
+    "额度",
+)
+
+# MiniMax `base_resp.status_code`：1008 余额不足 / 2053 额度不足（insufficient credit）
+_QUOTA_BASE_CODES: frozenset[int] = frozenset({1008, 2053})
+# MiniMax `base_resp.status_code`：1002 触发 RPM 限流
+_RATE_LIMIT_BASE_CODES: frozenset[int] = frozenset({1002})
+# MiniMax `base_resp.status_code`：1004 鉴权失败 / 2049 无效 API Key
+_AUTH_BASE_CODES: frozenset[int] = frozenset({1004, 2049})
+
+_QUOTA_MESSAGE = "大模型账户额度不足（余额不足），请充值或重置额度后重试"
+
+
+def _response_snippet(response: httpx.Response, limit: int = 200) -> str:
+    """错误响应体的可读片段：压成单行、截断。
+
+    **绝不包含 API Key**——它只在请求头里，响应体不会回显；
+    截断是为了塞进 `llm_run_logs.error_message`（500 字符上限）。
+    """
+    try:
+        text = response.text or ""
+    except Exception:  # pragma: no cover - 极端编码错误
+        return ""
+    return " ".join(text.split())[:limit]
+
+
+def _looks_like_quota(text: str) -> bool:
+    lowered = (text or "").lower()
+    return any(keyword in lowered for keyword in _QUOTA_KEYWORDS)
+
+
+def _base_resp(data) -> tuple[int | None, str]:
+    """取 MiniMax 风格的 `base_resp.status_code / status_msg`。
+
+    不是这个结构（其它 OpenAI 兼容服务）返回 `(None, "")`。
+    """
+    if not isinstance(data, dict):
+        return None, ""
+    resp = data.get("base_resp")
+    if not isinstance(resp, dict):
+        return None, ""
+    message = resp.get("status_msg") or ""
+    try:
+        return int(resp.get("status_code")), str(message)
+    except (TypeError, ValueError):
+        return None, str(message)
+
+
+def _raise_for_business_error(data) -> None:
+    """HTTP 200 但业务码非 0 → 按业务码抛对应错误。
+
+    **只在明确的错误结构上判定**（`base_resp` / 顶层 `error`）。
+    不对整段响应体做关键词匹配——成功的模型输出里也可能出现「余额」等词，
+    那样会把正常结果误判成额度错误。
+    """
+    code, message = _base_resp(data)
+    if code is not None and code != 0:
+        detail = f"〔{code}{'：' + message if message else ''}〕"
+        if code in _QUOTA_BASE_CODES:
+            raise LLMQuotaExceeded(f"{_QUOTA_MESSAGE}{detail}")
+        if code in _RATE_LIMIT_BASE_CODES:
+            raise LLMRateLimited(f"大模型服务限流{detail}，请稍后重试")
+        if code in _AUTH_BASE_CODES:
+            raise LLMCallFailed(f"大模型鉴权失败{detail}，请检查 API Key")
+        raise LLMCallFailed(f"大模型返回错误码 {code}{detail}")
+
+    # 部分网关把错误放在顶层 `error` 里
+    if isinstance(data, dict) and isinstance(data.get("error"), dict):
+        error_text = str(data["error"])
+        if _looks_like_quota(error_text):
+            raise LLMQuotaExceeded(f"{_QUOTA_MESSAGE}〔{error_text[:120]}〕")
+        raise LLMCallFailed(f"大模型返回错误〔{error_text[:200]}〕")
 
 
 def thinking_disabled_params(model: str) -> dict:
@@ -202,18 +302,39 @@ class OpenAICompatProvider:
             raise LLMCallFailed(
                 f"大模型鉴权失败（HTTP {response.status_code}），请检查 API Key"
             )
+        if response.status_code == 402:
+            # 部分供应商用 HTTP 402 表示「余额 / 额度不足」
+            raise LLMQuotaExceeded(f"{_QUOTA_MESSAGE}〔HTTP 402〕")
         if response.status_code == 429:
+            # 429 既可能是限流，也可能是「额度耗尽」——**必须看响应体**
+            snippet = _response_snippet(response)
+            if _looks_like_quota(snippet):
+                raise LLMQuotaExceeded(f"{_QUOTA_MESSAGE}〔{snippet[:120]}〕")
             # 12.10 期 T181.5：限流单独一个错误码（429），与超时同族。
             raise LLMRateLimited("大模型服务限流，请稍后重试")
         if response.status_code >= 400:
-            raise LLMCallFailed(f"大模型返回 HTTP {response.status_code}")
+            snippet = _response_snippet(response)
+            if _looks_like_quota(snippet):
+                raise LLMQuotaExceeded(f"{_QUOTA_MESSAGE}〔{snippet[:120]}〕")
+            detail = f"〔{snippet}〕" if snippet else ""
+            raise LLMCallFailed(f"大模型返回 HTTP {response.status_code}{detail}")
 
         try:
             data = response.json()
         except ValueError as exc:
             raise LLMCallFailed("大模型返回结构不合法") from exc
 
+        # MiniMax 等供应商会在 **HTTP 200** 里用 `base_resp` 报业务错误，
+        # 不先拦下来就会被读成「返回结构不合法 / 输出不合法」。
+        _raise_for_business_error(data)
         content = self._extract_content(data)
+        if not content.strip():
+            # 空内容最常见的两个来源：账户额度耗尽、服务端主动拦截。
+            # 不能笼统说「输出不合法」——那会把用户引向完全错误的方向。
+            raise LLMCallFailed(
+                "大模型返回了空内容（常见原因是账户额度不足），"
+                "请检查账户额度后重试"
+            )
         return LLMResponse(
             content=content,
             usage=self._extract_usage(data),
