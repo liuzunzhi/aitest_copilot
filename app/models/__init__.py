@@ -26,6 +26,7 @@ from app.models.incremental import (
     IncrementalConflict,
     IncrementalDecision,
     IncrementalLabel,
+    IncrementalMatchResult,
     PromptTemplate,
 )
 from app.models.llm import LLMProviderConfig, LLMRunLog
@@ -73,6 +74,7 @@ __all__ = [
     "IncrementalConflict",
     "IncrementalDecision",
     "IncrementalLabel",
+    "IncrementalMatchResult",
     "LLMProviderConfig",
     "LLMRunLog",
     "Project",

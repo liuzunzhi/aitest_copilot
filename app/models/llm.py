@@ -47,6 +47,10 @@ RUN_LOG_TASK_TYPES = (
     "test_case",
     # 12 期（0027）扩的 `chapter_link_analyze`：章节引用图的 AI 分析。
     "chapter_link_analyze",
+    # 15 期（0037）扩的 `incremental_match`：新链路的防呆匹配
+    # （逐实体调模型，每次分析写一条留痕）。
+    # **只加不改**——既有 6 个值逐字不动。
+    "incremental_match",
 )
 RUN_LOG_STATUSES = ("succeeded", "failed")
 
@@ -156,7 +160,7 @@ class LLMRunLog(Base):
         CheckConstraint(
             "task_type IN "
             "('incremental_first','incremental_second','provider_test',"
-            "'test_point','test_case','chapter_link_analyze')",
+            "'test_point','test_case','chapter_link_analyze','incremental_match')",
             name="ck_llmlogs_task_type",
         ),
         CheckConstraint(

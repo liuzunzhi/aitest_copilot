@@ -71,6 +71,27 @@ APPLY_STATUSES = ("running", "succeeded", "failed")
 # 产出段只写变更类标签，「确实没变」不落标签
 APPLIED_LABEL_TYPES = ("changed", "affected")
 
+# ---- 15 期 T230：新链路（基线精准比对 + 图扩散 + 防呆匹配）----
+#
+# 新链路的分析记录**仍用 `incremental_analyses`**（架构裁决 C2），
+# 不新建分析表——`incremental_labels` / `baseline_new_drafts` 的外键都指向
+# `incremental_analyses.id`，另建表会让 `apply.write_labels` / `adopt_draft`
+# 全部撞外键 1452（详见 spec §1.4）。
+#
+# 匹配结果**另存一张表**（`incremental_match_results`）：既有 4 张结果表
+# （conclusions / decisions / conflicts / labels）**表结构零改动**——
+# 双轨制的核心前提，动了旧链路就破。
+MATCH_RESULT_ENTITY_TYPES = ("function", "feature_point")
+# 三类匹配结果。`new` 是「基线里没有对应」——它**不出现在主表**（主表只放
+# changed / affected，因为【应用变更】走 `apply.write_labels`，它只接受这两个），
+# 新增类走草稿通道（既有 `baseline_new_drafts` 表，13 期已定）。
+MATCH_RESULT_CATEGORIES = ("new", "changed", "affected")
+# 影响等级。**与 category 正交**：一个 modify 可以是 low（阈值调整），
+# 一个 depend 不会超过 medium。`none` 只用于新增类（UI 显示 `—`）。
+MATCH_RESULT_IMPACT_LEVELS = ("none", "low", "medium", "high")
+# 结果行状态。与结论行同口径：`archived` = 已归档（**行仍在**，可查）。
+MATCH_RESULT_STATUSES = ("active", "archived")
+
 
 class PromptTemplate(Base):
     """提示词模板。本期只被读取，不做增删改查接口。"""
@@ -231,6 +252,13 @@ class IncrementalAnalysis(Base):
         BIGINT(unsigned=True),
         nullable=True,
         comment="分析时用的目标版本图快照（不建外键：快照被清理后分析记录仍要可读）",
+    )
+    # ---- 15 期 T230：本次分析根（可复现）----
+    # 旧记录为 NULL（它们没有「分析根」这个概念）。
+    root_chapter_ids: Mapped[list | None] = mapped_column(
+        JSON,
+        nullable=True,
+        comment="本次分析根的章节 id 列表（可复现；旧记录为空）",
     )
     created_by: Mapped[int] = mapped_column(BIGINT(unsigned=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
@@ -492,6 +520,144 @@ class IncrementalLabel(Base):
     )
 
 
+class IncrementalMatchResult(Base):
+    """15 期新链路的匹配结果行：需求侧实体 × 候选基线的判定。
+
+    **与既有 4 张结果表并存**（`incremental_conclusions` /
+    `incremental_decisions` / `incremental_conflicts` / `incremental_labels`
+    结构零改动）——双轨制的核心前提。
+
+    | 列 | 语义 |
+    |---|---|
+    | `entity_type` / `entity_name` | **需求侧**实体（新增类结果即新实体名） |
+    | `matched_target_type` / `matched_target_id` | 匹配到的**基线侧**实体；新增类为空 |
+    | `category` | `new` / `changed` / `affected` |
+    | `impact_level` | `none` / `low` / `medium` / `high`（**与 category 正交**） |
+    | `diff_excerpt` | 变更前后对比（详情抽屉证据段）；无溯源可比时为空 |
+    | `graph_path` | 传导链路，**只存章节 id 不存标题**（章节改名不影响历史） |
+    | `guard_note` | L2 护栏的改判 / 剔除留痕 |
+    | `draft_id` | 新增类对应的草稿行 id（**不建外键**：草稿只是溯源快照） |
+
+    **唯一键不含 `root_chapter_id`**（P1-5 裁决）：同一需求实体在多章被提到
+    只留一行，`root_chapter_id` 记首次出现的位置——否则用户在主表会看到
+    两个同名实体，以为是两个不同的东西。
+    """
+
+    __tablename__ = "incremental_match_results"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["analysis_id"],
+            ["incremental_analyses.id"],
+            name="fk_imatchresults_analysis",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["root_chapter_id"],
+            ["document_chapters.id"],
+            name="fk_imatchresults_chapter",
+        ),
+        # 按**实体**去重，不含 root_chapter_id（详见类 docstring）
+        Index(
+            "uk_imatchresults_unique",
+            "analysis_id",
+            "entity_type",
+            "entity_name",
+            "status",
+            unique=True,
+        ),
+        Index("idx_imatchresults_category", "analysis_id", "category"),
+        Index("idx_imatchresults_impact", "analysis_id", "impact_level"),
+        Index("idx_imatchresults_chapter", "root_chapter_id"),
+        CheckConstraint(
+            "entity_type IN ('function','feature_point')",
+            name="ck_imatchresults_entity_type",
+        ),
+        CheckConstraint(
+            "category IN ('new','changed','affected')",
+            name="ck_imatchresults_category",
+        ),
+        CheckConstraint(
+            "impact_level IN ('none','low','medium','high')",
+            name="ck_imatchresults_impact_level",
+        ),
+        CheckConstraint(
+            "status IN ('active','archived')",
+            name="ck_imatchresults_status",
+        ),
+        _TABLE_OPTS,
+    )
+
+    id: Mapped[int] = mapped_column(BIGINT(unsigned=True), primary_key=True, autoincrement=True)
+    analysis_id: Mapped[int] = mapped_column(
+        BIGINT(unsigned=True),
+        nullable=False,
+        comment="归属的增量分析记录（分析记录删除时级联删除）",
+    )
+    root_chapter_id: Mapped[int] = mapped_column(
+        BIGINT(unsigned=True),
+        nullable=False,
+        comment="该需求实体首次出现的章节（去重后保留首次位置）",
+    )
+    entity_type: Mapped[str] = mapped_column(
+        String(16), nullable=False, comment="需求侧实体类型：function / feature_point"
+    )
+    entity_name: Mapped[str] = mapped_column(
+        String(255), nullable=False, comment="需求侧实体名（新增类结果即新实体名）"
+    )
+    matched_target_type: Mapped[str | None] = mapped_column(
+        String(16), nullable=True, comment="匹配到的基线实体类型；新增类为空"
+    )
+    matched_target_id: Mapped[int | None] = mapped_column(
+        BIGINT(unsigned=True),
+        nullable=True,
+        comment="匹配到的基线实体 id；新增类为空（多态，不建外键）",
+    )
+    category: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        comment="匹配类别：new 新增 / changed 变更 / affected 受影响",
+    )
+    impact_level: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        comment="影响等级：none / low / medium / high（与 match 正交）",
+    )
+    confidence: Mapped[Decimal] = mapped_column(
+        DECIMAL(3, 2),
+        nullable=False,
+        comment="模型给出的置信度（低于阈值标为待人工确认）",
+    )
+    reasons: Mapped[list] = mapped_column(JSON, nullable=False, comment="模型逐条理由")
+    diff_excerpt: Mapped[str | None] = mapped_column(
+        MEDIUMTEXT,
+        nullable=True,
+        comment="变更前后对比（详情抽屉证据段）；无溯源可比时为空",
+    )
+    graph_path: Mapped[list | None] = mapped_column(
+        JSON, nullable=True, comment="传导链路（只存章节 id，不存标题）"
+    )
+    guard_note: Mapped[str | None] = mapped_column(
+        String(500), nullable=True, comment="L2 护栏的改判 / 剔除留痕"
+    )
+    draft_id: Mapped[int | None] = mapped_column(
+        BIGINT(unsigned=True),
+        nullable=True,
+        comment="新增类对应的草稿行 id（不建外键：草稿只是溯源快照）",
+    )
+    status: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        server_default=text("'active'"),
+        comment="结果状态：active 有效 / archived 已归档（行仍在）",
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DATETIME(fsp=3),
+        nullable=False,
+        server_default=text("CURRENT_TIMESTAMP(3)"),
+        comment="创建时间",
+    )
+
+
 __all__ = [
     "ANALYSIS_STATUSES",
     "APPLIED_LABEL_TYPES",
@@ -506,6 +672,11 @@ __all__ = [
     "IncrementalConflict",
     "IncrementalDecision",
     "IncrementalLabel",
+    "IncrementalMatchResult",
+    "MATCH_RESULT_CATEGORIES",
+    "MATCH_RESULT_ENTITY_TYPES",
+    "MATCH_RESULT_IMPACT_LEVELS",
+    "MATCH_RESULT_STATUSES",
     "PromptTemplate",
     "SECOND_PASS_STATUSES",
     "SPLIT_GRANULARITIES",
