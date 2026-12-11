@@ -271,12 +271,24 @@
 
 **前置**：T234 完成。
 
+> ⚠️ **本 Task 按 R12 拆成三步执行**（tasks.md 原列 5 个文件，但**漏算了
+> `app/main.py`**——新路由必须注册，否则端点 404；合起来 6 个文件破红线）：
+>
+> | 步骤 | 文件 | 内容 |
+> |---|---|---|
+> | **T235.1** | `app/incremental/anchor.py`（新建）+ `tests/incremental/test_anchor.py`（新建） | 基线侧旧章节定位 + AC-387 |
+> | **T235.2** | `app/common/errors.py`（改：加 2 个码）+ `app/incremental/schemas.py`（改：加 2 个模型）+ `app/incremental/service.py`（改：加 `create_match_analysis`） | 服务层与契约 |
+> | **T235.3** | `app/incremental/match_router.py`（新建）+ `app/main.py`（改：注册路由）+ `tests/incremental/test_match_api.py`（新建） | 建记录端点 |
+>
+> **每个步骤 = 一个提交**（R12）。
+
 **产出（逐文件）**：
 1. `app/incremental/anchor.py`（**新建**）
 2. `app/incremental/service.py`（**改**：加 `create_match_analysis`；**既有函数零改动**）
 3. `app/incremental/schemas.py`（**改**：加新 Pydantic 模型；**既有模型零改动**）
 4. `app/incremental/match_router.py`（**新建**：`POST /match-analyses`）
 5. `tests/incremental/test_match_api.py`（**新建**）
+6. `app/main.py`（**改**：注册新路由——**原 tasks.md 漏列**）
 
 **实现要点**：
 - `anchor.py`：从基线实体溯源列（`source_version_id` + `source_chapter_id`）定位「基线侧旧章节正文」，**每个实体各自定位**（`spec.md` §1.5 的多版本语义）；**不使用** `_resolve_diff_base_version`（F13）；定位不到 → 不参与 Diff，标 `diff_source='unavailable'`（AC-387）；
@@ -296,7 +308,12 @@
 - 校验顺序：归档项目 → 409；访客 → 403；空章节 → 400；章节不属于目标版本 → 404；
 - **既有增量接口的既有单测全绿**（R2）。
 
-**红线自检**：R1 / R2 / R7 / R9。
+**红线自检**：R1 / R2 / R7 / R9 / R12 / R20。
+
+> **R17 的适用范围**：R17（`errors.py` 不新增错误码）针对的是 **409 语义**——
+> 固化通道的 409 复用既有 `DUPLICATE_LABEL`（R17 覆盖 T237 / T238）。
+> **T235 新增的是两个 400 / 404 码**（`MATCH_INPUT_EMPTY` / `MATCH_CHAPTER_NOT_FOUND`），
+> 与 R17 不冲突；已在 §6 偏差登记。
 
 ---
 
@@ -693,7 +710,7 @@ T230（迁移 0037 + 扩 CHECK + 播种模板）
 | T232 | `pytest tests/incremental/test_graph_reverse.py -v` | **34 passed**（0.59s）；**AC-381**：A←B←C 图里以 A 为根上游命中 B(1 跳)/C(2 跳)，跳数取自 `WalkPath.hops`，且同组边正向从 A 出发**无路径**（方向未搞反）；**AC-382**：钳制 `0→1`/`1→1`/`2→2`/`99→2`/`-1→1`，垃圾输入不抛异常，硬上限就是 2（不是 `graph_walk` 的 5）；**AC-383**：0.3 上游路径 `paths` 为空、0.6 保留、`0.8×0.5=0.40` 连乘后丢弃、阈值取 `max(base,0.50)`；**AC-384**：60 个引用方截断到 50 且 `truncated=True`、恰好 50 不截断、保留跳数更近的；**过滤口径等价**：反向表与正向表筛出**镜像等价**边集（4 条边含 2 条应过滤）；**读侧兜底**：缺失/非法回落默认、越界钳制、`diff_text_limit` 越下限按 500；**回归**：既有 `graph_walk` + `second_pass_equivalence` + `impact_entities` 共 **117 passed**。**变异测试**：`MAX_UPSTREAM_HOPS` 2→5 → **4 条变红**（含参数化 `99→2`、`test_ac_382_hard_ceiling_is_two_not_five`、读侧越界用例），恢复后 34 passed 转绿。**后端全量**：2397 passed / 111 deselected / **0 failures / 0 errors**（T231 的 2363 → **+34**，正好等于新增用例数）。**红线自检**：**R6 通过**——`graph_walk.py` diff **0 删除行**（67 insertions），既有 `test_graph_walk.py` **0 diff**；**R15 通过**——`MAX_UPSTREAM_HOPS = 2`，5 组边界值逐一断言 | 2026-12-11 |
 | T233 | `pytest tests/incremental/test_match_prompt.py -v` + `pytest tests/llm/ -v` | **53 passed**（1.26s）+ **234 passed**（34.83s）；**装配**：以 `[MATCH_USER]` 开头、三段标题（`## 新需求实体` → `## 候选基线功能列表` → `## 输出要求`）顺序固定且各出现 1 次、`## 输出要求` 在**末尾**；实体段 5 字段齐备，无 diff 摘要时整行不出现、无摘录显示 `（无）`、无章节标题降级 `章节 #id`；候选行含名称 / 描述 / 所属功能 / 所属模块 / 溯源章节 / **入口类：是·否** / **运维侧词：是·否**，空候选出占位 `- （无候选基线）`；**词表**：约束词 9 条 / 运维侧词 7 条 / 入口词 4 条逐条参数化命中，`SESSION` 大小写不敏感，描述里提「页面」不判入口，运维词可只出现在描述里，正常业务候选（账号密码登录）不误标；**确定性**：同输入两次逐字节相同、倒序输入与正序**逐字节相同**（排序键 `(target_type, target_id)`）；**截断**：描述 200 字 + `…`（实测 201）、摘录 500 字 + `…`、多行空白压平成单空格；**Mock**：`[MATCH_SYSTEM]` → `match=null` / `has_history=false` / `impact_level=none` / `confidence=0.5` / `reasons=["mock 默认结果"]`，`queue` 优先于分支，既有 6 个分支默认响应**逐字节不变**，未知前缀仍回落 `{"conclusions": []}`；**变异测试 4 处**：① 前缀改 `[MATCH_SYSTEM_X]` + ② 删掉 `mock.py` 的 `elif` → **3 条变红**；③ 段顺序改成「实体 → 输出要求 → 候选」→ **2 条变红**；④ 删运维词「漏洞」→ **首版仅 6 passed 全绿（假绿：参数化取自被测常量，删词=删证据）**，改为测试内自包含 oracle + `test_word_lists_are_exact` 后复验 → **2 条变红**；4 处恢复后 53 / 234 转绿。**后端全量**：**2450 passed / 111 deselected / 0 failures / 0 errors**（T232 的 2397 → **+53**，等于新增用例数）。**红线自检**：**R19 通过**——`git diff --numstat app/llm/mock.py` = **25 insertions / 0 deletions**，既有 6 个 `elif`、既有常量、既有 docstring 段落逐字未动（只追加了第八套说明与 `__all__` 两项）；**R13 通过**——`评审回写` 在新代码（`match_prompt.py` / `test_match_prompt.py`）**零命中** | 2026-12-11 |
 | T234 | `pytest tests/incremental/test_matcher_guards.py -v` | **45 passed**（1.14s）；**三分类**：`modify→changed`（目标 id + `reasons` 原样）、`depend→affected`、`null→new`（目标置空、`impact_level` 恒 `none`，模型给 `high` 也被压回 `none`）；**三条硬丢弃**（三段式断言 + 码字面量）：越界 `999` 丢弃且合法 `12` 不误报、`reasons=[]` 丢弃、`impact_level=none` 自相矛盾丢弃；**判定顺序**：同时命中「越界 + 无理由」报越界、同时命中「自相矛盾 + 无理由」报自相矛盾；**AC-378**：`登录失败次数限制` 被模型判 null → 强制 `changed` + `guard_note='forced_modify_by_constraint_keyword'`、目标落在真实候选上、`impact=none` 抬到 `low`；候选为空时不硬造目标（按越界丢）；无约束词实体 null 仍是 `new`；**AC-379**：运维侧候选（数据库账号口令）剔除且留痕、业务候选保留；需求实体自身是运维侧时**不剔除**；**AC-380**：入口类候选（收藏夹入口）在存在功能候选时剔除、功能候选保留；全为入口类时保留；**低置信**：0.69 标 `MATCH_LOW_CONFIDENCE`（不丢弃）、0.70 不标（`<` 边界）、与强制改判留痕共存为 `forced…;MATCH_LOW_CONFIDENCE`、`confidence=1.8` 判坏输出；**实体抽取**：剥 `## 2.1` / `1.` / `-` / `（2）` / `三、`、短行跳过、跨章同名只留首现章（`root_chapter_id`）；**候选装配（DB）**：结构化三字段优先于 description、溯源章节查不到降级 `章节 #id`、功能点带所属功能 + 模块、入口 / 运维标记打上、排序确定；**编排**：Mock 默认 null → 全 `new`（F20 回归防线）、queue modify → `changed`、坏 JSON 只丢该条其余继续、101 实体截断到 100 且 `match_entity_truncated=True`（实调 100 次）、stats 三类计数正确、`LLMRunLog` 落 `task_type='incremental_match'` 且 `call_count=1`、进度回调 `(1,3)(2,3)(3,3)`、运维侧候选在**调模型前**就被剔除（Prompt 里不出现）；**增量模块全量**：**1025 passed / 0 failures**；**变异测试 5 处**：① 去掉约束词改判 → `test_ac_378_constraint_entity_forced_to_changed` 红；② 去掉运维侧剔除 → `test_ac_379_ops_candidate_removed` 红；③ 去掉入口类剔除 → `test_ac_380_entry_candidate_downgraded` 红；④ 去掉越界判定 → `test_ac_375_out_of_candidates_discarded` 红；⑤ 去掉无理由判定 → `test_ac_376_no_reason_discarded` 红；五处恢复后 **45 passed** 转绿。**后端全量**：**2495 passed / 111 deselected / 0 failures / 0 errors**（T233 的 2450 → **+45**，等于新增用例数）。**红线自检**：**R8 通过**——`matcher.py` 零 DB 写入（不出现 `baseline_labels` / INSERT，落库归 T236）；**R13 通过**——新代码「评审回写」零命中；**R17 通过**——`git diff app/common/errors.py` 为空（丢弃码是 `discarded[]` 明细码，不进错误码表）；**R5 通过**——`git status` 只有 3 个新建文件，既有 `tests/` 零 diff；**R7 通过**——新代码零 `DELETE FROM` | 2026-12-11 |
-| T235 | `pytest tests/incremental/test_match_api.py -v` | | |
+| T235 | `pytest tests/incremental/test_match_api.py -v` + `pytest tests/incremental/test_anchor.py -v` | **32 passed**（8.80s，anchor 13 + api 19）；**T235.1 anchor**：**AC-387**——基线实体无溯源列 → `diff_source='unavailable'` + 原因 `no_source_version`、**仍然进候选清单**（长度不变）；三种原因分开标（`no_source_version` / `no_source_chapter` / `baseline_chapter_missing`）；**多版本语义**——功能来自 v1、功能点来自 v2 **各找各的**（实测取到 v1 与 v2 两版不同正文）；**脏数据防假证据**——溯源列版本与章节不匹配 → 判定位不到；diff 证据段：定位得到有 hunks + summary，定位不到**零 hunks**；超长文本走降级（`degraded=True`）；**T235.3 建记录端点**：`status='succeeded'`、`root_chapter_ids` 按勾选顺序、`target_graph_snapshot_id` 已绑定、模板按名字取（`增量分析·匹配助手·防呆`）、写审计 `incremental.match.analysis.create`、`incremental_conclusions` **零行**（三段式断言：①无结论 ②记录建成 ③stats 无「跑过第一遍」标记）；**校验顺序逐条钉住**：项目 404 → 归档 409 → 角色 403 → 章节 404 → 空章节 400 → 基线快照 400（归档先判用「归档项目 + 普通成员 → 409」证；角色先判用「普通成员 + 非法章节 → 403」证）；**权限**：管理员 201 / 普通成员 403 / 访客 403 / 非成员 403（`NOT_PROJECT_ADMIN`，与既有 `ensure_admin` 口径一致）；**校验失败不留脏记录**。**增量模块全量**：**1057 passed / 0 failures**。**变异测试 4 处**：① 调换「归档 / 角色」判定顺序 → **2 条变红**（`test_missing_project_returns_404` 403≠404、`test_archived_project_check_precedes_role_check` 403≠409）；② `status` 改 `running` → **2 条变红**；③ 在 stats 里塞「跑过第一遍」标记 → **1 条变红**（三段式判据的第三段生效）；④ anchor 的「定位不到」判据短路（两处 `and False`）→ **3 条变红**（缺章节 / 脏数据版本不匹配 / diff 证据段空）；四处恢复后 **32 passed** 转绿。**后端全量**：**2527 passed / 111 deselected / 0 failures / 0 errors**（T234 的 2495 → **+32**，等于新增用例数）。**红线自检**：**R1 通过**——既有 4 张结果表零改动；**R2 通过**——`router.py` / `impact_router.py` / `links_router.py` 零 diff（新增端点走**独立** `match_router.py`）；**R7 通过**——新代码零 `DELETE FROM`；**R9 通过**——权限复用 `permissions.ensure_admin`（非自写判定）；**R12 通过**——拆成三步，每步 ≤ 6 文件且实际每提交 ≤ 4 文件；**R13 通过**——新代码「评审回写」零命中 | 2026-12-11 |
 | T236 | `pytest tests/incremental/test_match_api.py -k "scope_run or progress" -v` | | |
 | T237 | `pytest tests/incremental/test_match_api.py -k apply -v` | | |
 | T238 | `pytest tests/incremental/test_match_api.py -k adopt -v` | | |
@@ -726,3 +743,7 @@ T230（迁移 0037 + 扩 CHECK + 播种模板）
 | 12 | T234 | **模型输出契约补 `matched_target_id` / `matched_target_type`**（spec §3.3 的输出契约只列了 5 个键） | AC-372「`matched_target_id` 为模型选中的基线 id」与 AC-375「不在候选清单内 → 丢弃」**必须有目标 id 才可判定**，而 §3.3 的契约里没有它——契约与 AC 自相矛盾。实现按「**AC 优先**」：解析层接受 `matched_target_id` / `matched_target_type`（兼容别名 `target_id` / `target_type`），仅 `match != "null"` 时要求；缺失或解析不到候选 → 按越界丢弃（`MATCH_TARGET_OUT_OF_CANDIDATES`）。模板 System Prompt（迁移 0037 播种的 L1 规范）**未改动**——真实模型漏给 id 的条会被越界丢弃并留痕，属于可解释的失败而非静默错配 |
 | 13 | T234 | **约束词改判时的「兜底目标」与影响等级口径由实现定义**（spec 只写「强制 category=changed」） | 模型判 `null` 时不带目标，但 AC-378 要求「不判为新增」——没有目标就无法落 `changed`（主表【应用变更】必须有 `target_id`）。实现取**过滤后候选清单的第一条**（按 `(target_type, target_id)` 确定性排序）作为兜底目标，并把 `impact_level` 从 `none` 抬到 `low`（参数 / 阈值类改动属低风险变更，plan §3.1）；候选清单为空则**不硬造目标**，按越界丢弃。同理「需求实体属业务侧」的口径定为「名称与摘录**都**未命中运维侧词」（spec 未明说看哪个字段），已写进 `filter_candidates` docstring 并有用例钉住（`test_ops_entity_keeps_ops_candidate`） |
 | 14 | T234 | **需求侧实体抽取算法由实现定义**（spec/tasks 只写「从命中段落摘录 + diff hunks 摘要抽取」） | 新链路只有「匹配」一类 Prompt 契约，**不存在「实体抽取」的模型调用**，所以抽取必须是确定性规则：按行切 → 剥行首列表符号 / 编号 / 标题井号（`2.1.3` / `（2）` / `三、` / `##`）→ 少于 4 字或纯符号的行跳过 → 跨章按名字去重（首次出现的章节即 `root_chapter_id`，P1-5 口径）→ 实体类型统一 `function`、`diff_summary` 取所在章节的摘要。为什么不额外加一次模型抽取：多一类 Prompt 契约 = 多一条 Mock 分支 + 多一轮失败面，而匹配本身已是逐实体调用 |
+| 15 | T235 | **T235 拆成三步执行**（tasks.md 原列 5 个文件，**漏算 `app/main.py`**——新路由必须注册，否则端点 404；合起来 6 个文件破 R12） | ① **T235.1**：`anchor.py` + `test_anchor.py`；② **T235.2**：`errors.py` + `schemas.py` + `service.py`；③ **T235.3**：`match_router.py` + `main.py` + `test_match_api.py`。每个步骤 = 一个提交（R12 / R20 的事前拦截） |
+| 16 | T235 | **新增 2 个错误码**（`MATCH_INPUT_EMPTY` 400 / `MATCH_CHAPTER_NOT_FOUND` 404），`errors.py` 有 diff | R17 约束的是 **409 语义**（固化通道复用既有 `DUPLICATE_LABEL`，覆盖 T237 / T238）；这两个是 **400 / 404**，与 R17 不冲突。spec §5.4 要求「章节不属目标版本 → 404」「章节列表为空 → 400」，而既有码里没有语义匹配的（`DocumentVersionNotFound` 是「版本」不是「章节」，`TestPointInputEmpty` 是「测试点」的）——复用它们会让前端文案指不到真因 |
+| 17 | T235 | **非成员返回 `NOT_PROJECT_ADMIN`（不是 `NOT_PROJECT_MEMBER`）**；访客同样返回 `NOT_PROJECT_ADMIN` | tasks.md 原写「访客 403 `GUEST_NOT_ALLOWED`」，但建记录端点**限管理员**（与旧链路 `POST /analyses` 同口径），走 `permissions.ensure_admin` → 非管理员一律 `NOT_PROJECT_ADMIN`。`GUEST_NOT_ALLOWED` 是**波及分析**（13 期）的口径（那里访客可读、只拦写操作）。与既有 `ensure_admin` 保持一致（区分「不是成员」与「不是管理员」会泄露项目成员结构） |
+| 18 | T235 | **`anchor.py` 的「目标侧正文」不由本模块定位**——目标侧就是**实体所在根章节**的正文（需求实体本来就是从那里抽出来的） | spec 说的「基线侧旧章节定位」只指**基线侧**；目标侧天然配对。本模块因此只产出「基线侧正文 + `diff_source`」，配对由调用方（匹配引擎）按实体所在根章节完成 |
