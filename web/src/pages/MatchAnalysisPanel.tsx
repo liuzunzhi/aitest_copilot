@@ -9,6 +9,7 @@ import {
   Space,
   Statistic,
   Tag,
+  Tabs,
   Typography,
 } from 'antd'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -36,7 +37,9 @@ import type {
 } from '../api'
 import { errorMessage } from '../api/client'
 import MatchChapterTree from './MatchChapterTree'
+import MatchDiscardedPanel from './MatchDiscardedPanel'
 import MatchEntityTable from './MatchEntityTable'
+import MatchNewDraftPanel from './MatchNewDraftPanel'
 import MatchTraceDrawer from './MatchTraceDrawer'
 import { downloadMatchCsv } from './matchMeta'
 
@@ -607,34 +610,80 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
         </Card>
 
         <Card size="small" style={{ flex: 1, minWidth: 0 }}>
-          <Space direction="vertical" size={8} style={{ width: '100%' }}>
-            <MatchEntityTable
-              rows={rows}
-              loading={loading}
-              lowConfidenceThreshold={tree?.low_confidence_threshold ?? 0.7}
-              selectedIds={checkedIds}
-              onSelectedChange={setCheckedIds}
-              onOpenDetail={setTraceRow}
-            />
-            <Space>
-              <Button
-                type="primary"
-                loading={applying}
-                disabled={!tree || !checkedIds.length}
-                onClick={applyChanges}
-                data-testid="match-apply-btn"
-              >
-                应用变更 ({checkedIds.length})
-              </Button>
-              <Button
-                disabled={!checkedIds.length}
-                onClick={() => setCheckedIds([])}
-                data-testid="match-clear-selection-btn"
-              >
-                清空选择
-              </Button>
-            </Space>
-          </Space>
+          {/*
+            三大 Tab（spec 裁决 ②）：实体匹配结果 / 新增实体 / 未命中与丢弃。
+            **两个固化按钮不合并**（R14）：主表的是【应用变更】，
+            Tab ② 的是【采纳并写入基线】，testid 也不同。
+          */}
+          <Tabs
+            data-testid="match-tabs"
+            items={[
+              {
+                key: 'entities',
+                label: (
+                  <span data-testid="match-tab-entities">实体匹配结果</span>
+                ),
+                children: (
+                  <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                    <MatchEntityTable
+                      rows={rows}
+                      loading={loading}
+                      lowConfidenceThreshold={tree?.low_confidence_threshold ?? 0.7}
+                      selectedIds={checkedIds}
+                      onSelectedChange={setCheckedIds}
+                      onOpenDetail={setTraceRow}
+                    />
+                    <Space>
+                      <Button
+                        type="primary"
+                        loading={applying}
+                        disabled={!tree || !checkedIds.length}
+                        onClick={applyChanges}
+                        data-testid="match-apply-btn"
+                      >
+                        应用变更 ({checkedIds.length})
+                      </Button>
+                      <Button
+                        disabled={!checkedIds.length}
+                        onClick={() => setCheckedIds([])}
+                        data-testid="match-clear-selection-btn"
+                      >
+                        清空选择
+                      </Button>
+                    </Space>
+                  </Space>
+                ),
+              },
+              {
+                key: 'drafts',
+                label: <span data-testid="match-tab-drafts">新增实体</span>,
+                disabled: !tree,
+                children: tree ? (
+                  <MatchNewDraftPanel
+                    key={`drafts-${tree.analysis_id}`}
+                    projectId={projectId}
+                    analysisId={tree.analysis_id}
+                    canWrite={canWrite}
+                    chapterTitles={chapterTitles}
+                  />
+                ) : null,
+              },
+              {
+                key: 'discarded',
+                label: (
+                  <span data-testid="match-tab-discarded">未命中与丢弃</span>
+                ),
+                disabled: !tree,
+                children: tree ? (
+                  <MatchDiscardedPanel
+                    key={`discarded-${tree.analysis_id}`}
+                    projectId={projectId}
+                    analysisId={tree.analysis_id}
+                  />
+                ) : null,
+              },
+            ]}
+          />
         </Card>
       </Space>
 

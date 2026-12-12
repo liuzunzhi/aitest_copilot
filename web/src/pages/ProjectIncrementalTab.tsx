@@ -26,6 +26,15 @@ import { GRANULARITY_LABEL, statusTag } from './incrementalMeta'
 /** 第二遍模板与第一遍同属 `task_type='incremental'`，靠名字前缀区分，不能进第一遍下拉。 */
 const SECOND_PASS_NAME_KEYWORD = '第二遍'
 
+/**
+ * 新链路（精准比对）的模板名（15 期 T241 · AC-398 / §6 偏差 #1）。
+ *
+ * 它与第一遍模板**同属 `task_type='incremental'`**：既会漏进旧页面的
+ * 模板下拉（选中会跑出空分析），新链路的分析记录也会混进旧页面的记录列表。
+ * 后端 `GET /analyses` 零改动，前端按**名字**过滤（名字是稳定契约，不按 id）。
+ */
+const MATCH_TEMPLATE_NAME = '增量分析·匹配助手·防呆'
+
 interface Props {
   projectId: number
   /** 发起分析限项目管理员（后端 403 NOT_PROJECT_ADMIN）。 */
@@ -63,11 +72,17 @@ export default function ProjectIncrementalTab({ projectId, canWrite, isGuest }: 
         listDocuments(projectId),
         listAvailablePromptTemplates('incremental'),
       ])
-      setAnalyses(analysisPage.items)
+      setAnalyses(
+        analysisPage.items.filter(
+          (item) => item.template_name !== MATCH_TEMPLATE_NAME,
+        ),
+      )
       setRevisions(revisionPage.items)
       setDocuments(documentList)
       const firstPass = templateList.filter(
-        (item) => !item.name.includes(SECOND_PASS_NAME_KEYWORD),
+        (item) =>
+          !item.name.includes(SECOND_PASS_NAME_KEYWORD) &&
+          item.name !== MATCH_TEMPLATE_NAME,
       )
       setTemplates(firstPass)
       // 首次加载时默认选中第一个可用模板；已被停用的旧选择不保留

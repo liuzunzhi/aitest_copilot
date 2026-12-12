@@ -26,6 +26,7 @@ from playwright.sync_api import Page, expect
 
 from tests.e2e.helpers import unique_name as _name
 from tests.e2e.helpers import wait_drawer_settled
+from tests.e2e.support import function_source_method
 from tests.e2e.test_incremental_ui import (
     _approve_snapshot,
     _create_function,
@@ -258,6 +259,92 @@ def _seed_match_rows(analysis_id: int, rows: list[dict]) -> list[int]:
     return inserted
 
 
+def _seed_new_drafts(ctx: dict, rows: list[dict]) -> list[int]:
+    """补写待处理草稿（Tab ② 的数据源），带回溯源章节。
+
+    `MockProvider` 默认判新增，但这些用例不跑 `scope-run`（避免依赖模型）；
+    直接按真实表结构写 e2e 库，采纳仍走真实接口。
+    """
+    from sqlalchemy import text
+
+    from tests.e2e.support import _session
+
+    uploaded = ctx["uploaded"]
+    document_id = int(uploaded["document"]["id"])
+    version_id = int(uploaded["version"]["id"])
+    session = _session()
+    inserted: list[int] = []
+    try:
+        for row in rows:
+            chapter_id = row.get("source_chapter_id")
+            chapter_title = None
+            if chapter_id is not None:
+                found = session.execute(
+                    text("SELECT title FROM document_chapters WHERE id = :id"),
+                    {"id": chapter_id},
+                ).first()
+                chapter_title = found[0] if found else None
+            result = session.execute(
+                text(
+                    "INSERT INTO baseline_new_drafts (project_id, analysis_id,"
+                    " document_id, document_version_id, source_chapter_id,"
+                    " source_chapter_title, entity_type, name, description,"
+                    " parent_hint, label_type, confidence, rationale, source,"
+                    " status, created_by, created_at, updated_at)"
+                    " VALUES (:project_id, :analysis_id, :document_id,"
+                    " :document_version_id, :source_chapter_id,"
+                    " :source_chapter_title, :entity_type, :name, :description,"
+                    " NULL, 'new', :confidence, :rationale, 'first_pass',"
+                    " 'pending', 1, NOW(3), NOW(3))"
+                ),
+                {
+                    "project_id": ctx["project"]["id"],
+                    "analysis_id": ctx["analysis_id"],
+                    "document_id": document_id,
+                    "document_version_id": version_id,
+                    "source_chapter_id": chapter_id,
+                    "source_chapter_title": chapter_title,
+                    "entity_type": row.get("entity_type", "function"),
+                    "name": row["name"],
+                    "description": row.get("description"),
+                    "confidence": row.get("confidence", 0.86),
+                    "rationale": row.get("rationale", "模型判定为本轮新增实体"),
+                },
+            )
+            inserted.append(int(result.lastrowid))
+        session.commit()
+    finally:
+        session.close()
+    return inserted
+
+
+def _seed_discarded(analysis_id: int, items: list[dict]) -> None:
+    """把丢弃明细写进 `incremental_analyses.stats`（Tab ③ 的数据源）。"""
+    from sqlalchemy import text
+
+    from tests.e2e.support import _session
+
+    session = _session()
+    try:
+        row = session.execute(
+            text("SELECT stats FROM incremental_analyses WHERE id = :id"),
+            {"id": analysis_id},
+        ).first()
+        assert row is not None, f"分析记录 {analysis_id} 不存在"
+        raw = row[0]
+        stats = json.loads(raw) if isinstance(raw, str) else dict(raw or {})
+        stats["match_discarded"] = items
+        stats["match_discarded_count"] = len(items)
+        stats["match_discarded_truncated"] = False
+        session.execute(
+            text("UPDATE incremental_analyses SET stats = :stats WHERE id = :id"),
+            {"stats": json.dumps(stats, ensure_ascii=False), "id": analysis_id},
+        )
+        session.commit()
+    finally:
+        session.close()
+
+
 def _open_match_panel(page: Page, project_name: str) -> None:
     """项目详情 → 精准比对 Tab。"""
     page.get_by_role("row").filter(has_text=project_name).get_by_role(
@@ -293,6 +380,7 @@ def _prepare_project(api, make_user) -> dict:
         "chapters": chapters,
         "by_title": by_title,
         "analysis_id": analysis_id,
+        "uploaded": uploaded,
     }
 
 
@@ -591,3 +679,207 @@ def test_progress_poll_404_stops_ui(
         f"[断言] 进度 404 后后台匹配仍跑完：分析 id={latest_id} 实体数={entity_count}"
     )
     shot(wide_admin_page, "progress-background-done")
+
+
+@pytest.mark.task("T241")
+def test_match_analysis_t241_tabs_drafts_adopt_ui(
+    wide_admin_page: Page, api, make_user, shot
+) -> None:
+    """三大 Tab 切换 + Tab ② 行内编辑 + 采纳并写入基线（R14 / AC-391）。"""
+    ctx = _prepare_project(api, make_user)
+    by_title = ctx["by_title"]
+    login_chapter = by_title.get("2.1 账号密码登录") or int(ctx["chapters"][3]["id"])
+    limit_chapter = by_title.get("2.2 登录失败次数限制") or int(ctx["chapters"][4]["id"])
+    draft_ids = _seed_new_drafts(
+        ctx,
+        [
+            {
+                "name": "扫码登录",
+                "description": "新增扫码登录方式",
+                "source_chapter_id": login_chapter,
+            },
+            {
+                "name": "登录风控策略",
+                "description": None,
+                "source_chapter_id": limit_chapter,
+            },
+        ],
+    )
+    print(
+        f"[造数登记] 项目 id={ctx['project']['id']}（{ctx['project']['name']}）"
+        f" · 分析 id={ctx['analysis_id']} · 草稿 id={draft_ids}"
+        " —— 这几条是我造的，请勿同时操作"
+    )
+
+    wide_admin_page.reload()
+    _open_match_panel(wide_admin_page, ctx["project"]["name"])
+    expect(wide_admin_page.get_by_test_id("match-stats")).to_be_visible(timeout=60_000)
+
+    # ---- Tab ① 默认可见；R14：两个固化按钮同时存在、testid 不同 ----
+    expect(wide_admin_page.get_by_test_id("match-tab-entities")).to_be_visible()
+    expect(wide_admin_page.get_by_test_id("match-apply-btn")).to_have_count(1)
+    shot(wide_admin_page, "t241-tab-entities")
+
+    # ---- 切 Tab ② ----
+    wide_admin_page.get_by_test_id("match-tab-drafts").click()
+    expect(wide_admin_page.get_by_test_id("match-drafts-panel")).to_be_visible(
+        timeout=30_000
+    )
+    title = wide_admin_page.get_by_test_id(f"match-draft-title-{draft_ids[0]}")
+    expect(title).to_contain_text("扫码登录")
+    expect(wide_admin_page.get_by_test_id(f"match-draft-title-{draft_ids[1]}")).to_contain_text(
+        "登录风控策略"
+    )
+    expect(wide_admin_page.get_by_test_id("match-adopt-btn")).to_have_count(1)
+    print(
+        "[断言] R14 两按钮同时存在：match-apply-btn=1 / match-adopt-btn=1"
+    )
+
+    # ---- 行内编辑：改名 + 改描述（保存后列表即时刷新，不刷新页面）----
+    wide_admin_page.get_by_test_id(f"match-draft-edit-{draft_ids[0]}").click()
+    wide_admin_page.get_by_test_id(f"match-draft-name-{draft_ids[0]}").fill(
+        "扫码登录（改）"
+    )
+    wide_admin_page.get_by_test_id(f"match-draft-desc-{draft_ids[0]}").fill(
+        "扫码登录 + 二维码有效期 5 分钟"
+    )
+    wide_admin_page.get_by_test_id(f"match-draft-save-{draft_ids[0]}").click()
+    expect(wide_admin_page.get_by_test_id(f"match-draft-title-{draft_ids[0]}")).to_contain_text(
+        "扫码登录（改）"
+    )
+    shot(wide_admin_page, "t241-draft-edited")
+
+    # ---- 选父级模块 → 勾选 → 采纳 ----
+    wide_admin_page.get_by_test_id(f"match-draft-parent-{draft_ids[0]}").click()
+    wide_admin_page.locator(
+        ".ant-select-dropdown:visible .ant-select-item-option", has_text="登录模块"
+    ).first.click()
+
+    row = wide_admin_page.locator("tbody tr").filter(
+        has=wide_admin_page.get_by_test_id(f"match-draft-title-{draft_ids[0]}")
+    ).first
+    row.get_by_role("checkbox").check()
+    adopt = wide_admin_page.get_by_test_id("match-adopt-btn")
+    expect(adopt).to_contain_text("采纳并写入基线 (1)")
+    shot(wide_admin_page, "t241-draft-selected")
+
+    adopt.click()
+    expect(wide_admin_page.locator(".ant-message")).to_contain_text(
+        "已采纳并写入基线 1 条", timeout=60_000
+    )
+    # 待处理队列里消失（状态已变 adopted）
+    expect(wide_admin_page.get_by_test_id(f"match-draft-title-{draft_ids[0]}")).to_have_count(0)
+
+    # 后端：草稿状态 adopted + 基线里出现新实体（source_method=incremental_new）
+    adopted = api.ctx.get(
+        f"/api/projects/{ctx['project']['id']}/incremental/analyses/"
+        f"{ctx['analysis_id']}/new-drafts?status=adopted",
+        headers=_headers(api),
+    ).json()["items"]
+    assert any(item["id"] == draft_ids[0] for item in adopted), adopted
+    assert (
+        function_source_method(ctx["project"]["id"], "扫码登录（改）")
+        == "incremental_new"
+    )
+    print("[断言] 采纳后草稿状态 adopted、基线出现 incremental_new 新实体")
+    shot(wide_admin_page, "t241-draft-adopted")
+
+
+@pytest.mark.task("T241")
+def test_match_analysis_t241_discarded_panel_ui(
+    wide_admin_page: Page, api, make_user, shot
+) -> None:
+    """Tab ③：逐条展示丢弃码 + 目标名 + 原因（不是只有条数）。"""
+    ctx = _prepare_project(api, make_user)
+    _seed_discarded(
+        ctx["analysis_id"],
+        [
+            {
+                "code": "MATCH_TARGET_OUT_OF_CANDIDATES",
+                "entity_type": "function",
+                "entity_name": "扫码登录",
+                "target_type": "function",
+                "target_id": 999,
+                "reason": "匹配到的基线不在本轮候选清单内",
+            },
+            {
+                "code": "MATCH_NO_REASON",
+                "entity_type": "function",
+                "entity_name": "登录风控策略",
+                "target_type": "function",
+                "target_id": ctx["function"]["id"],
+                "reason": "模型未给出任何理由",
+            },
+        ],
+    )
+    print(
+        f"[造数登记] 项目 id={ctx['project']['id']} · 分析 id={ctx['analysis_id']}"
+        " · 已补写 2 条丢弃明细 —— 这几条是我造的，请勿同时操作"
+    )
+
+    wide_admin_page.reload()
+    _open_match_panel(wide_admin_page, ctx["project"]["name"])
+    expect(wide_admin_page.get_by_test_id("match-stats")).to_be_visible(timeout=60_000)
+
+    wide_admin_page.get_by_test_id("match-tab-discarded").click()
+    expect(wide_admin_page.get_by_test_id("match-discarded-panel")).to_be_visible(
+        timeout=30_000
+    )
+    expect(wide_admin_page.get_by_test_id("match-discarded-summary")).to_contain_text(
+        "本轮丢弃 2 条"
+    )
+    expect(wide_admin_page.get_by_test_id("match-discarded-code-0")).to_contain_text(
+        "MATCH_TARGET_OUT_OF_CANDIDATES"
+    )
+    table = wide_admin_page.get_by_test_id("match-discarded-table")
+    expect(table).to_contain_text("扫码登录")
+    expect(table).to_contain_text("匹配到的基线不在本轮候选清单内")
+    expect(wide_admin_page.get_by_test_id("match-discarded-code-1")).to_contain_text(
+        "MATCH_NO_REASON"
+    )
+    expect(table).to_contain_text("登录风控策略")
+    expect(table).to_contain_text("模型未给出任何理由")
+    print("[断言] Tab ③ 每条都有丢弃码 + 目标名 + 原因")
+    shot(wide_admin_page, "t241-discarded")
+
+
+@pytest.mark.task("T241")
+def test_match_analysis_t241_ac398_legacy_filter_ui(
+    wide_admin_page: Page, api, make_user, shot
+) -> None:
+    """AC-398：旧页面看不到新链路记录，但接口响应仍含它；模板下拉也过滤。"""
+    ctx = _prepare_project(api, make_user)
+    project_id = ctx["project"]["id"]
+
+    # ---- 接口侧：GET /analyses 仍然包含新链路记录（后端零改动）----
+    items = api.ctx.get(
+        f"/api/projects/{project_id}/incremental/analyses", headers=_headers(api)
+    ).json()["items"]
+    matched = [item for item in items if item["id"] == ctx["analysis_id"]]
+    assert matched, "接口里应含新链路分析记录"
+    assert matched[0]["template_name"] == "增量分析·匹配助手·防呆"
+    print(
+        f"[断言] GET /analyses 仍含新链路记录 id={ctx['analysis_id']}"
+        f"（template={matched[0]['template_name']}）"
+    )
+
+    wide_admin_page.reload()
+    _open_match_panel(wide_admin_page, ctx["project"]["name"])
+    expect(wide_admin_page.get_by_test_id("match-panel")).to_be_visible()
+
+    # ---- 旧页面：记录列表看不到新链路记录 ----
+    wide_admin_page.get_by_role("tab", name="增量分析").click()
+    table = wide_admin_page.get_by_test_id("incremental-analysis-table")
+    expect(table).to_contain_text("还没有增量分析记录", timeout=60_000)
+    expect(
+        wide_admin_page.get_by_test_id(f"incremental-detail-btn-{ctx['analysis_id']}")
+    ).to_have_count(0)
+
+    # ---- 旧页面：模板下拉看不到匹配模板（第一遍模板仍在）----
+    wide_admin_page.get_by_test_id("incremental-template-select").click()
+    dropdown = wide_admin_page.locator(".ant-select-dropdown:visible")
+    expect(dropdown).to_contain_text("第一遍")
+    expect(dropdown).not_to_contain_text("匹配助手")
+    wide_admin_page.keyboard.press("Escape")
+    print("[断言] 旧页面记录列表与模板下拉都看不到新链路（AC-398 + 偏差 #1）")
+    shot(wide_admin_page, "t241-legacy-filter")
