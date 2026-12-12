@@ -2063,6 +2063,256 @@ export async function skipNewDraft(projectId: number, draftId: number): Promise<
   return data
 }
 
+/* ------------------------------ 增量分析·精准比对（15 期 T239） */
+
+/**
+ * 匹配结果类别。**主表只有 changed / affected**（AC-394）——
+ * `new` 只出现在 Tab ②（草稿通道）。
+ */
+export type MatchCategory = 'new' | 'changed' | 'affected'
+
+/** 影响等级。**与 category 正交**（spec §3.8）：一个 modify 可以是 low。 */
+export type MatchImpactLevel = 'none' | 'low' | 'medium' | 'high'
+
+/** 扩散方向：下游（被引用方）/ 上游（引用方）。 */
+export type MatchDirection = 'downstream' | 'upstream'
+
+/** 新链路的统计条（**数字全部来自后端**，前端不自己算）。 */
+export interface MatchStats {
+  analysis_id: number
+  /** 分析根章节数。 */
+  root_count: number
+  /** 扩散命中的章节数（根 + 下游 + 上游）。 */
+  scope_count: number
+  entity_count: number
+  new_count: number
+  changed_count: number
+  affected_count: number
+  low_confidence_count: number
+  discarded_count: number
+  diff_degraded_count: number
+  upstream_truncated: boolean
+  entity_truncated: boolean
+  graph_snapshot_missing: boolean
+}
+
+/** 匹配结果列表里的一行（主表 8 列的数据源）。 */
+export interface MatchEntity {
+  id: number
+  analysis_id: number
+  root_chapter_id: number
+  root_chapter_title: string | null
+  entity_type: 'function' | 'feature_point'
+  entity_name: string
+  matched_target_type: 'function' | 'feature_point' | null
+  matched_target_id: number | null
+  /** 匹配到的基线实体名；目标已删除时为 `null`。 */
+  matched_target_name: string | null
+  category: MatchCategory
+  impact_level: MatchImpactLevel
+  confidence: number
+  /** 模型逐条理由（原文）。 */
+  reasons: string[]
+  /** 证据段 JSON 字符串（详情抽屉②解析它）。 */
+  diff_excerpt: string | null
+  /** 传导链路（**只存章节 id**，前端用章节树拼可读链）。 */
+  graph_path: number[] | null
+  /** L2 护栏的改判 / 剔除留痕。 */
+  guard_note: string | null
+  /** 低于后端下发的阈值 → 待人工确认。 */
+  low_confidence: boolean
+  created_at: string
+}
+
+/** 单条匹配结果详情（详情抽屉的数据源）。 */
+export interface MatchEntityDetail extends MatchEntity {
+  baseline_revision_id: number
+  baseline_revision_version: string | null
+  document_name: string | null
+  document_version_no: number | null
+}
+
+/** 章节树的一个节点（左树）。 */
+export interface MatchChapterNode {
+  id: number
+  title: string
+  level: number
+  children: MatchChapterNode[]
+  /** 是否被选为本次**分析根**（`◉根` 徽标）。 */
+  is_root: boolean
+  /** 扩散方向；没被扩散命中时为 `null`。 */
+  direction: MatchDirection | null
+  /** 扩散跳数（徽标**只标跳数不标数量**）。 */
+  hops: number
+  /** 该章命中实体的**类别聚合**（派生展示，只读）。 */
+  categories: MatchCategory[]
+}
+
+/** 章节树响应（`GET /scope-tree`）。 */
+export interface MatchScopeTree {
+  analysis_id: number
+  document_id: number
+  document_version_id: number
+  baseline_revision_id: number
+  baseline_revision_version: string | null
+  document_name: string | null
+  document_version_no: number | null
+  root_chapter_ids: number[]
+  chapters: MatchChapterNode[]
+  stats: MatchStats
+  /**
+   * 低置信阈值**由后端下发**（spec §3.10）——前端不硬编码 0.70，
+   * 否则 UI 的筛选与后端的标记会漂移。
+   */
+  low_confidence_threshold: number
+}
+
+/** 建分析记录的响应（`POST /match-analyses`）。 */
+export interface MatchAnalysisCreated {
+  analysis_id: number
+  status: string
+  baseline_revision_id: number
+  document_id: number
+  document_version_id: number
+  root_chapter_ids: number[]
+  template_name: string | null
+}
+
+/** 异步匹配的启动响应（**立即返回**，不等匹配完成）。 */
+export interface MatchScopeRunResult {
+  analysis_id: number
+  task_id: string | null
+  status: string
+}
+
+/** 进度查询的响应。 */
+export interface MatchProgress {
+  task_id: string
+  task_type: string
+  status: 'running' | 'succeeded' | 'failed'
+  total: number
+  completed: number
+  current_chapter_title: string | null
+  logs: { index: number; total: number; title: string; level: number }[]
+  error_code: string | null
+  error_message: string | null
+  started_at: string | null
+  finished_at: string | null
+}
+
+const MATCH = (projectId: number) => `${INCREMENTAL(projectId)}/match-analyses`
+const MATCH_ANALYSES = (projectId: number) => `${INCREMENTAL(projectId)}/analyses`
+
+/**
+ * 建一条新链路的分析记录（**只建记录，不跑第一遍**）。
+ *
+ * **模板由后端按名字取**，前端没有选择权——选错模板会让旧引擎拿
+ * `{"match": ...}` 去校验 `{"conclusions": ...}` 根结构，整章失败。
+ */
+export async function createMatchAnalysis(
+  projectId: number,
+  body: { baseline_revision_id: number; chapter_ids: number[] },
+): Promise<MatchAnalysisCreated> {
+  const { data } = await client.post<MatchAnalysisCreated>(
+    MATCH(projectId),
+    body,
+  )
+  return data
+}
+
+/**
+ * 异步跑匹配：**立即返回** `task_id`，后台线程执行。
+ *
+ * `chapter_ids` / `baseline_revision_id` 省略 → 沿用分析记录上的值。
+ */
+export async function runScopeMatch(
+  projectId: number,
+  analysisId: number,
+  body: {
+    chapter_ids?: number[]
+    baseline_revision_id?: number
+    progress_task_id?: string
+  },
+): Promise<MatchScopeRunResult> {
+  const { data } = await client.post<MatchScopeRunResult>(
+    `${MATCH_ANALYSES(projectId)}/${analysisId}/scope-run`,
+    body,
+  )
+  return data
+}
+
+/** 读一次匹配进度。**404 → 前端显示「进度不可用」并停止轮询**（不中断后台匹配）。 */
+export async function fetchScopeProgress(
+  projectId: number,
+  analysisId: number,
+  taskId: string,
+): Promise<MatchProgress> {
+  const { data } = await client.get<MatchProgress>(
+    `${MATCH_ANALYSES(projectId)}/${analysisId}/scope-progress`,
+    { params: { task_id: taskId } },
+  )
+  return data
+}
+
+/** 匹配结果列表（主表数据源）。**只含 changed / affected**（AC-394）。 */
+export async function fetchMatchResults(
+  projectId: number,
+  analysisId: number,
+  params?: {
+    category?: string
+    impact_level?: string
+    chapter_id?: number
+    page?: number
+    page_size?: number
+  },
+): Promise<Page<MatchEntity>> {
+  const { data } = await client.get<Page<MatchEntity>>(
+    `${MATCH_ANALYSES(projectId)}/${analysisId}/match-results`,
+    { params },
+  )
+  return data
+}
+
+/** 单条匹配结果详情（详情抽屉数据源）。 */
+export async function fetchMatchResult(
+  projectId: number,
+  analysisId: number,
+  resultId: number,
+): Promise<MatchEntityDetail> {
+  const { data } = await client.get<MatchEntityDetail>(
+    `${MATCH_ANALYSES(projectId)}/${analysisId}/match-results/${resultId}`,
+  )
+  return data
+}
+
+/** 章节树 + 类别聚合 + 扩散徽标（左树数据源）。 */
+export async function fetchScopeTree(
+  projectId: number,
+  analysisId: number,
+): Promise<MatchScopeTree> {
+  const { data } = await client.get<MatchScopeTree>(
+    `${MATCH_ANALYSES(projectId)}/${analysisId}/scope-tree`,
+  )
+  return data
+}
+
+/**
+ * 【应用变更】：把勾选的匹配行写成基线标签。
+ *
+ * **不幂等**：同一目标重复固化 → 409 `DUPLICATE_LABEL`。
+ */
+export async function applyMatchResults(
+  projectId: number,
+  analysisId: number,
+  items: { target_type: string; target_id: number; label_type: string }[],
+): Promise<ImpactReviewResult> {
+  const { data } = await client.post<ImpactReviewResult>(
+    `${MATCH_ANALYSES(projectId)}/${analysisId}/match-results/apply`,
+    { items },
+  )
+  return data
+}
+
 /* -------------------------------------- 系统设置：大模型配置（06） */
 
 export type LlmProviderStatus = 'active' | 'disabled'
