@@ -876,10 +876,272 @@ def test_match_analysis_t241_ac398_legacy_filter_ui(
     ).to_have_count(0)
 
     # ---- 旧页面：模板下拉看不到匹配模板（第一遍模板仍在）----
-    wide_admin_page.get_by_test_id("incremental-template-select").click()
+    #
+    # **必须等模板回填完成再点开下拉**：模板是异步拉的，回填会触发 antd Select
+    # 重渲染，把刚打开的下拉**意外关闭**（antd 的已知竞态）。
+    template_select = wide_admin_page.get_by_test_id("incremental-template-select")
+    expect(template_select).to_contain_text("第一遍", timeout=60_000)
+    template_select.click()
     dropdown = wide_admin_page.locator(".ant-select-dropdown:visible")
     expect(dropdown).to_contain_text("第一遍")
     expect(dropdown).not_to_contain_text("匹配助手")
     wide_admin_page.keyboard.press("Escape")
     print("[断言] 旧页面记录列表与模板下拉都看不到新链路（AC-398 + 偏差 #1）")
     shot(wide_admin_page, "t241-legacy-filter")
+
+
+# --------------------------------------------------------------------------
+# T242：新链路 e2e 收口（AC-368 ~ AC-371 / AC-394 / AC-395）
+# --------------------------------------------------------------------------
+
+
+def _tree_nodes(page: Page):
+    """左树当前**可见**的章节节点（按树里的顺序）。
+
+    **节点容器上挂 `data-testid="match-tree-item-{id}"`**：rc-tree 把 treeData
+    节点上的 `data-*` 透传到 `.ant-tree-treenode` 根节点，而**勾选状态只体现在
+    那个根节点的 `aria-checked` 上**——没有它就只能爬 DOM 找树节点。
+    """
+    return page.locator("[data-testid^='match-tree-item-']")
+
+
+def _wait_tree_rendered(page: Page, expected: int) -> None:
+    """等左树把**全部**章节渲染出来。
+
+    **必须等**：章节是异步拉的（`listChapters`），页面骨架先渲染、
+    树后到。刚进页面就数节点会得到 0。
+    """
+    expect(_tree_nodes(page)).to_have_count(expected, timeout=60_000)
+
+
+def _search_input(page: Page):
+    """左树搜索框的**输入框**。
+
+    **testid 挂在 `Input.Search` 的容器上**（antd v6 的 `ant-input-search` 是个
+    div），不是 `<input>` 本身——直接 `fill()` 会报「Element is not an <input>」。
+    """
+    return page.get_by_test_id("match-tree-search").locator("input")
+
+
+def _checked_tree_ids(page: Page) -> list[int]:
+    """左树当前被勾选的章节 id（读节点根上的 `aria-checked`）。"""
+    nodes = _tree_nodes(page)
+    total = nodes.count()
+    checked: list[int] = []
+    for index in range(total):
+        node = nodes.nth(index)
+        testid = node.get_attribute("data-testid") or ""
+        if node.get_attribute("aria-checked") == "true":
+            checked.append(int(testid.rsplit("-", 1)[-1]))
+    return checked
+
+
+def _visible_tree_ids(page: Page) -> list[int]:
+    """左树当前**可见**的章节 id。"""
+    nodes = _tree_nodes(page)
+    ids: list[int] = []
+    for index in range(nodes.count()):
+        testid = nodes.nth(index).get_attribute("data-testid") or ""
+        ids.append(int(testid.rsplit("-", 1)[-1]))
+    return ids
+
+
+@pytest.mark.task("T242")
+def test_match_analysis_t242_tree_selection_ui(
+    wide_admin_page: Page, api, make_user, shot
+) -> None:
+    """AC-368 ~ AC-371：树列全章 / 全选反选清空 / 搜索 / 类别角标只读。"""
+    ctx = _prepare_project(api, make_user)
+    row_ids = _seed_three_rows(ctx)
+    by_title = ctx["by_title"]
+    chapter_login = by_title.get("2.1 账号密码登录") or int(ctx["chapters"][3]["id"])
+    print(
+        f"[造数登记] 项目 id={ctx['project']['id']} · 分析 id={ctx['analysis_id']}"
+        f" · 结果行 id={row_ids} —— 这几条是我造的，请勿同时操作"
+    )
+
+    wide_admin_page.reload()
+    _open_match_panel(wide_admin_page, ctx["project"]["name"])
+    expect(wide_admin_page.get_by_test_id("match-tree")).to_be_visible(timeout=60_000)
+    expect(wide_admin_page.get_by_test_id("match-entity-table")).to_be_visible(
+        timeout=60_000
+    )
+    # **等树渲染完**（章节是异步拉的）
+    _wait_tree_rendered(wide_admin_page, len(ctx["chapters"]))
+
+    # ---- AC-368：树列出该版本的**全部章节**，每个节点带 testid ----
+    all_ids = _visible_tree_ids(wide_admin_page)
+    assert len(all_ids) == len(ctx["chapters"]), (
+        f"左树应列出全部 {len(ctx['chapters'])} 章，实测 {len(all_ids)}"
+    )
+    for chapter in ctx["chapters"]:
+        expect(
+            wide_admin_page.get_by_test_id(f"match-tree-node-{chapter['id']}")
+        ).to_be_visible()
+    print(f"[断言] AC-368：左树列出全部 {len(all_ids)} 章，节点 testid 齐备")
+
+    # **勾选状态与 `root_chapter_ids` 一致**（AC-368 后半句）：
+    # 建分析时把全部章节都作为分析根，所以初始就是全勾选。
+    initial_checked = _checked_tree_ids(wide_admin_page)
+    assert set(initial_checked) == set(all_ids), (
+        f"初始勾选状态应与分析根一致（{len(initial_checked)} 个），实测 {initial_checked}"
+    )
+    print(f"[断言] AC-368：勾选状态与 root_chapter_ids 一致（{len(initial_checked)} 章已勾选）")
+
+    # ---- AC-369：全选 / 反选 / 清空，三个按钮各自独立 ----
+    #
+    # **从「清空」这个确定态出发**：【全选】是**切换**语义
+    # （已全选时再点=全不选），直接从初始的全选态点它会得到 0，
+    # 测不出「全选」的行为。
+    wide_admin_page.get_by_test_id("match-tree-clear").click()
+    assert _checked_tree_ids(wide_admin_page) == [], "清空后应全部取消"
+
+    wide_admin_page.get_by_test_id("match-tree-select-all").click()
+    assert len(_checked_tree_ids(wide_admin_page)) == len(all_ids), "全选后应全部勾选"
+
+    wide_admin_page.get_by_test_id("match-tree-invert").click()
+    assert _checked_tree_ids(wide_admin_page) == [], "反选后应全部取消（原本全选）"
+
+    wide_admin_page.get_by_test_id("match-tree-select-all").click()
+    assert len(_checked_tree_ids(wide_admin_page)) == len(all_ids), "再次全选应恢复"
+
+    wide_admin_page.get_by_test_id("match-tree-clear").click()
+    assert _checked_tree_ids(wide_admin_page) == [], "清空后应全部取消"
+    print("[断言] AC-369：全选 / 反选 / 清空三个按钮行为正确")
+
+    # ---- AC-370：搜索只显示标题匹配的章节，**已勾选的保持勾选** ----
+    wide_admin_page.get_by_test_id("match-tree-select-all").click()
+    before_checked = set(_checked_tree_ids(wide_admin_page))
+    wide_admin_page.get_by_test_id("match-tree-search").locator("input").fill("登录")
+    visible = _visible_tree_ids(wide_admin_page)
+    assert len(visible) < len(all_ids), f"搜索「登录」应过滤掉部分章节，实测 {visible}"
+    assert chapter_login in visible, "命中章节应在结果里"
+    # 可见的已勾选章节必须**仍然勾选**（被过滤掉的那些也在 state 里，只是看不见）
+    visible_checked = set(_checked_tree_ids(wide_admin_page))
+    expect_checked = before_checked & set(visible)
+    assert expect_checked.issubset(visible_checked), (
+        f"搜索时已勾选的章节必须保持勾选：期望 {sorted(expect_checked)}，"
+        f"实测 {sorted(visible_checked)}"
+    )
+    print(
+        f"[断言] AC-370：搜索「登录」{len(all_ids)} → {len(visible)} 章，"
+        f"可见的已勾选 {len(expect_checked)} 章保持勾选"
+    )
+    shot(wide_admin_page, "t242-tree-search")
+
+    wide_admin_page.get_by_test_id("match-tree-search").locator("input").fill("")
+    assert len(_visible_tree_ids(wide_admin_page)) == len(all_ids), "清空搜索后应恢复"
+
+    # ---- AC-371：类别角标**只读**，点击不改变勾选状态 ----
+    #
+    # **必须先清空再全选**：【全选】是切换语义，直接点会把状态带到 0，
+    # 那样「勾选数不变」就是 0 → 0 的假断言。
+    wide_admin_page.get_by_test_id("match-tree-clear").click()
+    wide_admin_page.get_by_test_id("match-tree-select-all").click()
+    before = len(_checked_tree_ids(wide_admin_page))
+    assert before == len(all_ids), f"前置状态：应全选 {len(all_ids)} 章，实测 {before}"
+    # 类别角标挂在**命中实体的章节**上（seed 的三行分别在 2.1 / 2.2 / 3 章）
+    tag = wide_admin_page.get_by_test_id(
+        f"match-tree-tag-{chapter_login}-changed"
+    )
+    expect(tag).to_be_visible()
+    tag.click()
+    after = len(_checked_tree_ids(wide_admin_page))
+    assert after == before, f"类别角标只读：勾选数必须不变（{before} → {after}）"
+    print(f"[断言] AC-371：类别角标点击后勾选数 {before} → {after} 不变（只读）")
+    shot(wide_admin_page, "t242-tree-category-tag")
+
+
+@pytest.mark.task("T242")
+def test_match_analysis_t242_main_table_scope_ui(
+    wide_admin_page: Page, api, make_user, shot
+) -> None:
+    """AC-394 / AC-395：主表只有两类 / 无「新增」；词汇零「评审回写」。
+
+    **三类清单非空**（tasks.md T242 要求）：changed / affected / new
+    三类结果都要有数据——防「mock 无 MATCH 分支」的假绿。
+    """
+    ctx = _prepare_project(api, make_user)
+    row_ids = _seed_three_rows(ctx)
+    # 新增类结果行（只在 Tab ② 出现，不进主表）
+    new_row_id = _seed_match_rows(
+        ctx["analysis_id"],
+        [
+            {
+                "root_chapter_id": ctx["by_title"].get("3 支付模块")
+                or int(ctx["chapters"][-1]["id"]),
+                "entity_name": "扫码登录",
+                "category": "new",
+                "impact_level": "none",
+                "confidence": 0.86,
+                "reasons": ["候选基线里没有对应功能，判定为新增。"],
+            }
+        ],
+    )[0]
+    print(
+        f"[造数登记] 项目 id={ctx['project']['id']} · 分析 id={ctx['analysis_id']}"
+        f" · 结果行 id={row_ids} + 新增行 id={new_row_id}"
+        " —— 这几条是我造的，请勿同时操作"
+    )
+
+    wide_admin_page.reload()
+    _open_match_panel(wide_admin_page, ctx["project"]["name"])
+    expect(wide_admin_page.get_by_test_id("match-entity-table")).to_be_visible(
+        timeout=60_000
+    )
+
+    # ---- 三类清单非空（接口侧：真实分类口径）----
+    scope_tree = api.ctx.get(
+        f"/api/projects/{ctx['project']['id']}/incremental/analyses/"
+        f"{ctx['analysis_id']}/scope-tree",
+        headers=_headers(api),
+    ).json()
+    stats = scope_tree["stats"]
+    assert stats["changed_count"] >= 1, stats
+    assert stats["affected_count"] >= 1, stats
+    assert stats["new_count"] >= 1, stats
+    print(
+        f"[断言] 三类清单非空：changed={stats['changed_count']}"
+        f" / affected={stats['affected_count']} / new={stats['new_count']}"
+    )
+
+    # ---- AC-394：主表**只有**变更 / 受影响两类，**不含新增** ----
+    #
+    # **按类别断言「出现过的类别集合」**，不是「某个类别的 Tag 个数」——
+    # 角标 testid 是「类别」级的，同类别多行就会渲染多个 Tag。
+    table = wide_admin_page.get_by_test_id("match-entity-table")
+    expect(table.get_by_test_id("match-entity-category-changed")).to_have_count(
+        2, timeout=30_000
+    )
+    expect(table.get_by_test_id("match-entity-category-affected")).to_have_count(1)
+    expect(table.get_by_test_id("match-entity-category-new")).to_have_count(0)
+    # 类别集合恰好两类
+    categories = set(
+        table.locator("[data-testid^='match-entity-category-']").evaluate_all(
+            "els => els.map(el => el.getAttribute('data-testid'))"
+        )
+    )
+    assert categories == {
+        "match-entity-category-changed",
+        "match-entity-category-affected",
+    }, categories
+    # 新增类那一行不在主表里
+    expect(
+        wide_admin_page.get_by_test_id(f"match-entity-name-{new_row_id}")
+    ).to_have_count(0)
+    print("[断言] AC-394：主表类别只有 {变更, 受影响}，新增行不在主表")
+    shot(wide_admin_page, "t242-main-table-categories")
+
+    # ---- AC-395：按钮文案逐字 + 零「评审回写 / 评审通过」----
+    expect(wide_admin_page.get_by_test_id("match-apply-btn")).to_contain_text(
+        "应用变更 ("
+    )
+    body_text = wide_admin_page.locator("body").inner_text()
+    for forbidden in ("评审回写", "评审通过"):
+        assert forbidden not in body_text, f"页面出现禁用词汇：{forbidden}"
+    print("[断言] AC-395：按钮文案「应用变更 (N)」；「评审回写 / 评审通过」零出现")
+
+    # ---- 三类都在的另一个佐证：Tab ② 有新增草稿数据源 ----
+    # （新增类的草稿由 `materialize_new_drafts` 落；本次新增行是手工补写的，
+    #  所以 Tab ② 的草稿队列另由 T241 的用例覆盖——此处只断言统计口径非空。）
+    assert stats["entity_count"] >= 3, stats
