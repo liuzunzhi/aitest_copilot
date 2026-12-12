@@ -434,6 +434,17 @@
 
 **前置**：T238 完成。
 
+> ⚠️ **本 Task 按 R12 拆成三步执行**（tasks.md 原列 5 个文件，但**三个读端点
+> 原任务里没有归属**——spec §5 与 plan §3.1 都写了「本阶段 7 个新端点」，
+> T235~T238 只建了 4 个；T239 的页面（主表 / 左树 / 详情抽屉）**完全依赖
+> 那 3 个读端点**，不做就没有数据来源）：
+>
+> | 步骤 | 文件 | 内容 |
+> |---|---|---|
+> | **T239.1** | `app/incremental/{schemas,service,match_router}.py`（改）+ `tests/incremental/test_match_read_api.py`（新建） | 补齐 `GET /match-results` / `GET /match-results/{id}` / `GET /scope-tree` |
+> | **T239.2** | `web/src/pages/{matchMeta,MatchChapterTree,MatchEntityTable}.ts(x)`（新建）+ `web/src/api/index.ts`（改） | 纯函数 + 左树 + 主表 + API 层 |
+> | **T239.3** | `web/src/pages/MatchAnalysisPanel.tsx`（新建）+ `web/src/pages/ProjectDetailPage.tsx`（改）+ 5 个既有 e2e（改） | 页面装配 + 并列新增顶层 Tab + 既有 e2e 的 Tab 清单同步 |
+
 **产出（逐文件）**：
 1. `web/src/pages/MatchAnalysisPanel.tsx`（**新建**：页面骨架）
 2. `web/src/pages/MatchChapterTree.tsx`（**新建**：可勾选章节树）
@@ -464,6 +475,9 @@ cd web; npm run build; npm run lint; cd ..
 - 判定理由单元格**单行截断**（DOM 检查 `scrollWidth > clientWidth`）；
 - **树上的类别角标点击不改变勾选状态**（AC-371）；
 - **「评审回写」零出现**（R13）；按钮文案是 `应用变更 (N)`（AC-395）。
+- **左树在「分析前」就要能勾选章节**（分析根是「分析**之前**要选的东西」——
+  用 `scope-tree` 会死循环：要选章节 → 先分析 → 才能看章节）；
+- **页面能载入历史分析**（按 `template_name` 过滤），否则每次打开都是空白页。
 
 **红线自检**：R3 / R10 / R13。
 
@@ -689,6 +703,7 @@ T230（迁移 0037 + 扩 CHECK + 播种模板）
 | 3 | 旧前端组件零改动 | `git diff --stat web/src/pages/{ProjectIncrementalDrawer,IncrementalImpactPanel,ImpactEntityTable,ImpactChapterTree,ImpactTraceDrawer}.tsx` 为空 | T239 ~ T243（**T244 例外**） |
 | 4 | `ProjectIncrementalTab.tsx` 只加 2 处过滤（记录列表 + 模板下拉） | `git diff` 只含两处 `filter`（§6 偏差 #1） | T241 |
 | 5 | 既有测试零改动 | `git diff --stat tests/` 只应出现新建文件（契约脚本除外） | T231 ~ T243（**T244 例外**） |
+| 5b | **例外**：并列新增顶层 Tab → 5 个既有 e2e 的「顶层 Tab 清单 + 末位下标」**允许同步更新**（§6 偏差 #30） | `git diff tests/e2e/` 只含 `TAB_NAMES` / `TAB_ANCHORS` 加一项与 `nth(...)` 下标跟着清单长度走；**断言意图不变** | **T239** |
 | 6 | `graph_walk` 既有语义不变 | 既有单测全绿 + 新增反向测试不改既有断言 | T232 ~ T244 |
 | 7 | 不物理删除任何行 | `git diff` 中不出现 `DELETE FROM` | 全部 |
 | 8 | 标签写入只有一条通道 | 不直接写 `baseline_labels`，只调 `apply.write_labels` / `adopt_draft` | T237 / T238 |
@@ -726,7 +741,7 @@ T230（迁移 0037 + 扩 CHECK + 播种模板）
 | T236 | `pytest tests/incremental/test_match_api.py -k "scope_run or progress" -v` + `test_match_scope.py` + `test_match_scope_api.py` | **37 passed**（scope 15 + service/progress 11 + 端点 11）；**AC-381**：根章被引用 → 上游命中引用方（`(99, 10)` 事实方向）；**AC-382**：默认 1 跳（2 跳引用方不命中）、显式配 2 跳才命中（钳制在 `match_config` 层）；**AC-383**：0.30 上游路径丢弃、0.80 保留、`0.8×0.5=0.40` 的 2 跳路径丢弃而**同一章节的 1 跳路径（0.50 恰等阈值）保留**（闸② 过滤路径不过滤章节）；**AC-384**：60 个引用方截断到 50 且 `upstream_truncated=True`、恰好 50 不截断、截断保留跳数更近的；**方向**：下游链 `根→章`、上游链 `引用方→根`（翻转）；**降级**：图快照缺失 → `graph_snapshot_missing=True` 且两个 paths 为空；**范围聚合**：`(根, 下游, 上游)` 确定性顺序、根去重、`mentions_entity` 不算图边；**执行体**：Mock 默认 null → 全 `new`（目标置空、`impact_level=none`）、跨章同名实体只落一行、modify 命中写 `diff_excerpt`（手工基线无溯源 → `diff_source=unavailable`）、**重跑把上一批 UPDATE 成 archived**（不 DELETE、不撞唯一键）、stats 全部 `match_` 前缀 + `match_roots` / `match_scope_chapter_count` / `match_diff_degraded_count`；**进度**：`start→update→finish` 走到 `succeeded` 且 `completed==total`，失败 → `failed` + `error_code=LLM_CALL_FAILED` 且**该批零落库**；**请求内校验**：`chapter_ids` 改写分析根、`baseline_revision_id` 不一致 → 400；**端点**：`scope-run` 立即返回（<1s）带 task_id、成员 403、归档 409、空章节 400、不一致 400；`scope-progress` 任务不存在 404、字段透传（total/completed/logs/error）、成员可读、非成员 403、跨项目 404。**变异测试 4 处**：① 上游链不翻转方向 → **3 条变红**；② 闸③ 上限 ×100 → **2 条变红**；③ 成功态写成 failed → **2 条变红**；④ 去掉基线一致性校验 → **2 条变红**；四处恢复后转绿。**增量模块全量**：**1094 passed / 0 failures**。**后端全量**：**2564 passed / 111 deselected / 0 failures / 0 errors**（T235 的 2527 → **+37**，等于新增用例数）。**红线自检**：**R7 通过**——重跑用 UPDATE 归档，零 `DELETE FROM`（测试里的清理语句仅存在于测试文件）；**R9 通过**——写端点走 `prepare_scope_run`（`ensure_writable_project` + `ensure_admin`），读端点 `ensure_readable`；**R12 通过**——拆成三步，每步 ≤ 3 文件 | 2026-12-11 |
 | T237 | `pytest tests/incremental/test_match_api.py -k apply -v` + `pytest tests/incremental/test_match_drafts.py -v` | **16 passed**（apply 11 + drafts 5）；**AC-388**：勾选 `changed` → `baseline_labels` 有 `changed` 生效标签**且** `incremental_labels` 有映射行（断言 `baseline_label_id` 对齐）；**AC-389**：`affected` 同理；**AC-390**：重复固化 → **409 `DUPLICATE_LABEL`** 且标签数不变；**整批原子**：`[已写过的一条, 新一条]` → 抛 `DuplicateLabel` 后模拟请求边界 `rollback()` → 新目标**标签与映射都为 0**；**400 四类**：`label_type='new'`、目标不在本次结果、类别与标签不一致、空 items（全部 `INVALID_IMPACT_REVIEW`，既有码）；**skipped_missing**：目标归档 → `reviewed_count=0 / skipped_missing=1` 不报错；**权限**：普通成员 200、访客 403 `GUEST_NOT_ALLOWED`、非成员 403 `NOT_PROJECT_MEMBER`；**草稿**：Mock 默认 null → 每条新增结果一行 `pending`/`label_type='new'`、继承 `document_id`/`document_version_id`、结果行 `draft_id` 回填草稿 id、`materialize_new_drafts` 幂等（再调返回 0）、`changed` 行**不产草稿**。**变异测试 3 处**：① `write_labels` 不写映射行 → **`test_ac_388_*` 变红**（映射缺失）；② 不调用 `materialize_new_drafts` → **3 条草稿用例变红**；③ 去掉类别一致性校验 → **`test_apply_rejects_category_mismatch` 变红**（200≠400）；三处恢复后 **47 passed** 转绿。**增量模块全量**：**1111 passed / 0 failures**。**后端全量**：**2581 passed / 111 deselected / 0 failures / 0 errors**（T236 的 2564 → **+17**，等于新增用例数）。**红线自检**：**R8 通过**——`service.py` 新代码**零 `BaselineLabel(` 直接插入**，全部走 `impact.review_entities`（`resolve_revision` + `write_labels` + 审计）；**R17 通过**——`git diff app/common/errors.py` 为空（400/409 全复用既有码）；**R7 通过**——零 `DELETE FROM`；**R12 通过**——4 个代码文件 + tasks.md | 2026-12-11 |
 | T238 | `pytest tests/incremental/test_match_api.py -k "ac_391 or ac_392 or draft_list or ac_393 or adopt_" -v` | **6 passed**；**AC-391**：采纳 → 新建 `baseline_functions`（`source_method='incremental_new'`）+ `baseline_labels` 写 `new` + 草稿 `adopted` + `adopted_entity_id` 回指新实体；**AC-392**：缺父级 → **400 `ADOPT_TARGET_INVALID`**、实体数不变、草稿仍 `pending`；**Tab ② 列表复用**：`GET /analyses/{id}/new-drafts?status=pending` 返回该草稿（**零新增后端**）；**AC-393**：`apply` 与 `adopt` 是**两个独立端点**（OpenAPI 路径集合断言）；**权限**：访客 403 `GUEST_NOT_ALLOWED`；**重复采纳** → 409（既有码 `NEW_DRAFT_NOT_EDITABLE`，以既有实现为准）；**变异测试 1 处**：`_write_new_label` 短路（模拟「自建实体但不写 new 标签」）→ **`test_ac_391_*` 变红**（`0 == 1`），恢复后转绿。**增量模块全量**：**1117 passed / 0 failures**。**后端全量**：**2587 passed / 111 deselected / 0 failures / 0 errors**（T237 的 2581 → **+6**）。**红线自检**：**R8 通过**——采纳走既有 `adopt_draft`，后端**零改动**；**R2 通过**——`impact_router.py` / `new_drafts.py` 零 diff；**R14 通过**——两个固化通道端点独立；**R7 通过**——零 `DELETE FROM` | 2026-12-11 |
-| T239 | `npm run build` + `npm run lint` | | |
+| T239 | `pytest tests/incremental/test_match_read_api.py -v` + `npm run build` + `npm run lint` + 前台截图验证 | **19 passed**（读端点）；**前端 build 零 TS 报错**、**lint 36 warnings / 0 errors**（= 基线，零新增）；**前台验证 22 项断言全过**（`.screenshots/T239/`）：顶层 Tab **9** 个 / 「精准比对」可进 / 顶部按钮链齐（开始分析 + 导出 CSV + ⋯更多 + 基线快照 + 文档版本）/ 分析前左树已列**全部 6 章** / 基线快照**必须用户选**（不自动取最新）/ 统计条 + **一条**提示条 / 主表 **8 列** / 主表类别**只有 {变更, 受影响}**（无「新增」）/ 判定理由 `scrollWidth 716 > clientWidth 240` **单行截断**且**行高 22px ≤ 40** / 类别角标点击**勾选数 6 → 6 不变**（AC-371）/ 应用变更按钮文案 `应用变更 (1)` / 搜索「登录」→ 6 章剩 4 章 / 全选 6、反选 0、清空 0 / 「评审回写」「评审通过」**零出现**（R13）；**后端全量**：**2606 passed / 111 deselected / 0 failures / 0 errors**（T238 的 2587 → **+19**，等于新增用例数）；**e2e 全量**：**109 passed / 2 failed**（2 条是**存量红**——`test_projects_ui::ac_33_34_archived` 与 `test_smoke::ac_31_lifecycle`，把本次改动 stash 后**同样失败**，与本期无关）；**增量模块全量**：**1136 passed / 0 failures**（1117 → +19）；**变异测试 5 处**全部先红后绿（M1 主表混入 new / M2 详情 404 被吞 / M3 类别聚合恒空 / M4 阈值硬编码 / M5 图快照缺失不降级）。**红线自检**：**R3 通过**（5 个旧前端组件 `git diff --stat` 为空）；**R10 通过**（`git diff web/package.json` 为空）；**R13 通过**（新代码「评审回写」零命中，命中全是既有行）；**R2 / R1 通过**（既有端点与既有 4 张结果表零改动）；**R7 通过**（零 `DELETE FROM`）；**R12 通过**（拆成 3 个提交：4 + 4 + 7 文件，其中 7 个是「1 个新组件 + 1 个页面挂载 + 5 个既有 e2e 清单」这一组不可分） | 2026-12-12 |
 | T240 | `npm run build` + `run_e2e.py -k match_analysis` | | |
 | T241 | `npm run build` + `run_e2e.py -k match_analysis` | | |
 | T242 | `run_e2e.py -k match` | | |
@@ -769,3 +784,9 @@ T230（迁移 0037 + 扩 CHECK + 播种模板）
 | 26 | T237 | **`apply` 端点复用既有 `ImpactReviewIn` / `ImpactReviewOut`**（tasks.md 写「schemas.py 加请求模型」） | 请求体形状（`items[{target_type,target_id,label_type}]`）与响应（`reviewed_count` / `skipped_missing`）与 13 期评审回写**完全一致**，再造一套模型只会让前端多一份类型。本次 `schemas.py` **零改动**，文件数从 5 降到 4 |
 | 27 | T237 | **`apply` 增加「目标必须在本次结果中 + 类别与标签一致」两道校验**（spec §5.1 只写标签取值） | 不加这两道，「应用变更」就成了「给任意基线实体打任意标签」的通用后门（绕过 AI 判定）。校验顺序：标签合法 → 目标在 active 结果中 → 类别一致 → 非空；全部 400 `INVALID_IMPACT_REVIEW`（不新增码） |
 | 28 | T238 | **T238 只交付后端复用链路的验证用例**；`tests/e2e/test_match_solidify_ui.py` 与前端 `api/index.ts` 的调用**顺延到 T239 / T242** | tasks.md 把 e2e 与前端接线列在 T238，但**新页面组件在 T239 才创建**（T238 时无 UI 可测）；且 tasks.md 自己在 T242 写明「`test_match_solidify_ui.py`（**改**：补全断言）」——说明该文件本就计划在 T239 骨架落地后建立。本轮把「后端复用闭环」用单测钉死（AC-391/392/393 + 访客 + 重复采纳），e2e 在 T242 一次写全。**前端 `api/index.ts` 零改动**（`fetchNewDrafts` / `adoptNewDraft` 已存在） |
+| 29 | T239 | **补齐 3 个读端点**（`GET /match-results` / `GET /match-results/{id}` / `GET /scope-tree`）——**tasks.md 与 plan §3.1 都漏列了** | spec §5 列了本阶段 **7 个**新端点，plan §3.1 也写「`match_router.py`：**7 个新端点**」；但 T235~T238 只建了 4 个（建记录 / scope-run / scope-progress / apply）。**T239 要做的页面（主表 / 左树 / 详情抽屉）完全依赖这 3 个读端点**——不做就没有数据来源。实现按 plan 的口径补齐（`match_router.py` 独立文件，既有端点零改动），拆成 T239.1 单独提交（4 文件） |
+| 30 | T239 | **新增顶层 Tab「精准比对」**（plan §3.2 / R17 要求）**→ 5 个既有 e2e 的顶层 Tab 计数与末位下标必须同步** | **R5「既有测试零改动」与 R17「并列新增顶层 Tab」在 V3.0 评审时没被同时校验到**：既有 e2e 有 5 处断言「顶层 Tab 恰为 8 个」+「末位下标是 7」。经用户 2026-12-12 裁决选**方案 A**（顶层并列新增 + 更新既有 e2e 清单）。改的只是**清单项与下标**（断言意图「每个 Tab 都能点开、内容区真的渲染了、顺序没乱」完全不变），且把写死的 `nth(7)` 改成 `nth(len(TAB_NAMES) - 1)`——**下标跟着清单长度走**，以后再加 Tab 不会再忘改 |
+| 31 | T239 | **左树章节在「分析前」用既有 `listChapters` 端点渲染**，分析后才切到 `scope-tree` | `scope-tree` 是**按 analysis_id** 查的——**分析还没建时根本拿不到章节**，但「分析根」正是「分析**之前**要选的东西」，用 scope-tree 会出现死循环（要选章节 → 先分析 → 才能看章节）。实现：分析前按**用户选的文档版本**拉 `GET /documents/{id}/versions/{id}/chapters`（**既有端点，零新增后端**），分析跑完再换成 `scope-tree` 的节点（含类别聚合与扩散徽标）。**组件零分支**：两套数据转成同一个 `MatchChapterNode` 结构 |
+| 32 | T239 | **页面自动载入「最近一次新链路分析」**（按 `template_name` 过滤） | spec §5.4 只规定旧页面要过滤掉新链路记录，**没规定新页面怎么进**。若不自动载入，用户每次打开新页面都是空白（历史结果看不到），只能靠「分析前勾选 + 跑一次」才能看到数据。实现按 `template_name === '增量分析·匹配助手·防呆'` 过滤 `GET /analyses`（**名称是稳定契约，不按 id**——同 §5.4 的口径），取最近一条载入。**后端零改动** |
+| 33 | T239 | **类别角标必须 `stopPropagation`**（AC-371 的实现细节） | rc-tree 把**勾选处理挂在标题容器上**（`TreeNode.js` 的 `onSelectorClick` 绑在 `.ant-tree-title`），所以点标题里的任何元素——包括**只读的类别角标**——都会冒泡到容器把复选框切掉。实测：点角标后勾选数 **6 → 4**，直接违反 AC-371「类别角标**只读**，点击不改变勾选状态」。实现：角标与徽标上 `stopPropagation`（**只挡角标，不挡标题**——点标题 = 单选是另一个手势）。修复后实测 **6 → 6** |
+| 34 | T239 | **主表加 `scroll.x` 固定总宽**；「影响等级」列宽 90 → 110 | ① 列宽自适应压缩会让「实体名称」「匹配到的基线」折行、行高失控，而「判定理由」列必须**恰好 260px**（spec §3.9 第 1 条）——压缩等于把这条约束架空。② 「影响等级」四字 + 排序图标放不进 90px，表头**折成两行**（截图可见）。两处都是**视觉缺陷**，前台截图核对时发现 |
