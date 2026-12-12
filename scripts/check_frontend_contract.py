@@ -24,11 +24,14 @@ ROOT = Path(__file__).resolve().parent.parent
 # ---- 期望数量锚点（§3.7 铁律二）----
 # 解析数少于这个值说明解析器瞎了，而不是「恰好都对」。
 # **本期新增端点 / 类型时必须同步改这两个常量。**
-EXPECTED_ENDPOINTS = 10  # 13 期 T197~T199：impact / review / changed-entities
+EXPECTED_ENDPOINTS = 15  # 13 期 T197~T199：impact / review / changed-entities
 #                        / new-drafts / patch / adopt / skip / settle
 #                        + 14 期 T227 补引用边：PATCH links/{id}、GET links/{id}/history
-EXPECTED_PAIRS = 15  # 11 个实体 schema + 2 个分页信封（13.5 期 T204 加 BaselineContentOut）
+#                        + 15 期 T243 补新链路 5 个：scope-run / scope-progress
+#                        / match-results / match-results/{id} / match-results/apply
+EXPECTED_PAIRS = 23  # 11 个实体 schema + 2 个分页信封（13.5 期 T204 加 BaselineContentOut）
 #                      + 14 期 T227 补 ChapterLinkOut / ChapterLinkHistoryItem
+#                      + 15 期 T243 补新链路 8 对（见 PAIRS 末尾）
 
 # 端点 → (后端 schema 名, 前端 TS 接口名)
 PAIRS = [
@@ -161,6 +164,115 @@ PAIRS = [
         "reason",
         "created_at",
     ),
+    # ---- 15 期 T243：新链路（精准比对）的 8 对 ----
+    # 建分析记录的响应（**只回标识字段**，匹配结果要等 scope-run 跑完才有）
+    (
+        "MatchAnalysisOut",
+        "MatchAnalysisCreated",
+        "analysis_id",
+        "status",
+        "baseline_revision_id",
+        "document_id",
+        "document_version_id",
+        "root_chapter_ids",
+        "template_name",
+    ),
+    # 异步启动的响应（**立即返回** task_id，不等匹配完成）
+    ("MatchScopeRunOut", "MatchScopeRunResult", "analysis_id", "task_id", "status"),
+    # 进度（**404 → 前端显示「进度不可用」并停止轮询**，不中断后台匹配）
+    (
+        "MatchProgressOut",
+        "MatchProgress",
+        "task_id",
+        "task_type",
+        "status",
+        "total",
+        "completed",
+        "current_chapter_title",
+        "error_code",
+        "error_message",
+        "started_at",
+        "finished_at",
+    ),
+    # 统计条（**数字全部来自后端**，前端不自己算）
+    (
+        "MatchStatsOut",
+        "MatchStats",
+        "analysis_id",
+        "root_count",
+        "scope_count",
+        "entity_count",
+        "new_count",
+        "changed_count",
+        "affected_count",
+        "low_confidence_count",
+        "discarded_count",
+        "diff_degraded_count",
+        "upstream_truncated",
+        "entity_truncated",
+        "graph_snapshot_missing",
+    ),
+    # 主表行（**只有 changed / affected**——AC-394）
+    (
+        "MatchEntityOut",
+        "MatchEntity",
+        "id",
+        "analysis_id",
+        "root_chapter_id",
+        "root_chapter_title",
+        "entity_type",
+        "entity_name",
+        "matched_target_type",
+        "matched_target_id",
+        "matched_target_name",
+        "category",
+        "impact_level",
+        "confidence",
+        "reasons",
+        "diff_excerpt",
+        "graph_path",
+        "guard_note",
+        "low_confidence",
+        "created_at",
+    ),
+    # 详情抽屉（**继承 MatchEntity**，多 4 个锚定字段）
+    (
+        "MatchEntityDetailOut",
+        "MatchEntityDetail",
+        "baseline_revision_id",
+        "baseline_revision_version",
+        "document_name",
+        "document_version_no",
+    ),
+    # 左树节点（类别角标**只读**，点它不改变勾选状态——AC-371）
+    (
+        "MatchChapterNodeOut",
+        "MatchChapterNode",
+        "id",
+        "title",
+        "level",
+        "children",
+        "is_root",
+        "direction",
+        "hops",
+        "categories",
+    ),
+    # 章节树（**低置信阈值由后端下发**，前端不硬编码 0.70）
+    (
+        "MatchScopeTreeOut",
+        "MatchScopeTree",
+        "analysis_id",
+        "document_id",
+        "document_version_id",
+        "baseline_revision_id",
+        "baseline_revision_version",
+        "document_name",
+        "document_version_no",
+        "root_chapter_ids",
+        "chapters",
+        "stats",
+        "low_confidence_threshold",
+    ),
 ]
 
 # 分页信封的字段（前后端各一份，但字段名固定）
@@ -174,33 +286,44 @@ PAGE_PAIRS = (
 
 
 def backend_fields(schema_name: str) -> set[str]:
-    """从后端 Pydantic schema 里抠出字段名。"""
+    """从后端 Pydantic schema 里抠出字段名（**含继承来的字段**）。
+
+    **必须支持继承**（15 期 T243）：`MatchEntityDetailOut(MatchEntityOut)`
+    只声明 4 个增量字段，不把父类字段算进来的话——
+    「前端多出 18 个字段」会**永远报红**，脚本就废了。
+    """
     source = (ROOT / "app" / "incremental" / "schemas.py").read_text(encoding="utf-8")
-    pattern = re.compile(rf"^class {schema_name}\(BaseModel\):(.*?)(?=^class |\Z)", re.M | re.S)
+    pattern = re.compile(
+        rf"^class {schema_name}\((\w+)\):(.*?)(?=^class |\Z)", re.M | re.S
+    )
     match = pattern.search(source)
     if match is None:
         raise SystemExit(f"[FAIL] 后端找不到 schema：{schema_name}")
-    body = match.group(1)
-    return {
-        field
-        for field in re.findall(r"^\s{4}(\w+)\s*:", body, re.M)
-    }
+    base, body = match.group(1), match.group(2)
+    fields = {field for field in re.findall(r"^\s{4}(\w+)\s*:", body, re.M)}
+    if base != "BaseModel":
+        fields |= backend_fields(base)
+    return fields
 
 
 def frontend_fields(interface_name: str) -> set[str]:
-    """从前端 TS 接口里抠出字段名。"""
+    """从前端 TS 接口里抠出字段名（**含 `extends` 继承来的字段**）。
+
+    **必须支持 `extends`**（15 期 T243）：`MatchEntityDetail extends MatchEntity`
+    同理——不合并父接口字段的话「前端多出 18 个字段」会永远报红。
+    """
     source = (ROOT / "web" / "src" / "api" / "index.ts").read_text(encoding="utf-8")
     pattern = re.compile(
-        rf"^export interface {interface_name} \{{(.*?)^\}}", re.M | re.S
+        rf"^export interface {interface_name} (?:extends (\w+) )?\{{(.*?)^\}}", re.M | re.S
     )
     match = pattern.search(source)
     if match is None:
         raise SystemExit(f"[FAIL] 前端找不到接口：{interface_name}")
-    body = match.group(1)
-    return {
-        field
-        for field in re.findall(r"^\s{2}(\w+)\??\s*:", body, re.M)
-    }
+    extends, body = match.group(1), match.group(2)
+    fields = {field for field in re.findall(r"^\s{2}(\w+)\??\s*:", body, re.M)}
+    if extends:
+        fields |= frontend_fields(extends)
+    return fields
 
 
 def backend_paths() -> set[tuple[str, str]]:
@@ -315,6 +438,18 @@ _CHAPTER_LINK_EDIT = re.compile(
 _CHAPTER_LINK_HISTORY = re.compile(
     r"^/api/projects/\{X\}/documents/\{X\}/versions/\{X\}/links/\{X\}/history$"
 )
+# 15 期 T243：新链路（精准比对）的**分析端点**——挂在 `/incremental/analyses/` 下。
+#
+# **只收「分析端点」这 5 个**，不收建记录端点（`POST /match-analyses`）
+# 与草稿端点（`/new-drafts/*`）：
+# - 建记录端点的路径是 `/incremental/match-analyses`，**不含 `analyses/`**，
+#   用 `analyses/` 判据天然收不到它（前后端都收不到 → 集合比对一致）；
+# - 草稿端点已被 `_IMPACT_PATH_KEYWORDS` 的 `new-drafts` 收走，
+#   重复收会算成两个端点。
+_MATCH_ANALYSIS_PATH = re.compile(
+    r"^/api/projects/\{X\}/incremental/analyses/\{X\}/"
+    r"(scope-run|scope-progress|scope-tree|match-results|match-results/\{X\}|match-results/apply)$"
+)
 
 
 def is_tracked_endpoint(method: str, path: str) -> bool:
@@ -328,6 +463,9 @@ def is_tracked_endpoint(method: str, path: str) -> bool:
     ):
         return True
     normalized = normalize_backend(path)
+    # 15 期 T243：新链路的 5 个分析端点（**方法不限**——有 GET 也有 POST）
+    if _MATCH_ANALYSIS_PATH.match(normalized):
+        return True
     if method == "PATCH":
         return bool(_CHAPTER_LINK_EDIT.match(normalized))
     if method == "GET":
