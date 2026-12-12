@@ -67,6 +67,59 @@
 
 只提交**本次 Task 改动的文件**。工作区里属于其他任务或用户手写的未提交文件（如 `PROGRESS.md`、其他期的 `收官总结.md`）**一律留在工作区**，不混入本提交。
 
+### 1.3 前台验证约定（15 期新增，2026-12-12）
+
+> **为什么单列一节**：T239 的前台验证暴露了三个「写代码时想不到、只有打开页面才看得见」
+> 的问题（rc-tree 勾选冒泡 / 分析前拿不到章节 / 列宽压缩架空硬约束）——
+> **前台验证不是「跑一遍 e2e」，而是「把页面真的打开看一眼」**。
+> 本节把口径写死，避免每个 Task 重新踩。
+
+**三层验证，缺一不可**：
+
+| 层 | 做什么 | 落在哪 |
+|---|---|---|
+| ① **e2e 用例** | 断言写在 `tests/e2e/test_match_analysis_ui.py`（T240 建）/ `test_match_solidify_ui.py`（T242 建） | 随对应 Task 落地 |
+| ② **一次性截图核对** | 用脚本跑完整链路并**逐张看截图**，确认视觉上没有折行 / 错位 / 空白 | `.screenshots/T240/` 等 |
+| ③ **红线专项** | R11（行高 ≤ 40px + `scrollWidth > clientWidth`）、R13（词汇零残留）、R14（两按钮不合并） | 每个 Task 的「实跑核对点」 |
+
+**② 一次性截图核对的执行方式**（T239 已验证可行，照抄）：
+
+```powershell
+# 起 e2e 环境（**必须显式传 DB_DSN**——否则后端读 .env 连开发库）
+.\.venv\Scripts\python.exe var\serve_e2e.py     # 后台起 8001/5174 并保活
+.\.venv\Scripts\python.exe scripts\dev_check.py --expect-db e2e   # 断言连的是 e2e 库
+# 跑一次性核对脚本 → 截图落 .screenshots/<任务号>/
+.\.venv\Scripts\python.exe var\verify_t2XX_ui.py
+# 收尾：清 e2e 造数 + 停服务
+```
+
+> ⚠️ **`serve_e2e.py` 要「起完保活」**：子进程在父进程退出后会被一起收掉，
+> 上线前用 `Start-Process`（PowerShell）传不进 `DB_DSN`，后端会读 `.env` 的开发库——
+> **前端看着是通的，数据却写错库**（`scripts/dev_check.py --expect-db e2e` 就是查这个）。
+
+> 📌 **`var/serve_e2e.py` 与 `var/verify_t2XX_ui.py` 是 gitignored 的一次性工具**
+> （`var/*` 在 `.gitignore` 里），**不进版本库**——它们是「执行时手上用的」，
+> 不是交付物。**持久证据是两样**：
+> ① `tests/e2e/test_match_*.py` 里的断言（**入库**）；
+> ② e2e 的 `shot` 夹具落盘的截图（`.screenshots/<任务号>/`，文件名含 AC 编号）。
+> 一次性脚本只补「e2e 还没覆盖到的视觉核对」，**能写成 e2e 的必须写成 e2e**。
+
+**每个 Task 的「实跑核对点」必须显式写出三件事**：
+
+| 项 | 写法示例 |
+|---|---|
+| **前台路径** | `登录 admin → 项目详情 → 精准比对 Tab → 点判定理由 → 抽屉四段都在` |
+| **截图落哪** | `.screenshots/T240/`（**文件名含 AC 编号**） |
+| **断言哪几处** | 写清「看什么」——「抽屉四段都在」太笼统，要写「四段的 testid 逐个可见 + ②段在降级场景显示提示而非空白」 |
+
+**造数登记**（`验证约定` §4.6 铁律一）：造完隔离数据**立即**登记项目 ID / 分析 ID / 用途，
+并明确告知用户「这几条是我造的，请勿同时操作」。
+
+**收尾清场**：`cleanup_e2e_data` **清不掉 `incremental_match_results`**——
+它用 `FOREIGN_KEY_CHECKS=0` 删 `incremental_analyses`，CASCADE 在这个状态下**不生效**
+（与 13 期草稿表同坑）。**T242 会把这条 DELETE 加进清理清单**；在 T242 之前，
+每次前台验证后要手动清一次孤儿行。
+
 ---
 
 ## 2. 任务拆分
@@ -479,6 +532,27 @@ cd web; npm run build; npm run lint; cd ..
   用 `scope-tree` 会死循环：要选章节 → 先分析 → 才能看章节）；
 - **页面能载入历史分析**（按 `template_name` 过滤），否则每次打开都是空白页。
 
+**🖥 前台验证（必做，§1.3 三层 — 本节是 T239 实跑后回填的模板）**：
+
+| 层 | 内容 |
+|---|---|
+| ① e2e 用例 | 本 Task 只建页面骨架，e2e 在 T240 建（`test_match_analysis_ui.py`）；本 Task 的核对走 ② |
+| ② 一次性截图核对 | `var/verify_t239_ui.py` → `.screenshots/T239/`（**已实跑，22 项断言全过**） |
+| ③ 红线专项 | **R11**（理由 `scrollWidth 716 > clientWidth 240` + 行高 22px）/ **R13**（词汇零出现）/ **R10**（零新增 npm 依赖） |
+
+**② 已核对的具体几处（实测值，作为后续 Task 的模板）**：
+
+| 看什么 | 实测 |
+|---|---|
+| 顶层 Tab | **9** 个（并列新增「精准比对」） |
+| 分析前左树 | 已列**全部 6 章**（不是等分析完才有） |
+| 基线快照 | **必须用户选**，不自动取最新 |
+| 主表类别 | 只有 **{变更, 受影响}**，无「新增」（AC-394） |
+| 判定理由 | `scrollWidth 716 > clientWidth 240`、**行高 22px ≤ 40**（R11） |
+| 类别角标 | 点击后勾选数 **6 → 6 不变**（AC-371） |
+| 搜索 / 全选 / 反选 / 清空 | 6 → 4 / 6 / 0 / 0 |
+| 词汇 | 「评审回写」「评审通过」**零出现**（R13） |
+
 **红线自检**：R3 / R10 / R13。
 
 ---
@@ -512,6 +586,38 @@ cd web; npm run build; npm run lint; cd ..
 - **AC-397**：四段**都在**（逐段断言 testid 可见）；
 - 降级场景：diff 降级时②段显示降级提示而非空白；
 - **进度轮询**：能看到进度条；404 后停止轮询且匹配**仍在后台跑完**。
+
+**🖥 前台验证（必做，§1.3 三层）**：
+
+| 层 | 内容 |
+|---|---|
+| ① e2e 用例 | `tests/e2e/test_match_analysis_ui.py` **新建**：AC-396（点理由开抽屉 + 无 Popover）/ AC-397（四段逐个可见）/ 降级场景 / 进度 404 后停轮询 |
+| ② 一次性截图核对 | `var/verify_t240_ui.py` → `.screenshots/T240/`（**文件名含 AC 编号**） |
+| ③ 红线专项 | **R11**（抽屉打开前后主表**行高仍 ≤ 40px**）、**R13**（抽屉内零「评审回写」） |
+
+**前台路径（② 的操作序列）**：
+
+```
+登录 admin → 项目详情 → 精准比对 Tab → 点主表某行的「判定理由」文字
+  → 抽屉打开（match-trace-drawer）
+  → 逐段确认 ①判定摘要 ②证据 ③上下文 ④传导链路 四段都在
+  → 切到一条「diff 降级」的行 → ②段显示降级提示（不是空白）
+  → 关闭抽屉 → 点【开始分析】→ 进度条出现（match-progress）
+  → 截图
+```
+
+**② 要看的具体几处**（不是「看起来正常」就过）：
+
+| 看什么 | 判据 |
+|---|---|
+| 抽屉四段 | `match-trace-section-{summary,evidence,context,path}` **逐个**可见 |
+| ②段降级 | 降级行打开后 ②段有**降级提示文案**，**不是空白** |
+| ④段链路 | 章节名链**可读**（不是裸 id）；断链时降级 `章节 #id` |
+| 判定理由 | 主表行高 **≤ 40px**（R11），抽屉打开后**仍然** ≤ 40px |
+| Popover | 点理由后**不出现**悬浮层（`.ant-popover` 零可见） |
+| 进度 | 跑分析时进度条可见；404 后**进度不可用**文案出现且匹配**仍在后台跑完** |
+
+**造数登记**：造完立即登记项目 ID / 分析 ID / 用途，并告知用户「这几条是我造的，请勿同时操作」。
 
 **红线自检**：R11 / R13。
 
@@ -551,6 +657,42 @@ cd web; npm run build; npm run lint; cd ..
 - **`git diff web/src/pages/ProjectIncrementalTab.tsx` 只含两处过滤**（R4）；
 - **「评审回写」零出现**（R13）。
 
+**🖥 前台验证（必做，§1.3 三层）**：
+
+| 层 | 内容 |
+|---|---|
+| ① e2e 用例 | `tests/e2e/test_match_analysis_ui.py` **改**：三大 Tab 切换 + Tab ② 按钮文案逐字 + Tab ③ 丢弃码 + AC-398（旧页面看不到新链路记录）+ 模板下拉过滤 |
+| ② 一次性截图核对 | `var/verify_t241_ui.py` → `.screenshots/T241/` |
+| ③ 红线专项 | **R14**（`match-apply-btn` 与 `match-adopt-btn` **同时存在**且 testid 不同）、**R4**（`git diff ProjectIncrementalTab.tsx` 只含两处 `filter`）、**R13** |
+
+**前台路径（② 的操作序列）**：
+
+```
+登录 admin → 项目详情 → 精准比对 Tab
+  → 切到 Tab ②（match-tab-drafts）→ 看到新增实体队列
+  → 行内编辑草稿名 / 描述 / 归属章节 → 保存后列表即时刷新
+  → 勾选一行 → 点【采纳并写入基线 (N)】→ 提示生效条数 → 草稿状态变「已采纳」
+  → 切到 Tab ③（match-tab-discarded）→ 看到逐条丢弃明细（丢弃码 + 目标名 + 原因）
+  → 切回 Tab ①（match-tab-entities）→ 【应用变更 (N)】仍在（**两个按钮不合并**，R14）
+  → 切到旧「增量分析」Tab → 分析记录列表里看不到新链路记录
+  → 旧页面的「模板」下拉 → 看不到 `增量分析·匹配助手·防呆`
+  → 截图
+```
+
+**② 要看的具体几处**：
+
+| 看什么 | 判据 |
+|---|---|
+| Tab 切换 | 三个 Tab 的 testid **各自独立**、内容区随之切换 |
+| Tab ② 按钮文案 | **逐字**是 `采纳并写入基线 (N)`（不是「采纳」「应用」） |
+| Tab ② 行内编辑 | 改名 / 改描述 / 改归属章节后**列表即时刷新**（不刷新页面） |
+| 采纳结果 | 提示生效条数；草稿状态变「已采纳」；**基线里出现新实体** |
+| Tab ③ | **每条**都有丢弃码 + 目标名 + 原因（不是只有条数） |
+| R14 | 主表【应用变更 (N)】与 Tab ②【采纳并写入基线 (N)】**同时可见** |
+| 旧页面过滤 | 分析记录列表**看不到**新链路记录；模板下拉**看不到**匹配模板 |
+
+**造数登记**：造完立即登记项目 ID / 草稿 ID / 用途，并告知用户「这几条是我造的，请勿同时操作」。
+
 **红线自检**：R4（只加 2 处过滤）、R13、R14。
 
 ---
@@ -582,6 +724,39 @@ cd web; npm run build; npm run lint; cd ..
 - **变异测试**（必做）：把断言改成恒真 → 用例**必须变红**（如把"按钮文案是 应用变更"改成"按钮存在"）；
 - **必须断言三类清单非空**（防"mock 无 MATCH 分支"的假绿）；
 - **造数登记**：造完数据**立即登记**项目 ID / 用户名 / 用途，并告知用户「这几条是我造的，请勿同时操作」。
+
+**🖥 前台验证（必做，§1.3 三层）**：
+
+| 层 | 内容 |
+|---|---|
+| ① e2e 用例（**本 Task 是 e2e 的收口**） | `test_match_analysis_ui.py` + `test_match_solidify_ui.py` **补全断言**：AC-368~371 / AC-394~398 / 固化全链路 / 409 冲突 |
+| ② 一次性截图核对 | `var/verify_t242_ui.py` → `.screenshots/T242/`（**两张固化截图**：应用变更前后、409 提示） |
+| ③ 红线专项 | **R11**（行高 + 理由截断）/ **R13**（词汇）/ **R14**（两按钮不合并）/ **R7**（零 `DELETE FROM`） |
+
+**前台路径（② 的操作序列）**：
+
+```
+登录 admin → 项目详情 → 精准比对 Tab → 勾选两行 changed/affected
+  → 点【应用变更 (2)】→ 提示「已应用 2 条变更」→ **刷新页面** → 标签仍在（持久化）
+  → 再点一次【应用变更】→ **409 提示「本批未写入任何标签」** → 截图
+  → 切到 Tab ② → 采纳一条草稿 → 基线里出现新实体 → 草稿变「已采纳」→ 截图
+  → 切到旧「增量分析」Tab → 分析记录列表里看不到新链路记录 → 截图
+```
+
+**② 要看的具体几处**：
+
+| 看什么 | 判据 |
+|---|---|
+| 固化生效 | 提示条数正确；**刷新后**标签仍在（不是只在内存里） |
+| 409 提示 | 文案**明确说「本批未写入任何标签」**（spec §6.3 逐字），不是通用报错 |
+| Tab ② 采纳 | 基线里出现新实体；草稿状态 `adopted`；**可刷新验证** |
+| 旧页面过滤 | 分析记录列表**看不到**新链路记录（而 `GET /analyses` 接口仍含它） |
+| 三类清单非空 | changed / affected / new **都有行**（防「mock 无 MATCH 分支」的假绿） |
+
+**清场（**本 Task 的重点**）**：`cleanup_e2e_data` 必须加 `DELETE FROM incremental_match_results`
+（**在删 `incremental_analyses` 之前**）——`FOREIGN_KEY_CHECKS=0` 下 CASCADE 不生效，
+不加就会留孤儿行（**T239 前台验证实测留了 90 行孤儿**）。加完跑一次全量 e2e，
+结束后 `SELECT COUNT(*) FROM incremental_match_results` 应为 **0**。
 
 **红线自检**：R5（既有 e2e 零改动）、R11。
 
@@ -621,6 +796,27 @@ cd web; npm run build; npm run lint; cd ..
 - `alembic heads` = **`0037`**；
 - **变异测试**（必做，契约脚本）：把前端某个新接口的字段删掉 → 脚本**必须报红**（§3.7 铁律三）。
 
+**🖥 前台验证（必做，§1.3 三层）**：
+
+| 层 | 内容 |
+|---|---|
+| ① e2e 用例 | **全量跑** `run_e2e.py`（不带 `-k`）：新链路用例全绿 + **2 条存量红仍是那 2 条**（不新增） |
+| ② 一次性截图核对 | `var/verify_t242_ui.py` 复跑一遍（确认收官时页面仍正常）+ `.screenshots/T243/` |
+| ③ 红线专项 | **R11 / R13 / R14** + 契约脚本变异测试 |
+
+**② 要看的具体几处**：
+
+| 看什么 | 判据 |
+|---|---|
+| 存量红 | e2e 全量只有**那 2 条**失败（`ac_33_34_archived` / `ac_31_lifecycle`），**不新增** |
+| 契约脚本 | `EXPECTED_ENDPOINTS` 从 10 → **15**（新链路 5 个端点进检查范围），脚本**报绿** |
+| 契约变异测试 | 删掉前端某个新接口的字段 → 脚本**必须报红**（§3.7 铁律三） |
+| 页面 | 复跑截图确认收官时新页面**仍能打开、仍能跑通** |
+| 迁移 | `alembic heads` = 0037；`check_migration.py --table incremental_match_results` 零漂移 |
+
+> **收官总结**（`specs/15-incremental-analysis-refactor/收官总结.md`）里要**附上前台核对结论**
+> ——与 `specs/前台核对记录.md` 的既有格式一致（AC 逐条 + 通过/未覆盖）。
+
 **红线自检**：全部 20 条。
 
 ---
@@ -657,6 +853,49 @@ cd web; npm run build; npm run lint; cd ..
 - 后端**零改动**（本 Task 只动前端 + e2e）。
 
 > **本 Task 是唯一的例外**：它会破坏既有 e2e 断言，属**预期**（旧轨下线）。所有断言改动**必须逐条说明原因**，不得静默删用例。
+
+**🖥 前台验证（必做，§1.3 三层）**：
+
+| 层 | 内容 |
+|---|---|
+| ① e2e 用例 | **全量跑** `run_e2e.py`：迁移后的用例全绿；**条数不减少**（旧用例已迁移，不是删除） |
+| ② 一次性截图核对 | `var/verify_t244_ui.py` → `.screenshots/T244/`（**退役前 / 退役后对照**） |
+| ③ 红线专项 | **R3 解除**（旧组件删除）、**R13**、**R14**；确认**没有功能丢失** |
+
+**前台路径（② 的操作序列）**：
+
+```
+【退役前】登录 admin → 项目详情 → 旧「增量分析」Tab
+  → 截图（记录退役前旧入口长什么样）
+【退役后】登录 admin → 项目详情
+  → 顶层 Tab **不再有**「增量分析」（只有「精准比对」）→ 截图
+  → 进「精准比对」→ 逐条核对：旧轨的每个能力在新链路**都有对应入口**
+      · 分析记录列表 → 新一代「分析记录」/ 自动载入最近一次
+      · 结论表 → 主表（changed/affected）
+      · 变更波及分析 → 主表传导链路（只读，抽屉④段）
+      · 草稿区 → Tab ②
+      · 评审回写 → 【应用变更】
+      · 结清 → ⋯ 更多 / 结清本轮变更
+  → 截图对照表（旧入口 → 新入口）
+```
+
+**② 要看的具体几处**：
+
+| 看什么 | 判据 |
+|---|---|
+| 旧入口消失 | 顶层 Tab 从 **9 个变 8 个**；「增量分析」Tab 不存在 |
+| 新入口可用 | 「精准比对」Tab 能打开、能跑通全链路（不是只剩空壳） |
+| **功能无丢失** | 旧轨 6 项能力（见上）在新链路**逐条有对应入口**——这是本 Task 的核心判据 |
+| 失效 testid 清理 | 前端 `grep` 旧 testid（`incremental-analysis-table` 等）**零命中**（除迁移后的新组件） |
+| 死代码清理 | 旧组件的 import / 路由引用**零残留** |
+
+> ⚠️ **「功能无丢失」是硬判据**：退役不是「删掉就算完」——必须**逐条**证明
+> 旧轨的每个能力在新链路都有对应入口。**做不到的功能不许静默删除**，
+> 要么在新链路补上，要么在收官总结里**显式登记为已知缺失并说明原因**。
+
+**造数登记**：造完立即登记项目 ID / 用途，并告知用户「这几条是我造的，请勿同时操作」。
+
+**红线自检**：R3（解除）/ R13 / R14。
 
 ---
 
@@ -728,6 +967,10 @@ T230（迁移 0037 + 扩 CHECK + 播种模板）
 ## 5. 验证记录
 
 > 做完一个 Task 填一行。**命令 + 真实数字**，不写"应该没问题"。
+>
+> **T240 起，每行必须含「前台」部分**（§1.3 三层）：① e2e 用例结果 ② 一次性截图核对
+> （路径 + 逐张看过的结论）③ 红线专项（R11 / R13 / R14 等）的实测值。
+> 只写「e2e 通过」不算——**必须写清截图落哪、看了哪几处、看到了什么**。
 
 | Task | 命令 | 真实结果 | 日期 |
 |---|---|---|---|
@@ -742,11 +985,11 @@ T230（迁移 0037 + 扩 CHECK + 播种模板）
 | T237 | `pytest tests/incremental/test_match_api.py -k apply -v` + `pytest tests/incremental/test_match_drafts.py -v` | **16 passed**（apply 11 + drafts 5）；**AC-388**：勾选 `changed` → `baseline_labels` 有 `changed` 生效标签**且** `incremental_labels` 有映射行（断言 `baseline_label_id` 对齐）；**AC-389**：`affected` 同理；**AC-390**：重复固化 → **409 `DUPLICATE_LABEL`** 且标签数不变；**整批原子**：`[已写过的一条, 新一条]` → 抛 `DuplicateLabel` 后模拟请求边界 `rollback()` → 新目标**标签与映射都为 0**；**400 四类**：`label_type='new'`、目标不在本次结果、类别与标签不一致、空 items（全部 `INVALID_IMPACT_REVIEW`，既有码）；**skipped_missing**：目标归档 → `reviewed_count=0 / skipped_missing=1` 不报错；**权限**：普通成员 200、访客 403 `GUEST_NOT_ALLOWED`、非成员 403 `NOT_PROJECT_MEMBER`；**草稿**：Mock 默认 null → 每条新增结果一行 `pending`/`label_type='new'`、继承 `document_id`/`document_version_id`、结果行 `draft_id` 回填草稿 id、`materialize_new_drafts` 幂等（再调返回 0）、`changed` 行**不产草稿**。**变异测试 3 处**：① `write_labels` 不写映射行 → **`test_ac_388_*` 变红**（映射缺失）；② 不调用 `materialize_new_drafts` → **3 条草稿用例变红**；③ 去掉类别一致性校验 → **`test_apply_rejects_category_mismatch` 变红**（200≠400）；三处恢复后 **47 passed** 转绿。**增量模块全量**：**1111 passed / 0 failures**。**后端全量**：**2581 passed / 111 deselected / 0 failures / 0 errors**（T236 的 2564 → **+17**，等于新增用例数）。**红线自检**：**R8 通过**——`service.py` 新代码**零 `BaselineLabel(` 直接插入**，全部走 `impact.review_entities`（`resolve_revision` + `write_labels` + 审计）；**R17 通过**——`git diff app/common/errors.py` 为空（400/409 全复用既有码）；**R7 通过**——零 `DELETE FROM`；**R12 通过**——4 个代码文件 + tasks.md | 2026-12-11 |
 | T238 | `pytest tests/incremental/test_match_api.py -k "ac_391 or ac_392 or draft_list or ac_393 or adopt_" -v` | **6 passed**；**AC-391**：采纳 → 新建 `baseline_functions`（`source_method='incremental_new'`）+ `baseline_labels` 写 `new` + 草稿 `adopted` + `adopted_entity_id` 回指新实体；**AC-392**：缺父级 → **400 `ADOPT_TARGET_INVALID`**、实体数不变、草稿仍 `pending`；**Tab ② 列表复用**：`GET /analyses/{id}/new-drafts?status=pending` 返回该草稿（**零新增后端**）；**AC-393**：`apply` 与 `adopt` 是**两个独立端点**（OpenAPI 路径集合断言）；**权限**：访客 403 `GUEST_NOT_ALLOWED`；**重复采纳** → 409（既有码 `NEW_DRAFT_NOT_EDITABLE`，以既有实现为准）；**变异测试 1 处**：`_write_new_label` 短路（模拟「自建实体但不写 new 标签」）→ **`test_ac_391_*` 变红**（`0 == 1`），恢复后转绿。**增量模块全量**：**1117 passed / 0 failures**。**后端全量**：**2587 passed / 111 deselected / 0 failures / 0 errors**（T237 的 2581 → **+6**）。**红线自检**：**R8 通过**——采纳走既有 `adopt_draft`，后端**零改动**；**R2 通过**——`impact_router.py` / `new_drafts.py` 零 diff；**R14 通过**——两个固化通道端点独立；**R7 通过**——零 `DELETE FROM` | 2026-12-11 |
 | T239 | `pytest tests/incremental/test_match_read_api.py -v` + `npm run build` + `npm run lint` + 前台截图验证 | **19 passed**（读端点）；**前端 build 零 TS 报错**、**lint 36 warnings / 0 errors**（= 基线，零新增）；**前台验证 22 项断言全过**（`.screenshots/T239/`）：顶层 Tab **9** 个 / 「精准比对」可进 / 顶部按钮链齐（开始分析 + 导出 CSV + ⋯更多 + 基线快照 + 文档版本）/ 分析前左树已列**全部 6 章** / 基线快照**必须用户选**（不自动取最新）/ 统计条 + **一条**提示条 / 主表 **8 列** / 主表类别**只有 {变更, 受影响}**（无「新增」）/ 判定理由 `scrollWidth 716 > clientWidth 240` **单行截断**且**行高 22px ≤ 40** / 类别角标点击**勾选数 6 → 6 不变**（AC-371）/ 应用变更按钮文案 `应用变更 (1)` / 搜索「登录」→ 6 章剩 4 章 / 全选 6、反选 0、清空 0 / 「评审回写」「评审通过」**零出现**（R13）；**后端全量**：**2606 passed / 111 deselected / 0 failures / 0 errors**（T238 的 2587 → **+19**，等于新增用例数）；**e2e 全量**：**109 passed / 2 failed**（2 条是**存量红**——`test_projects_ui::ac_33_34_archived` 与 `test_smoke::ac_31_lifecycle`，把本次改动 stash 后**同样失败**，与本期无关）；**增量模块全量**：**1136 passed / 0 failures**（1117 → +19）；**变异测试 5 处**全部先红后绿（M1 主表混入 new / M2 详情 404 被吞 / M3 类别聚合恒空 / M4 阈值硬编码 / M5 图快照缺失不降级）。**红线自检**：**R3 通过**（5 个旧前端组件 `git diff --stat` 为空）；**R10 通过**（`git diff web/package.json` 为空）；**R13 通过**（新代码「评审回写」零命中，命中全是既有行）；**R2 / R1 通过**（既有端点与既有 4 张结果表零改动）；**R7 通过**（零 `DELETE FROM`）；**R12 通过**（拆成 3 个提交：4 + 4 + 7 文件，其中 7 个是「1 个新组件 + 1 个页面挂载 + 5 个既有 e2e 清单」这一组不可分） | 2026-12-12 |
-| T240 | `npm run build` + `run_e2e.py -k match_analysis` | | |
-| T241 | `npm run build` + `run_e2e.py -k match_analysis` | | |
-| T242 | `run_e2e.py -k match` | | |
-| T243 | `check_frontend_contract.py` + 全量 pytest + e2e 全量 + build + lint + `alembic heads` | | |
-| T244 | 全量 pytest + e2e 全量 | | |
+| T240 | ① `pytest tests/e2e -m e2e -k match_analysis`（**新建** `test_match_analysis_ui.py`）② `var/verify_t240_ui.py` → `.screenshots/T240/` ③ `npm run build` + `npm run lint` | **待填**（必含：抽屉四段 `match-trace-section-{summary,evidence,context,path}` 逐个可见 / ②段降级显示提示非空白 / ④段章节名链可读 / 点理由**无 Popover** / 抽屉打开后主表**行高仍 ≤ 40px**（R11）/ 进度条可见 + 404 后停轮询 / 「评审回写」零出现（R13）） | |
+| T241 | ① `pytest tests/e2e -m e2e -k match_analysis`（**改**）② `var/verify_t241_ui.py` → `.screenshots/T241/` ③ `npm run build` + `npm run lint` | **待填**（必含：三 Tab testid 独立 / Tab ② 按钮文案**逐字** `采纳并写入基线 (N)` / Tab ② 行内编辑即时刷新 / 采纳后基线出现新实体且可刷新验证 / Tab ③ 每条有丢弃码 + 目标名 + 原因 / **两按钮同时可见**（R14）/ 旧页面列表与模板下拉都看不到新链路（AC-398 + 偏差 #1）/ `git diff ProjectIncrementalTab.tsx` 只含两处 filter（R4）） | |
+| T242 | ① `scripts\run_e2e.py -k match`（**全链路 e2e 收口**）② `var/verify_t242_ui.py` → `.screenshots/T242/` ③ 变异测试 + 清场核对 | **待填**（必含：固化后**刷新仍在**（持久化）/ 重复点【应用变更】→ 409 且提示**「本批未写入任何标签」**（逐字）/ Tab ② 采纳后新实体出现在基线 / 旧页面过滤 / **三类清单非空** / 变异测试改坏断言必须变红 / 清场后 `SELECT COUNT(*) FROM incremental_match_results` = **0**） | |
+| T243 | ① `scripts\run_e2e.py`（**全量**，不带 `-k`）② `var/verify_t242_ui.py` 复跑 + `.screenshots/T243/` ③ `check_frontend_contract.py` + 契约变异测试 + 全量 pytest + build + lint + `alembic heads` | **待填**（必含：e2e 全量**只有那 2 条存量红**不新增 / `EXPECTED_ENDPOINTS` 10 → **15** 且脚本报绿 / 契约变异测试删字段必须报红 / 后端全量 failures=0 errors=0 条数只增不减 / build 零报错 lint 不新增 warning / `alembic heads`=0037 / `check_migration.py --table incremental_match_results` 零漂移） | |
+| T244 | ① `scripts\run_e2e.py`（**全量**，迁移后用例全绿）② `var/verify_t244_ui.py` → `.screenshots/T244/`（退役前后对照）③ `npm run build` + `npm run lint` + 死代码 grep | **待填**（必含：顶层 Tab **9 → 8**、「增量分析」不存在 / 新「精准比对」能跑通全链路 / **旧轨 6 项能力逐条有对应入口**（功能无丢失，做不到的必须显式登记）/ 旧 testid 与 import **零残留** / e2e 条数不减少 / 后端零改动） | |
 
 ---
 
@@ -790,3 +1033,4 @@ T230（迁移 0037 + 扩 CHECK + 播种模板）
 | 32 | T239 | **页面自动载入「最近一次新链路分析」**（按 `template_name` 过滤） | spec §5.4 只规定旧页面要过滤掉新链路记录，**没规定新页面怎么进**。若不自动载入，用户每次打开新页面都是空白（历史结果看不到），只能靠「分析前勾选 + 跑一次」才能看到数据。实现按 `template_name === '增量分析·匹配助手·防呆'` 过滤 `GET /analyses`（**名称是稳定契约，不按 id**——同 §5.4 的口径），取最近一条载入。**后端零改动** |
 | 33 | T239 | **类别角标必须 `stopPropagation`**（AC-371 的实现细节） | rc-tree 把**勾选处理挂在标题容器上**（`TreeNode.js` 的 `onSelectorClick` 绑在 `.ant-tree-title`），所以点标题里的任何元素——包括**只读的类别角标**——都会冒泡到容器把复选框切掉。实测：点角标后勾选数 **6 → 4**，直接违反 AC-371「类别角标**只读**，点击不改变勾选状态」。实现：角标与徽标上 `stopPropagation`（**只挡角标，不挡标题**——点标题 = 单选是另一个手势）。修复后实测 **6 → 6** |
 | 34 | T239 | **主表加 `scroll.x` 固定总宽**；「影响等级」列宽 90 → 110 | ① 列宽自适应压缩会让「实体名称」「匹配到的基线」折行、行高失控，而「判定理由」列必须**恰好 260px**（spec §3.9 第 1 条）——压缩等于把这条约束架空。② 「影响等级」四字 + 排序图标放不进 90px，表头**折成两行**（截图可见）。两处都是**视觉缺陷**，前台截图核对时发现 |
+| 35 | T239 ~ T244 | **tasks.md 新增 §1.3「前台验证约定」**，并给 T239~T244 每个 Task 补「🖥 前台验证」三层块（e2e 用例 / 一次性截图核对 / 红线专项）+ 逐条前台路径 | **原 tasks.md 只写「验证命令」(`npm run build` / `run_e2e.py`)，没有「打开页面逐张看截图」这一步**。T239 实跑暴露了 3 个「写代码时想不到、只有打开页面才看见」的问题（rc-tree 勾选冒泡 → 点角标改变勾选 / 分析前拿不到章节 → 空树 / 列宽压缩 → 表头折两行）。**只跑 e2e 会全绿，但页面是坏的**。故把「一次性截图核对」固化为必做项，且要求 §5 验证记录**逐条写清截图落哪、看了哪几处、看到了什么**（只写「e2e 通过」不算）|
