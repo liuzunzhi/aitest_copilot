@@ -26,6 +26,20 @@ interface Props {
 }
 
 /**
+ * 主表垂直内边距的**局部覆盖**（R11：行高 ≤ 40px）。
+ *
+ * `size="small"` 的单元格上下各 8px，叠加「操作」列的 small 按钮（24px）
+ * 后整行是 41px——刚好越过红线。把上下内边距收到 4px 后行高 33px，
+ * 且只作用于本表（类名限定），不影响其它表格。
+ */
+const COMPACT_ROW_CSS = `
+.match-entity-table .ant-table-tbody > tr > td {
+  padding-top: 4px !important;
+  padding-bottom: 4px !important;
+}
+`
+
+/**
  * 判定理由列的**固定宽度**（spec §3.9 第 1 条）。
  *
  * **列宽不允许自适应撑开**：自适应 = 行高不可控 = 表格高度乱跳。
@@ -222,21 +236,25 @@ export default function MatchEntityTable({
   ]
 
   return (
-    <Table<MatchEntity>
-      rowKey="id"
-      columns={columns}
-      dataSource={rows}
-      loading={loading}
-      rowSelection={rowSelection}
-      pagination={false}
-      size="small"
-      // **列宽固定 + 横向滚动**，不让表格自己压缩列宽：
-      // 压缩会让「实体名称」「匹配到的基线」折行，行高失控；
-      // 而「判定理由」列必须**恰好 260px**（spec §3.9 第 1 条），
-      // 压缩列宽等于把「判定理由不撑爆行高」这条约束架空。
-      scroll={{ x: TABLE_TOTAL_WIDTH }}
-      locale={{ emptyText: '还没有匹配结果' }}
-      data-testid="match-entity-table"
-    />
+    <>
+      <style>{COMPACT_ROW_CSS}</style>
+      <Table<MatchEntity>
+        rowKey="id"
+        className="match-entity-table"
+        columns={columns}
+        dataSource={rows}
+        loading={loading}
+        rowSelection={rowSelection}
+        pagination={false}
+        size="small"
+        // **列宽固定 + 横向滚动**，不让表格自己压缩列宽：
+        // 压缩会让「实体名称」「匹配到的基线」折行，行高失控；
+        // 而「判定理由」列必须**恰好 260px**（spec §3.9 第 1 条），
+        // 压缩列宽等于把「判定理由不撑爆行高」这条约束架空。
+        scroll={{ x: TABLE_TOTAL_WIDTH }}
+        locale={{ emptyText: '还没有匹配结果' }}
+        data-testid="match-entity-table"
+      />
+    </>
   )
 }

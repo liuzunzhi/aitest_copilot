@@ -134,6 +134,154 @@ export function csvCell(value: string | number | null | undefined): string {
   return normalized
 }
 
+/* ------------------------------------------------------------ 详情抽屉（T240） */
+
+/**
+ * 行级差异的一处（`diff_excerpt.hunks[]`）。
+ *
+ * **字段全部可选**：`diff_excerpt` 是后端序列化后的 JSON 字符串，
+ * 老数据 / 手工造数可能缺字段——缺了就按空处理，不让抽屉整块崩掉。
+ */
+export interface MatchDiffHunk {
+  kind: string
+  lines?: string[]
+  old_start?: number
+  new_start?: number
+  old_count?: number
+  new_count?: number
+}
+
+/** 降级路径下的段级差异（`diff_excerpt.segments[]`）。 */
+export interface MatchDiffSegment {
+  kind: string
+  old_segment?: string
+  new_segment?: string
+  old_index?: number
+  new_index?: number
+}
+
+/** `diff_excerpt` 反序列化后的证据段（详情抽屉 ②）。 */
+export interface MatchDiffExcerpt {
+  /** `available`（定位得到基线侧正文）/ `unavailable`（定位不到）。 */
+  diff_source: string
+  unavailable_reason: string | null
+  hunks: MatchDiffHunk[]
+  segments: MatchDiffSegment[]
+  degraded: boolean
+  degraded_reason: string | null
+  old_line_count: number
+  new_line_count: number
+  added_count: number
+  removed_count: number
+  summary: string
+}
+
+/** 定位不到基线侧正文的原因 → 中文（AC-387 的三个原因）。 */
+export const MATCH_DIFF_UNAVAILABLE_LABEL: Record<string, string> = {
+  no_source_version: '基线实体没有来源版本（手工创建），无法定位旧正文',
+  no_source_chapter: '基线实体没有来源章节，无法定位旧正文',
+  baseline_chapter_missing: '基线侧章节正文已不存在，无法比对',
+}
+
+/** 降级原因 → 中文（spec §3.7）。 */
+export const MATCH_DEGRADED_REASON_LABEL: Record<string, string> = {
+  text_too_long: '正文超过阈值，已降级为段落比对',
+}
+
+/**
+ * L2 护栏留痕码 → 中文（`guard_note` 用 `;` 连接多个码）。
+ *
+ * **文案只说事实**：低置信不是丢弃，是「标记待人工确认」。
+ */
+export const MATCH_GUARD_NOTE_LABEL: Record<string, string> = {
+  forced_modify_by_constraint_keyword:
+    '约束词护栏：参数 / 阈值类实体强制改判为「变更」',
+  MATCH_LOW_CONFIDENCE: '低置信：低于阈值，仅标记待人工确认，不自动写入基线',
+}
+
+/**
+ * 把 `guard_note` 拆成逐条留痕。
+ *
+ * **原样保留未知码**：将来后端加新码时，前端显示裸码也比「什么都不显示」好
+ * ——静默丢弃留痕等于把「为什么被改判」的证据抹掉。
+ */
+export function splitGuardNotes(
+  note: string | null | undefined,
+): { code: string; label: string }[] {
+  if (!note) return []
+  return note
+    .split(';')
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .map((code) => ({ code, label: MATCH_GUARD_NOTE_LABEL[code] ?? code }))
+}
+
+/**
+ * 解析 `diff_excerpt`（存的是 JSON 字符串，schema 见 anchor.build_diff_excerpt）。
+ *
+ * **解析失败返回 `null` 而不是抛错**：这是展示层，一条坏数据不该让抽屉白屏。
+ */
+export function parseDiffExcerpt(
+  raw: string | null | undefined,
+): MatchDiffExcerpt | null {
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    if (!parsed || typeof parsed !== 'object') return null
+    return {
+      diff_source: parsed.diff_source === 'unavailable' ? 'unavailable' : 'available',
+      unavailable_reason:
+        typeof parsed.unavailable_reason === 'string'
+          ? parsed.unavailable_reason
+          : null,
+      hunks: Array.isArray(parsed.hunks) ? (parsed.hunks as MatchDiffHunk[]) : [],
+      segments: Array.isArray(parsed.segments)
+        ? (parsed.segments as MatchDiffSegment[])
+        : [],
+      degraded: parsed.degraded === true,
+      degraded_reason:
+        typeof parsed.degraded_reason === 'string' ? parsed.degraded_reason : null,
+      old_line_count: Number(parsed.old_line_count ?? 0),
+      new_line_count: Number(parsed.new_line_count ?? 0),
+      added_count: Number(parsed.added_count ?? 0),
+      removed_count: Number(parsed.removed_count ?? 0),
+      summary: typeof parsed.summary === 'string' ? parsed.summary : '',
+    }
+  } catch {
+    return null
+  }
+}
+
+/** 传导链路的一跳（章节 id → 可读标题）。 */
+export interface MatchChainHop {
+  id: number
+  title: string
+  /** 标题查不到 → 降级成 `章节 #id`（裸 id 另放 tooltip）。 */
+  fallback: boolean
+}
+
+/**
+ * `graph_path`（只存章节 id，spec §4.1）→ 可读章节名链。
+ *
+ * **断链时降级**：章节改名 / 删除后标题查不到，显示 `章节 #id`
+ * （裸 id 不作主文案，但要能排障——调用方把它放进 `title`）。
+ */
+export function buildChapterChain(
+  ids: number[] | null | undefined,
+  chapterTitles: Record<number, string>,
+): MatchChainHop[] {
+  if (!ids || !ids.length) return []
+  return ids.map((id) => {
+    const title = chapterTitles[id]
+    const readable = title && title.trim() ? title : ''
+    return {
+      id,
+      title: readable || `章节 #${id}`,
+      fallback: !readable,
+    }
+  })
+}
+
 /**
  * 导出 CSV（spec §3.5 表头筛选行的【⬇ 导出当前筛选】）。
  *

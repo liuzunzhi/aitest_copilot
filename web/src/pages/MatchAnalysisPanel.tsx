@@ -4,13 +4,14 @@ import {
   Button,
   Card,
   Dropdown,
+  Progress,
   Select,
   Space,
   Statistic,
   Tag,
   Typography,
 } from 'antd'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import {
   applyMatchResults,
@@ -30,11 +31,13 @@ import type {
   DocumentItem,
   MatchChapterNode,
   MatchEntity,
+  MatchProgress,
   MatchScopeTree,
 } from '../api'
 import { errorMessage } from '../api/client'
 import MatchChapterTree from './MatchChapterTree'
 import MatchEntityTable from './MatchEntityTable'
+import MatchTraceDrawer from './MatchTraceDrawer'
 import { downloadMatchCsv } from './matchMeta'
 
 interface Props {
@@ -54,30 +57,6 @@ const MATCH_TEMPLATE_NAME = '增量分析·匹配助手·防呆'
 const PROGRESS_POLL_INTERVAL = 1000
 /** 轮询上限（毫秒）——超过就当「进度不可用」，不无限等。 */
 const PROGRESS_POLL_TIMEOUT = 180_000
-
-/**
- * 等一轮匹配跑完（轮询进度端点）。
- *
- * **404 → 进度不可用**：进程重启会丢快照（12.9 期既有口径）——此时**停止轮询**
- * 但**不中断**后台正在跑的匹配，直接返回让调用方去拉结果。
- */
-async function waitForMatch(
-  projectId: number,
-  analysisId: number,
-  taskId: string,
-): Promise<void> {
-  const deadline = Date.now() + PROGRESS_POLL_TIMEOUT
-  while (Date.now() < deadline) {
-    try {
-      const progress = await fetchScopeProgress(projectId, analysisId, taskId)
-      if (progress.status !== 'running') return
-    } catch {
-      // 404 → 进度不可用：停止轮询（匹配仍在后台跑完）
-      return
-    }
-    await new Promise((resolve) => setTimeout(resolve, PROGRESS_POLL_INTERVAL))
-  }
-}
 
 /**
  * 新链路页面骨架：顶部按钮链 + 左树 + 右主表（15 期 T239）。
@@ -114,6 +93,26 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
   const [loading, setLoading] = useState(false)
   const [running, setRunning] = useState(false)
   const [applying, setApplying] = useState(false)
+  /** 详情抽屉当前查看的行。 */
+  const [traceRow, setTraceRow] = useState<MatchEntity | null>(null)
+  /** 最近一次进度快照（`null` = 还没开始轮询）。 */
+  const [progress, setProgress] = useState<MatchProgress | null>(null)
+  /** 进度 404 / 超时 → 「进度不可用」（**不中断**后台匹配）。 */
+  const [progressUnavailable, setProgressUnavailable] = useState(false)
+  /** 轮询定时器 id（**必须 `useRef`**：cleanup 要能拿到同一个 id）。 */
+  const pollTimerRef = useRef<number | null>(null)
+  /** 轮询截止时间（毫秒时间戳）。 */
+  const pollDeadlineRef = useRef(0)
+
+  const stopPolling = useCallback(() => {
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current)
+      pollTimerRef.current = null
+    }
+  }, [])
+
+  // 组件卸载（含 StrictMode 的双跑 cleanup）→ 一定停掉轮询。
+  useEffect(() => stopPolling, [stopPolling])
 
   // ---- 基线快照下拉（**必须让用户选**）----
   useEffect(() => {
@@ -195,6 +194,77 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
     [projectId],
   )
 
+  /** 一轮匹配跑完（成功 / 失败）→ 拉结果 + 收起 loading。 */
+  const finishRun = useCallback(
+    async (
+      analysisId: number,
+      status: MatchProgress['status'],
+      errorText: string | null,
+    ) => {
+      try {
+        const scopeTree = await loadAnalysis(analysisId)
+        if (status === 'failed') {
+          message.error(errorText || '匹配执行失败')
+        } else {
+          message.success(`分析完成，产出 ${scopeTree.stats.entity_count} 个实体`)
+        }
+      } catch (error) {
+        message.error(errorMessage(error))
+      } finally {
+        setRunning(false)
+        setLoading(false)
+      }
+    },
+    [loadAnalysis, message],
+  )
+
+  /**
+   * 读一次进度。
+   *
+   * **404 → 进度不可用**（12.9 期既有口径）：进程重启会丢内存快照。
+   * 此时**只停轮询**，后台正在跑的匹配不受影响；顺手尽力刷新一次结果，
+   * 拿不到就保持当前表格（**不弹错**——进度丢了不是结果丢了）。
+   */
+  const pollOnce = useCallback(
+    async (analysisId: number, taskId: string) => {
+      if (Date.now() > pollDeadlineRef.current) {
+        stopPolling()
+        setProgressUnavailable(true)
+        setRunning(false)
+        setLoading(false)
+        return
+      }
+      try {
+        const snapshot = await fetchScopeProgress(projectId, analysisId, taskId)
+        setProgress(snapshot)
+        setProgressUnavailable(false)
+        if (snapshot.status === 'running') return
+        stopPolling()
+        await finishRun(analysisId, snapshot.status, snapshot.error_message)
+      } catch {
+        stopPolling()
+        setProgressUnavailable(true)
+        setRunning(false)
+        setLoading(false)
+        void loadAnalysis(analysisId).catch(() => undefined)
+      }
+    },
+    [projectId, stopPolling, finishRun, loadAnalysis],
+  )
+
+  /** 启动轮询：先立即读一次，再按固定间隔读。 */
+  const beginPolling = useCallback(
+    (analysisId: number, taskId: string) => {
+      stopPolling()
+      pollDeadlineRef.current = Date.now() + PROGRESS_POLL_TIMEOUT
+      pollTimerRef.current = window.setInterval(() => {
+        void pollOnce(analysisId, taskId)
+      }, PROGRESS_POLL_INTERVAL)
+      void pollOnce(analysisId, taskId)
+    },
+    [pollOnce, stopPolling],
+  )
+
   /**
    * 打开页面时载入**最近一次新链路分析**（旧链路的记录不可见——AC-398）。
    *
@@ -215,11 +285,14 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
         // 分析根从**章节树**取（`root_chapter_ids` 不在旧链路的 `AnalysisOut` 里）
         const scopeTree = await loadAnalysis(latest.id)
         if (cancelled) return
-        setCheckedIds(
-          scopeTree.chapters
-            .filter((node) => node.is_root)
-            .map((node) => node.id),
-        )
+        // **必须递归**：`scope-tree` 的 `chapters` 是嵌套结构，只筛顶层会把
+        // 子章节全部漏掉（顶层通常只有文档标题那一章，正文全在子章节里）。
+        const collectRoots = (nodes: MatchChapterNode[]): number[] =>
+          nodes.flatMap((node) => [
+            ...(node.is_root ? [node.id] : []),
+            ...collectRoots(node.children),
+          ])
+        setCheckedIds(collectRoots(scopeTree.chapters))
       } catch {
         // 没有历史分析是正常状态（第一次用）——静默降级为空页面
       }
@@ -273,6 +346,19 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
     return toNodes(source)
   }, [chaptersByVersion, tree, versionId])
 
+  /** 章节 id → 标题（详情抽屉④把 `graph_path` 的裸 id 拼成可读链）。 */
+  const chapterTitles = useMemo<Record<number, string>>(() => {
+    const map: Record<number, string> = {}
+    const walk = (nodes: MatchChapterNode[]) => {
+      for (const node of nodes) {
+        map[node.id] = node.title
+        walk(node.children)
+      }
+    }
+    walk(chapterNodes)
+    return map
+  }, [chapterNodes])
+
   const hint = useMemo(() => {
     if (!tree) return null
     const parts = [
@@ -307,23 +393,22 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
     }
     setRunning(true)
     setLoading(true)
+    setProgress(null)
+    setProgressUnavailable(false)
     try {
       const created = await createMatchAnalysis(projectId, {
         baseline_revision_id: revisionId,
         chapter_ids: checkedIds,
       })
 
-      // 异步跑匹配：立即返回，结果要等后台线程跑完
+      // 异步跑匹配：立即返回，进度靠轮询；轮询结束再拉结果。
       const taskId = `match-${created.analysis_id}-${Date.now()}`
       await runScopeMatch(projectId, created.analysis_id, {
         progress_task_id: taskId,
       })
-      await waitForMatch(projectId, created.analysis_id, taskId)
-      const scopeTree = await loadAnalysis(created.analysis_id)
-      message.success(`分析完成，产出 ${scopeTree.stats.entity_count} 个实体`)
+      beginPolling(created.analysis_id, taskId)
     } catch (error) {
       message.error(errorMessage(error))
-    } finally {
       setRunning(false)
       setLoading(false)
     }
@@ -460,6 +545,52 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
           {hint ? (
             <Alert type="info" showIcon message={hint} data-testid="match-hint" />
           ) : null}
+
+          {/* ---- 异步进度（T240）：轮询到终态才收 ---- */}
+          {running || progress || progressUnavailable ? (
+            <Space
+              direction="vertical"
+              size={4}
+              style={{ width: '100%' }}
+              data-testid="match-progress"
+            >
+              <Progress
+                percent={
+                  progress && progress.total > 0
+                    ? Math.min(
+                        100,
+                        Math.round((progress.completed / progress.total) * 100),
+                      )
+                    : 0
+                }
+                size="small"
+                status={
+                  progressUnavailable
+                    ? 'exception'
+                    : progress?.status === 'failed'
+                      ? 'exception'
+                      : progress?.status === 'succeeded'
+                        ? 'success'
+                        : 'active'
+                }
+              />
+              {progressUnavailable ? (
+                <Typography.Text
+                  type="warning"
+                  data-testid="match-progress-unavailable"
+                >
+                  进度不可用（后台匹配仍在继续，完成后可刷新查看结果）
+                </Typography.Text>
+              ) : (
+                <Typography.Text type="secondary">
+                  {`已完成 ${progress?.completed ?? 0}/${progress?.total ?? 0} 个实体`}
+                  {progress?.current_chapter_title
+                    ? ` · 当前：${progress.current_chapter_title}`
+                    : ''}
+                </Typography.Text>
+              )}
+            </Space>
+          ) : null}
         </Space>
       </Card>
 
@@ -483,6 +614,7 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
               lowConfidenceThreshold={tree?.low_confidence_threshold ?? 0.7}
               selectedIds={checkedIds}
               onSelectedChange={setCheckedIds}
+              onOpenDetail={setTraceRow}
             />
             <Space>
               <Button
@@ -505,6 +637,17 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
           </Space>
         </Card>
       </Space>
+
+      {/* 换行即重挂载：抽屉内部状态不跨行复用（也避免在 effect 里重置 state） */}
+      <MatchTraceDrawer
+        key={traceRow?.id ?? 'match-trace-closed'}
+        open={traceRow !== null}
+        projectId={projectId}
+        analysisId={tree?.analysis_id ?? null}
+        row={traceRow}
+        chapterTitles={chapterTitles}
+        onClose={() => setTraceRow(null)}
+      />
     </div>
   )
 }
