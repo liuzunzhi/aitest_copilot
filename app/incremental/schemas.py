@@ -40,10 +40,15 @@ __all__ = [
     "ImpactStatsOut",
     "MatchAnalysisCreate",
     "MatchAnalysisOut",
+    "MatchChapterNodeOut",
+    "MatchEntityDetailOut",
+    "MatchEntityOut",
     "MatchProgressLogOut",
     "MatchProgressOut",
     "MatchScopeRunIn",
     "MatchScopeRunOut",
+    "MatchScopeTreeOut",
+    "MatchStatsOut",
     "NewDraftAdoptIn",
     "NewDraftAdoptOut",
     "NewDraftOut",
@@ -672,4 +677,113 @@ class MatchProgressOut(BaseModel):
     error_message: str | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None
+
+
+class MatchStatsOut(BaseModel):
+    """新链路的统计条（15 期 T239 · spec §3.2）。
+
+    **数字全部来自后端**——前端不自己算（spec §3.2 的统计条要求）。
+    """
+
+    analysis_id: int
+    root_count: int
+    scope_count: int
+    entity_count: int
+    new_count: int
+    changed_count: int
+    affected_count: int
+    low_confidence_count: int
+    discarded_count: int
+    diff_degraded_count: int
+    upstream_truncated: bool
+    entity_truncated: bool
+    graph_snapshot_missing: bool
+
+
+class MatchEntityOut(BaseModel):
+    """匹配结果列表里的一行（主表的 8 列数据源）。
+
+    **主表只放 `changed` / `affected`**（AC-394）：新增类走 Tab ② 的草稿通道
+    （【应用变更】只接受 `changed` / `affected`），混在主表里会被误当成"已生效"。
+
+    `reasons` 是**模型原文**（JSON 数组）；`diff_excerpt` 是证据 JSON 字符串
+    （详情抽屉②解析它）；`graph_path` 只存章节 id（前端用章节树拼可读链）。
+    """
+
+    id: int
+    analysis_id: int
+    root_chapter_id: int
+    root_chapter_title: str | None = None
+    entity_type: str
+    entity_name: str
+    matched_target_type: str | None = None
+    matched_target_id: int | None = None
+    matched_target_name: str | None = None
+    category: str
+    impact_level: str
+    confidence: float
+    reasons: list[str] = []
+    diff_excerpt: str | None = None
+    graph_path: list[int] | None = None
+    guard_note: str | None = None
+    low_confidence: bool = False
+    created_at: datetime
+
+
+class MatchEntityDetailOut(MatchEntityOut):
+    """单条匹配结果的详情（详情抽屉的数据源）。
+
+    比列表多给：`diff_excerpt` 与 `graph_path` **原样透传**（不截断），
+    外加 `baseline_revision_version` / `document_version_no`（顶部提示条要用）。
+    """
+
+    baseline_revision_id: int
+    baseline_revision_version: str | None = None
+    document_name: str | None = None
+    document_version_no: int | None = None
+
+
+class MatchChapterNodeOut(BaseModel):
+    """章节树的一个节点（左树）。
+
+    | 字段 | 含义 |
+    |---|---|
+    | `id` / `title` / `level` | 章节标识与标题 |
+    | `children` | 子章节（前端自己递归渲染） |
+    | `is_root` | 是否被选为本次**分析根**（`◉根` 徽标） |
+    | `direction` | `downstream` / `upstream` / `None`——扩散方向与跳数 |
+    | `hops` | 扩散跳数（徽标**只标跳数不标数量**，闸④） |
+    | `categories` | 该章命中实体的**类别聚合**（`new` / `changed` / `affected`） |
+
+    **类别角标是派生展示**（AC-371）：只读，点它不改变勾选状态。
+    """
+
+    id: int
+    title: str
+    level: int
+    children: list["MatchChapterNodeOut"] = []
+    is_root: bool = False
+    direction: str | None = None
+    hops: int = 0
+    categories: list[str] = []
+
+
+class MatchScopeTreeOut(BaseModel):
+    """章节树响应（`GET /scope-tree`）。
+
+    `low_confidence_threshold` **由后端下发**（spec §3.10 / P1-8 裁决）——
+    前端不硬编码 0.70，否则 UI 的筛选与后端的标记会漂移。
+    """
+
+    analysis_id: int
+    document_id: int
+    document_version_id: int
+    baseline_revision_id: int
+    baseline_revision_version: str | None = None
+    document_name: str | None = None
+    document_version_no: int | None = None
+    root_chapter_ids: list[int] = []
+    chapters: list[MatchChapterNodeOut] = []
+    stats: MatchStatsOut
+    low_confidence_threshold: float
 

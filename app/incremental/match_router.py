@@ -5,6 +5,9 @@
 - `POST /match-analyses`  建分析记录（**只建记录，不跑第一遍**）
 - `POST /analyses/{analysis_id}/scope-run`  异步跑匹配（**立即返回**）
 - `GET  /analyses/{analysis_id}/scope-progress`  进度查询
+- `GET  /analyses/{analysis_id}/match-results`  匹配结果列表（主表）
+- `GET  /analyses/{analysis_id}/match-results/{result_id}`  单条详情
+- `GET  /analyses/{analysis_id}/scope-tree`  章节树（类别聚合 + 扩散徽标）
 - `POST /analyses/{analysis_id}/match-results/apply`  **【应用变更】**（成员可写）
 
 **既有端点零改动**：本文件是**独立路由文件**，`router.py` 的 10 个端点、
@@ -12,7 +15,8 @@
 （spec §2.2 红线）。
 
 **权限口径**：建记录与 `scope-run` 限**项目管理员**（写操作）；
-`scope-progress` 成员可读（含访客，进度不含业务内容）。
+`scope-progress` / 三个读端点成员可读（含访客，读端点不含写动作）；
+`match-results/apply` 成员可写（访客 403）。
 
 **为什么建记录要限管理员**：它会写一条 `incremental_analyses` 行、绑图快照、
 写审计——是写操作。旧链路的 `POST /analyses` 同样限管理员，口径一致。
@@ -31,10 +35,14 @@ from app.incremental.schemas import (
     ImpactReviewOut,
     MatchAnalysisCreate,
     MatchAnalysisOut,
+    MatchEntityDetailOut,
+    MatchEntityOut,
     MatchProgressLogOut,
     MatchProgressOut,
     MatchScopeRunIn,
     MatchScopeRunOut,
+    MatchScopeTreeOut,
+    Page,
 )
 from app.llm.provider import get_provider
 from app.models.user import User
@@ -199,6 +207,97 @@ def apply_match_results(
     )
     session.commit()
     return ImpactReviewOut(reviewed_count=reviewed, skipped_missing=skipped)
+
+
+@router.get(
+    "/analyses/{analysis_id}/match-results",
+    response_model=Page[MatchEntityOut],
+)
+def list_match_results(
+    project_id: int,
+    analysis_id: int,
+    category: str | None = Query(default=None),
+    impact_level: str | None = Query(default=None),
+    chapter_id: int | None = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
+    session: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> Page[MatchEntityOut]:
+    """匹配结果列表（主表数据源，**只读**）。
+
+    **只收 `changed` / `affected`**（AC-394）：新增类走 Tab ② 的草稿通道。
+    传 `category=new` 返回**空列表**（不是 404 / 400）。
+    """
+    service.ensure_readable(session, project_id=project_id, actor=user)
+    result = service.list_match_results(
+        session,
+        project_id=project_id,
+        analysis_id=analysis_id,
+        category=category,
+        impact_level=impact_level,
+        chapter_id=chapter_id,
+        page=page,
+        page_size=page_size,
+    )
+    return Page[MatchEntityOut](
+        items=[MatchEntityOut(**item) for item in result["items"]],
+        total=result["total"],
+        page=result["page"],
+        page_size=result["page_size"],
+    )
+
+
+@router.get(
+    "/analyses/{analysis_id}/match-results/{result_id}",
+    response_model=MatchEntityDetailOut,
+)
+def get_match_result(
+    project_id: int,
+    analysis_id: int,
+    result_id: int,
+    session: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> MatchEntityDetailOut:
+    """单条匹配结果详情（详情抽屉数据源，**只读**）。
+
+    找不到 → 404 `INCREMENTAL_ANALYSIS_NOT_FOUND`（既有码，不新增）。
+    """
+    service.ensure_readable(session, project_id=project_id, actor=user)
+    return MatchEntityDetailOut(
+        **service.get_match_result(
+            session,
+            project_id=project_id,
+            analysis_id=analysis_id,
+            result_id=result_id,
+        )
+    )
+
+
+@router.get(
+    "/analyses/{analysis_id}/scope-tree",
+    response_model=MatchScopeTreeOut,
+)
+def get_scope_tree(
+    project_id: int,
+    analysis_id: int,
+    session: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> MatchScopeTreeOut:
+    """章节树 + 每章的类别聚合 + 扩散徽标（**只读**）。
+
+    **图快照缺失 → 扩散徽标全空**（降级，不报错）：
+    `graph_snapshot_missing` 由统计条带出去，页面提示条据此说明。
+
+    响应带 `low_confidence_threshold`（spec §3.10）——**由后端下发**，
+    前端不硬编码 0.70。
+    """
+    service.ensure_readable(session, project_id=project_id, actor=user)
+    return MatchScopeTreeOut(
+        **service.get_match_scope_tree(
+            session, project_id=project_id, analysis_id=analysis_id
+        )
+    )
 
 
 __all__ = ["router"]

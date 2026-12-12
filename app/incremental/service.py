@@ -2685,6 +2685,10 @@ def run_scope_match_async(
 # 【应用变更】只接受两类标签（与 `baseline_labels` 的产出段口径一致）
 _MATCH_APPLY_LABEL_TYPES = ("changed", "affected")
 
+# 主表（Tab ①）只放这两类（AC-394）：新增类走 Tab ② 的草稿通道——
+# 【应用变更】只接受 changed / affected，新增类混在主表里会被误当成「已生效」。
+_MATCH_MAIN_TABLE_CATEGORIES = ("changed", "affected")
+
 
 def ensure_match_member_writable(
     session: Session, *, project_id: int, actor: User
@@ -2819,3 +2823,336 @@ def materialize_new_drafts(session: Session, *, analysis: IncrementalAnalysis) -
         created += 1
     session.flush()
     return created
+
+
+# ------------------------------------------------- 新链路·读侧（15 期 T239）
+
+
+def _match_result_item(
+    session: Session,
+    row: IncrementalMatchResult,
+    *,
+    chapter_titles: dict[int, str],
+    target_names: dict[tuple[str, int], str],
+) -> dict:
+    """把一行匹配结果转成读侧字典。
+
+    **章节标题与目标名都现查**（两次批量查，不是 N+1）：
+    - 章节标题：结果行只存 `root_chapter_id`，标题要现查（章节改名不影响历史）；
+    - 目标名：`matched_target_id` 是多态外键，名字要联表查；查不到就是 `None`
+      （目标已被删除）——前端回退成 `功能 #id`。
+    """
+    reasons = list(row.reasons or [])
+    confidence = float(row.confidence) if row.confidence is not None else 0.0
+    target_key = (row.matched_target_type, row.matched_target_id)
+    return {
+        "id": row.id,
+        "analysis_id": row.analysis_id,
+        "root_chapter_id": row.root_chapter_id,
+        "root_chapter_title": chapter_titles.get(row.root_chapter_id),
+        "entity_type": row.entity_type,
+        "entity_name": row.entity_name,
+        "matched_target_type": row.matched_target_type,
+        "matched_target_id": row.matched_target_id,
+        "matched_target_name": (
+            target_names.get(target_key)
+            if row.matched_target_type is not None
+            and row.matched_target_id is not None
+            else None
+        ),
+        "category": row.category,
+        "impact_level": row.impact_level,
+        "confidence": confidence,
+        "reasons": reasons,
+        "diff_excerpt": row.diff_excerpt,
+        "graph_path": list(row.graph_path) if row.graph_path else None,
+        "guard_note": row.guard_note,
+        # 低置信标记**由阈值现算**（阈值从 `matcher.LOW_CONFIDENCE_THRESHOLD` 取），
+        # 不读 `guard_note` 的字符串——那是给人看的痕迹，不是数据。
+        "low_confidence": confidence < float(matcher.LOW_CONFIDENCE_THRESHOLD),
+        "created_at": row.created_at,
+    }
+
+
+def _match_chapter_titles(
+    session: Session, chapter_ids: set[int]
+) -> dict[int, str]:
+    """批量取章节标题（查不到的不给——前端回退成 `章节 #id`）。"""
+    if not chapter_ids:
+        return {}
+    rows = session.execute(
+        select(DocumentChapter.id, DocumentChapter.title).where(
+            DocumentChapter.id.in_(chapter_ids)
+        )
+    ).all()
+    return {int(chapter_id): str(title) for chapter_id, title in rows}
+
+
+def list_match_results(
+    session: Session,
+    *,
+    project_id: int,
+    analysis_id: int,
+    category: str | None = None,
+    impact_level: str | None = None,
+    chapter_id: int | None = None,
+    page: int = 1,
+    page_size: int = 50,
+) -> dict:
+    """匹配结果列表（主表数据源）。
+
+    **只收 `changed` / `affected`**（AC-394）：新增类走 Tab ② 的草稿通道。
+
+    `category` 传 `new` 时返回**空列表**（不是报错）——主表没有新增类，
+    前端筛选器不会给出 `new` 选项，但接口不该因此报错。
+    """
+    load_analysis(session, project_id=project_id, analysis_id=analysis_id)
+
+    query = select(IncrementalMatchResult).where(
+        IncrementalMatchResult.analysis_id == analysis_id,
+        IncrementalMatchResult.status == "active",
+        IncrementalMatchResult.category.in_(_MATCH_MAIN_TABLE_CATEGORIES),
+    )
+    if category is not None:
+        query = query.where(IncrementalMatchResult.category == category)
+    if impact_level is not None:
+        query = query.where(IncrementalMatchResult.impact_level == impact_level)
+    if chapter_id is not None:
+        query = query.where(IncrementalMatchResult.root_chapter_id == chapter_id)
+    rows = session.scalars(query.order_by(IncrementalMatchResult.id)).all()
+
+    chapter_titles = _match_chapter_titles(
+        session, {row.root_chapter_id for row in rows}
+    )
+    target_names = _names_for(
+        session,
+        [
+            (row.matched_target_type, row.matched_target_id)
+            for row in rows
+            if row.matched_target_type is not None
+            and row.matched_target_id is not None
+        ],
+    )
+    items = [
+        _match_result_item(
+            session,
+            row,
+            chapter_titles=chapter_titles,
+            target_names=target_names,
+        )
+        for row in rows
+    ]
+    return _page(items, page, page_size)
+
+
+def get_match_result(
+    session: Session,
+    *,
+    project_id: int,
+    analysis_id: int,
+    result_id: int,
+) -> dict:
+    """单条匹配结果详情（详情抽屉数据源）。
+
+    **只读**：不写任何表。找不到 → 404 `INCREMENTAL_ANALYSIS_NOT_FOUND`（既有码）。
+    """
+    analysis = load_analysis(
+        session, project_id=project_id, analysis_id=analysis_id
+    )
+    row = session.scalar(
+        select(IncrementalMatchResult).where(
+            IncrementalMatchResult.id == result_id,
+            IncrementalMatchResult.analysis_id == analysis_id,
+        )
+    )
+    if row is None:
+        raise IncrementalAnalysisNotFound("匹配结果不存在")
+
+    chapter_titles = _match_chapter_titles(session, {row.root_chapter_id})
+    target_names = _names_for(
+        session,
+        [
+            (row.matched_target_type, row.matched_target_id)
+        ]
+        if row.matched_target_type is not None and row.matched_target_id is not None
+        else [],
+    )
+    item = _match_result_item(
+        session, row, chapter_titles=chapter_titles, target_names=target_names
+    )
+
+    revision = session.get(BaselineRevision, analysis.baseline_revision_id)
+    document = session.get(Document, analysis.document_id)
+    version = session.get(DocumentVersion, analysis.document_version_id)
+    item.update(
+        {
+            "baseline_revision_id": analysis.baseline_revision_id,
+            "baseline_revision_version": _format_revision(
+                revision.version_no if revision else None
+            ),
+            "document_name": document.name if document else None,
+            "document_version_no": version.version_no if version else None,
+        }
+    )
+    return item
+
+
+def _match_stats(
+    session: Session, analysis: IncrementalAnalysis, scope: "match_scope.ScopeExpansion"
+) -> dict:
+    """新链路的统计（统计条 + 顶部提示条的数据源）。
+
+    **数字全部来自后端**（spec §3.2）：前端不自己算。
+    计数直接查 `incremental_match_results`（active 行），不读 `stats`——
+    `stats` 里的 `match_*` 键是执行时快照，重跑后可能与表里的实际行数不一致。
+
+    **扩散相关的三个数取自 `scope`（现场算的那一份），不是执行时的快照**：
+    章节树徽标也是现场算的，两边必须一致——否则用户会看到「没有徽标」
+    却配着「图快照缺失 = 是」这种自相矛盾的提示条。
+    """
+    rows = session.execute(
+        select(
+            IncrementalMatchResult.category,
+            IncrementalMatchResult.impact_level,
+            IncrementalMatchResult.confidence,
+        ).where(
+            IncrementalMatchResult.analysis_id == analysis.id,
+            IncrementalMatchResult.status == "active",
+        )
+    ).all()
+    stats = analysis.stats or {}
+    threshold = float(matcher.LOW_CONFIDENCE_THRESHOLD)
+    low_confidence = sum(
+        1
+        for _category, _level, confidence in rows
+        if confidence is not None and float(confidence) < threshold
+    )
+    return {
+        "analysis_id": analysis.id,
+        "root_count": len(analysis.root_chapter_ids or []),
+        "scope_count": len(scope.scope_chapter_ids),
+        "entity_count": len(rows),
+        "new_count": sum(1 for category, _l, _c in rows if category == "new"),
+        "changed_count": sum(1 for category, _l, _c in rows if category == "changed"),
+        "affected_count": sum(
+            1 for category, _l, _c in rows if category == "affected"
+        ),
+        "low_confidence_count": low_confidence,
+        "discarded_count": int(stats.get("match_discarded_count") or 0),
+        "diff_degraded_count": int(stats.get("match_diff_degraded_count") or 0),
+        "upstream_truncated": scope.upstream_truncated,
+        "entity_truncated": bool(stats.get("match_entity_truncated")),
+        "graph_snapshot_missing": scope.graph_snapshot_missing,
+    }
+
+
+def _match_chapter_nodes(
+    session: Session,
+    analysis: IncrementalAnalysis,
+    scope: "match_scope.ScopeExpansion",
+) -> list[dict]:
+    """把该文档版本的章节树组装成嵌套节点（带扩散徽标与类别聚合）。
+
+    **类别聚合**：每章命中实体的类别集合（AC-371）——派生展示，只读。
+
+    **扩散徽标**：分析根标 `◉根`；被扩散命中的章标方向 + 跳数
+    （闸④：**只标跳数不标数量**）。
+    """
+    roots = tuple(analysis.root_chapter_ids or [])
+    root_set = set(roots)
+
+    # ---- 类别聚合：按章节统计命中实体的类别 ----
+    category_rows = session.execute(
+        select(
+            IncrementalMatchResult.root_chapter_id,
+            IncrementalMatchResult.category,
+        ).where(
+            IncrementalMatchResult.analysis_id == analysis.id,
+            IncrementalMatchResult.status == "active",
+        )
+    ).all()
+    categories_by_chapter: dict[int, set[str]] = {}
+    for chapter_id, category in category_rows:
+        categories_by_chapter.setdefault(int(chapter_id), set()).add(str(category))
+
+    # ---- 扩散方向与跳数（与统计条同源：同一份 scope）----
+    direction_by_chapter: dict[int, tuple[str, int]] = {}
+    for chapter_id, chain in scope.downstream_paths.items():
+        direction_by_chapter[chapter_id] = ("downstream", len(chain) - 1)
+    for chapter_id, chain in scope.upstream_paths.items():
+        direction_by_chapter[chapter_id] = ("upstream", len(chain) - 1)
+
+    # ---- 章节树 ----
+    chapters = session.scalars(
+        select(DocumentChapter)
+        .where(DocumentChapter.version_id == analysis.document_version_id)
+        .order_by(DocumentChapter.seq)
+    ).all()
+    by_parent: dict[int | None, list[DocumentChapter]] = {}
+    for chapter in chapters:
+        by_parent.setdefault(chapter.parent_id, []).append(chapter)
+
+    def _build(parent_id: int | None) -> list[dict]:
+        nodes: list[dict] = []
+        for chapter in by_parent.get(parent_id, []):
+            direction = direction_by_chapter.get(chapter.id)
+            nodes.append(
+                {
+                    "id": chapter.id,
+                    "title": chapter.title,
+                    "level": chapter.level,
+                    "children": _build(chapter.id),
+                    "is_root": chapter.id in root_set,
+                    "direction": direction[0] if direction else None,
+                    "hops": direction[1] if direction else 0,
+                    "categories": sorted(
+                        categories_by_chapter.get(chapter.id, set())
+                    ),
+                }
+            )
+        return nodes
+
+    return _build(None)
+
+
+def get_match_scope_tree(
+    session: Session,
+    *,
+    project_id: int,
+    analysis_id: int,
+) -> dict:
+    """章节树 + 每章的类别聚合 + 扩散徽标（`GET /scope-tree`）。
+
+    **图快照缺失 → 扩散徽标全空**（降级，不报错）：
+    `graph_snapshot_missing=True` 由统计条带出去，页面提示条据此说明。
+
+    **扩散只算一次**：章节树的徽标与统计条的扩散数字**必须同源**——
+    分开算两次会出现「没有徽标却提示图快照缺失」这种自相矛盾。
+    """
+    analysis = load_analysis(
+        session, project_id=project_id, analysis_id=analysis_id
+    )
+    revision = session.get(BaselineRevision, analysis.baseline_revision_id)
+    document = session.get(Document, analysis.document_id)
+    version = session.get(DocumentVersion, analysis.document_version_id)
+    scope = match_scope.expand_scope(
+        session,
+        target_graph_snapshot_id=analysis.target_graph_snapshot_id,
+        root_chapter_ids=list(analysis.root_chapter_ids or []),
+    )
+    return {
+        "analysis_id": analysis.id,
+        "document_id": analysis.document_id,
+        "document_version_id": analysis.document_version_id,
+        "baseline_revision_id": analysis.baseline_revision_id,
+        "baseline_revision_version": _format_revision(
+            revision.version_no if revision else None
+        ),
+        "document_name": document.name if document else None,
+        "document_version_no": version.version_no if version else None,
+        "root_chapter_ids": list(analysis.root_chapter_ids or []),
+        "chapters": _match_chapter_nodes(session, analysis, scope),
+        "stats": _match_stats(session, analysis, scope),
+        # 阈值**由后端下发**（spec §3.10）：前端不硬编码 0.70
+        "low_confidence_threshold": float(matcher.LOW_CONFIDENCE_THRESHOLD),
+    }
