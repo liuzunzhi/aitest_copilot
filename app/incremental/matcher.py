@@ -64,6 +64,11 @@ MIN_CANDIDATE_WARN = 3
 LOW_CONFIDENCE_THRESHOLD = Decimal("0.70")
 # 单条理由的字符上限（spec §3.9 的产物规模约束）
 MAX_REASON_LENGTH = 1000
+# 丢弃明细写进 `stats.match_discarded` 的条数上限（T241）。
+# **为什么要上限**：`stats` 是 JSON 列且会随分析记录列表一起返回，
+# 候选侧剔除在极端情况下可能产生数千条；明细只用于 Tab ③ 溯源，
+# 超过上限时截断并置 `match_discarded_truncated`，由前端提示。
+MAX_DISCARDED_DETAILS = 200
 
 # `match` → `category` 的唯一映射（裁决 ①：不用 `impact_level` 反推类别）
 MATCH_TO_CATEGORY = {"modify": "changed", "depend": "affected", "null": "new"}
@@ -415,6 +420,12 @@ def _stats(
         "match_affected_count": affected,
         "match_low_confidence_count": low,
         "match_discarded_count": len(discarded),
+        # T241：逐条丢弃明细落 `stats`（Tab ③ 的数据源）。
+        # 之前只有计数，前端只能看到「丢了 N 条」而不知道为什么丢。
+        "match_discarded": [
+            item.to_dict() for item in list(discarded)[:MAX_DISCARDED_DETAILS]
+        ],
+        "match_discarded_truncated": len(discarded) > MAX_DISCARDED_DETAILS,
         "match_entity_truncated": truncated,
     }
 
