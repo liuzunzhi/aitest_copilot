@@ -35,13 +35,13 @@ import type {
   MatchProgress,
   MatchScopeTree,
 } from '../api'
-import { errorMessage } from '../api/client'
+import { errorCode, errorMessage } from '../api/client'
 import MatchChapterTree from './MatchChapterTree'
 import MatchDiscardedPanel from './MatchDiscardedPanel'
 import MatchEntityTable from './MatchEntityTable'
 import MatchNewDraftPanel from './MatchNewDraftPanel'
 import MatchTraceDrawer from './MatchTraceDrawer'
-import { downloadMatchCsv } from './matchMeta'
+import { MATCH_DUPLICATE_LABEL_HINT, downloadMatchCsv } from './matchMeta'
 
 interface Props {
   projectId: number
@@ -91,7 +91,17 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
   >({})
   const [tree, setTree] = useState<MatchScopeTree | null>(null)
   const [rows, setRows] = useState<MatchEntity[]>([])
-  const [checkedIds, setCheckedIds] = useState<number[]>([])
+  /**
+   * **左树**勾选的章节 id（= 本次分析根）。
+   *
+   * **与主表的勾选状态必须分开**（T242 偏差 #45）：两者 id 空间不同
+   * （章节 id vs 匹配结果行 id），共用一个 state 会导致——
+   * 勾主表一行就把左树的勾选冲掉（`setCheckedIds` 被主表覆盖），
+   * 左树「全选」又会把主表勾选清空。**固化流程（勾选 → 应用变更）直接失效**。
+   */
+  const [checkedChapterIds, setCheckedChapterIds] = useState<number[]>([])
+  /** **主表**勾选的匹配结果行 id（= 待固化的行）。 */
+  const [selectedRowIds, setSelectedRowIds] = useState<number[]>([])
   const [keyword, setKeyword] = useState('')
   const [loading, setLoading] = useState(false)
   const [running, setRunning] = useState(false)
@@ -295,7 +305,7 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
             ...(node.is_root ? [node.id] : []),
             ...collectRoots(node.children),
           ])
-        setCheckedIds(collectRoots(scopeTree.chapters))
+        setCheckedChapterIds(collectRoots(scopeTree.chapters))
       } catch {
         // 没有历史分析是正常状态（第一次用）——静默降级为空页面
       }
@@ -390,7 +400,7 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
       message.warning('请先选择要对比的基线快照')
       return
     }
-    if (!checkedIds.length) {
+    if (!checkedChapterIds.length) {
       message.warning('请在左侧勾选章节作为分析根后再开始分析')
       return
     }
@@ -401,7 +411,7 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
     try {
       const created = await createMatchAnalysis(projectId, {
         baseline_revision_id: revisionId,
-        chapter_ids: checkedIds,
+        chapter_ids: checkedChapterIds,
       })
 
       // 异步跑匹配：立即返回，进度靠轮询；轮询结束再拉结果。
@@ -419,7 +429,7 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
 
   async function applyChanges() {
     if (!tree) return
-    const selected = rows.filter((row) => checkedIds.includes(row.id))
+    const selected = rows.filter((row) => selectedRowIds.includes(row.id))
     if (!selected.length) {
       message.warning('请先勾选要固化的行')
       return
@@ -440,8 +450,17 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
           result.skipped_missing ? `，跳过 ${result.skipped_missing} 条（目标已归档）` : ''
         }`,
       )
+      // 固化成功后清空主表勾选：同一批再点一次必然 409（标签已存在），
+      // 留着勾选只会诱导用户点出冲突。
+      setSelectedRowIds([])
     } catch (error) {
-      message.error(errorMessage(error))
+      // **409 必须说清「本批未写入任何标签」**（spec §6.3 逐字 / AC-390）：
+      // 通用报错会让用户以为「冲突那条没进去、其它几条进去了」。
+      if (errorCode(error) === 'DUPLICATE_LABEL') {
+        message.error(MATCH_DUPLICATE_LABEL_HINT)
+      } else {
+        message.error(errorMessage(error))
+      }
     } finally {
       setApplying(false)
     }
@@ -602,8 +621,8 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
         <Card size="small" style={{ width: 380, flexShrink: 0 }}>
           <MatchChapterTree
             chapters={chapterNodes}
-            checkedIds={checkedIds}
-            onCheckedChange={setCheckedIds}
+            checkedIds={checkedChapterIds}
+            onCheckedChange={setCheckedChapterIds}
             keyword={keyword}
             onKeywordChange={setKeyword}
           />
@@ -629,23 +648,23 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
                       rows={rows}
                       loading={loading}
                       lowConfidenceThreshold={tree?.low_confidence_threshold ?? 0.7}
-                      selectedIds={checkedIds}
-                      onSelectedChange={setCheckedIds}
+                      selectedIds={selectedRowIds}
+                      onSelectedChange={setSelectedRowIds}
                       onOpenDetail={setTraceRow}
                     />
                     <Space>
                       <Button
                         type="primary"
                         loading={applying}
-                        disabled={!tree || !checkedIds.length}
+                        disabled={!tree || !selectedRowIds.length}
                         onClick={applyChanges}
                         data-testid="match-apply-btn"
                       >
-                        应用变更 ({checkedIds.length})
+                        应用变更 ({selectedRowIds.length})
                       </Button>
                       <Button
-                        disabled={!checkedIds.length}
-                        onClick={() => setCheckedIds([])}
+                        disabled={!selectedRowIds.length}
+                        onClick={() => setSelectedRowIds([])}
                         data-testid="match-clear-selection-btn"
                       >
                         清空选择

@@ -201,6 +201,21 @@ def cleanup_e2e_data(name_prefix: str = "e2e-") -> dict[str, int]:
             f"DELETE FROM baseline_new_drafts WHERE project_id IN ({in_projects})",
         ),
         (
+            # 15 期匹配结果表：同上——FK 是 CASCADE，但 `FOREIGN_KEY_CHECKS=0`
+            # 下 CASCADE **不生效**，必须显式先删（否则留孤儿行）。
+            #
+            # **两条都要删**：
+            # ① 按项目删——本次 e2e 造的数据；
+            # ② 按「分析记录已不存在」删——**历史孤儿行**。
+            #    T239 之前的前台验证删过分析记录，却因为 CASCADE 不生效
+            #    留下了 59 行孤儿（`analysis_id` 指向早已不存在的分析）。
+            #    只做 ① 的话，这些行会永远留在库里（清场核对要求计数为 0）。
+            "incremental_match_results",
+            "DELETE FROM incremental_match_results WHERE analysis_id IN ("
+            "SELECT id FROM incremental_analyses WHERE project_id IN ("
+            f"{in_projects})) OR analysis_id NOT IN (SELECT id FROM incremental_analyses)",
+        ),
+        (
             "incremental_analyses",
             f"DELETE FROM incremental_analyses WHERE project_id IN ({in_projects})",
         ),
@@ -573,6 +588,117 @@ def function_source_method(project_id: int, name: str) -> str | None:
             {"pid": project_id, "name": name},
         ).first()
         return None if row is None else row[0]
+    finally:
+        session.close()
+
+
+def seed_match_results(analysis_id: int, rows: list[dict]) -> list[int]:
+    """补写新链路的匹配结果行（15 期 T242）。
+
+    `MockProvider` 默认只判新增，主表因此**一行都没有**——
+    不补写就点不到【应用变更】，固化闭环无从验证。
+
+    **只造数**：写入走真实表结构，读走真实接口，写标签仍走真实端点。
+
+    `rows` 每项：
+        {root_chapter_id, entity_name, category, matched_target_type?,
+         matched_target_id?, impact_level?, confidence?, reasons?, guard_note?,
+         diff_excerpt?, graph_path?}
+    """
+    session = _session()
+    inserted: list[int] = []
+    try:
+        for row in rows:
+            result = session.execute(
+                text(
+                    "INSERT INTO incremental_match_results (analysis_id, root_chapter_id,"
+                    " entity_type, entity_name, matched_target_type, matched_target_id,"
+                    " category, impact_level, confidence, reasons, diff_excerpt,"
+                    " graph_path, guard_note, status, created_at)"
+                    " VALUES (:analysis_id, :root_chapter_id, :entity_type, :entity_name,"
+                    " :matched_target_type, :matched_target_id, :category, :impact_level,"
+                    " :confidence, :reasons, :diff_excerpt, :graph_path, :guard_note,"
+                    " 'active', NOW(3))"
+                ),
+                {
+                    "analysis_id": analysis_id,
+                    "root_chapter_id": row["root_chapter_id"],
+                    "entity_type": row.get("entity_type", "function"),
+                    "entity_name": row["entity_name"],
+                    "matched_target_type": row.get("matched_target_type"),
+                    "matched_target_id": row.get("matched_target_id"),
+                    "category": row["category"],
+                    "impact_level": row.get("impact_level", "low"),
+                    "confidence": row.get("confidence", 0.9),
+                    "reasons": json.dumps(
+                        row.get("reasons", ["同一功能的不同表述"]), ensure_ascii=False
+                    ),
+                    "diff_excerpt": (
+                        json.dumps(row["diff_excerpt"], ensure_ascii=False)
+                        if row.get("diff_excerpt")
+                        else None
+                    ),
+                    "graph_path": (
+                        json.dumps(row["graph_path"])
+                        if row.get("graph_path")
+                        else None
+                    ),
+                    "guard_note": row.get("guard_note"),
+                },
+            )
+            inserted.append(int(result.lastrowid))
+        session.commit()
+    finally:
+        session.close()
+    return inserted
+
+
+def count_match_results() -> int:
+    """匹配结果表的总行数（清场核对用：清完必须是 0）。"""
+    session = _session()
+    try:
+        return int(
+            session.execute(
+                text("SELECT COUNT(*) FROM incremental_match_results")
+            ).scalar()
+            or 0
+        )
+    finally:
+        session.close()
+
+
+def count_labels(project_id: int, target_type: str, target_id: int) -> int:
+    """某实体上的**生效**标签数（固化后应为 1，重复固化仍是 1）。"""
+    session = _session()
+    try:
+        return int(
+            session.execute(
+                text(
+                    "SELECT COUNT(*) FROM baseline_labels "
+                    "WHERE project_id = :pid AND target_type = :tt AND target_id = :tid "
+                    "AND status = 'active'"
+                ),
+                {"pid": project_id, "tt": target_type, "tid": target_id},
+            ).scalar()
+            or 0
+        )
+    finally:
+        session.close()
+
+
+def count_label_mappings(analysis_id: int) -> int:
+    """某次分析写出的标签**映射行**数（AC-388：标签与映射必须成对出现）。"""
+    session = _session()
+    try:
+        return int(
+            session.execute(
+                text(
+                    "SELECT COUNT(*) FROM incremental_labels WHERE analysis_id = :id"
+                ),
+                {"id": analysis_id},
+            ).scalar()
+            or 0
+        )
     finally:
         session.close()
 

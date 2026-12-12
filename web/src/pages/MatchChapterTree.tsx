@@ -127,11 +127,19 @@ function filterTree(
   return kept
 }
 
-/** 把节点树转成 antd `Tree` 的 `treeData`。 */
+/**
+ * 把节点树转成 antd `Tree` 的 `treeData`。
+ *
+ * **节点上挂 `data-testid`（`match-tree-item-{id}`）**：rc-tree 会把
+ * treeData 节点上的 `data-*` 属性透传到渲染出来的 `.ant-tree-treenode` 根节点上，
+ * 而**勾选状态只体现在那个根节点的 `aria-checked` 上**——
+ * 没有这个 testid 就只能靠爬 DOM 找树节点，红线不允许。
+ */
 function toTreeData(nodes: MatchChapterNode[]): DataNode[] {
   return nodes.map((node) => ({
     key: node.id,
     title: nodeTitle(node),
+    'data-testid': `match-tree-item-${node.id}`,
     children: node.children.length ? toTreeData(node.children) : undefined,
   }))
 }
