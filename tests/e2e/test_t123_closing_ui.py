@@ -41,6 +41,7 @@ TAB_NAMES = [
     "文档",
     "基线管理",
     "增量分析",
+    "精准比对",
     "测试点",
     "测试用例",
     "自动化执行",
@@ -52,6 +53,7 @@ TAB_ANCHORS = {
     "文档": "document-table",
     "基线管理": "baseline-keyword",
     "增量分析": "incremental-analysis-table",
+    "精准比对": "match-panel",
     "测试点": "test-point-analysis-table",
     "测试用例": "test-case-analysis-table",
     "自动化执行": "automation-asset-table",
@@ -163,8 +165,9 @@ def test_ac_214_all_ten_tabs_and_two_subtabs_render(
         shot(wide_admin_page, f"tab-{name}")
 
     # 最后一个 Tab 是「成员」——顺序不能被打乱（11 期：成员从第 2 位移到末位）
-    expect(top_tabs.nth(7)).to_contain_text("成员")
-    expect(top_tabs.nth(6)).to_contain_text("自动化执行")
+    # **索引随 Tab 数量变**：15 期 T239 并列新增了「精准比对」，末位 Tab 下标 +1
+    expect(top_tabs.nth(len(TAB_NAMES) - 1)).to_contain_text("成员")
+    expect(top_tabs.nth(len(TAB_NAMES) - 2)).to_contain_text("自动化执行")
 
     # ---- 「基线管理」内两个子 Tab ----
     wide_admin_page.get_by_role("tab", name="基线管理").click()
