@@ -45,14 +45,23 @@ def _cleanup_providers() -> None:
 
 
 def _first_pass_template(api) -> dict:
+    """取一条**业务页有动态下拉**的模板（15 期 T244 旧轨退役后换了载体）。
+
+    **为什么从 `incremental` 换到 `test_point`**：旧「增量分析」Tab 已于
+    T244 退役，而 `task_type='incremental'` 的模板**没有业务页下拉**了
+    （新链路的匹配模板是**按名字取**的，前端不提供下拉）。
+    `task_type='test_point'` 的模板在「测试点」Tab 有动态下拉
+    （`ProjectTestPointsTab` 的 `listAvailablePromptTemplates('test_point')`），
+    **能力等价**：系统设置里改模板 → 业务页的下拉动态出现。
+    """
     response = api.ctx.get(
         "/api/admin/prompt-templates",
-        params={"task_type": "incremental", "page_size": 100},
+        params={"task_type": "test_point", "page_size": 100},
         headers=api._headers(),
     )
     assert response.ok, response.text()
     items = response.json()["items"]
-    return next(item for item in items if "第一遍" in item["name"])
+    return next(item for item in items if item["status"] == "active")
 
 
 @pytest.mark.task("T87")
@@ -116,14 +125,16 @@ def test_ac_116_ac_117_settings_ui(admin_page: Page, api, shot):
         ).to_have_text(f"v{original_version + 1}")
         shot(page, "template-version-bumped")
 
-        # ---------------- 05 动态模板下拉 ----------------
+        # ---------------- 动态模板下拉（15 期 T244：载体从旧「增量分析」Tab 换成「测试点」Tab）----------------
         project = api.create_project(f"e2e-t87-{uuid.uuid4().hex[:6]}")
         page.goto(f"/projects/{project['id']}")
-        page.get_by_role("tab", name="增量分析").click()
-        select = page.get_by_test_id("incremental-template-select")
+        page.get_by_role("tab", name="测试点").click()
+        # 模板下拉在「发起生成」抽屉里（`test-point-template-select`）
+        page.get_by_test_id("test-point-analysis-create-btn").click()
+        select = page.get_by_test_id("test-point-template-select")
         expect(select).to_be_visible()
         # 展开下拉，选项里必须能看到系统设置里新建的那条模板。
-        # 刚切到 Tab 时首点可能被重渲染吞掉，没开就再点一次。
+        # 刚开抽屉时首点可能被重渲染吞掉，没开就再点一次。
         selector = page.locator(".ant-form-item", has_text="模板").locator(".ant-select").first
         dropdown = page.locator(".ant-select-dropdown:visible")
         selector.click()
@@ -138,7 +149,7 @@ def test_ac_116_ac_117_settings_ui(admin_page: Page, api, shot):
         expect(
             page.locator(".ant-form-item", has_text="模板")
         ).to_contain_text(template["name"])
-        shot(page, "incremental-template-dropdown")
+        shot(page, "dynamic-template-dropdown")
     finally:
         # 还原模板正文（会再 +1 版本，但内容回到原样，避免正文无限增长）
         api.ctx.put(

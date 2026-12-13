@@ -378,7 +378,8 @@ def test_match_solidify_adopt_new_entity_ui(
 def test_match_solidify_legacy_page_filters_ui(
     wide_admin_page: Page, api, make_user, shot
 ) -> None:
-    """AC-398 收口：旧页面看不到新链路记录，但 `GET /analyses` 仍含它。"""
+    """AC-398 收口（**15 期 T244 后**）：`GET /analyses` 仍含新链路记录（后端零改动），
+    且「精准比对」是**唯一**增量分析入口。"""
     ctx = _prepare(api, make_user)
     project_id = ctx["project"]["id"]
 
@@ -394,26 +395,11 @@ def test_match_solidify_legacy_page_filters_ui(
     _open_match_panel(wide_admin_page, ctx["project"]["name"])
     expect(wide_admin_page.get_by_test_id("match-panel")).to_be_visible()
 
-    # 旧页面：记录列表看不到新链路记录
-    wide_admin_page.get_by_role("tab", name="增量分析").click()
-    table = wide_admin_page.get_by_test_id("incremental-analysis-table")
-    expect(table).to_contain_text("还没有增量分析记录", timeout=60_000)
-    expect(
-        wide_admin_page.get_by_test_id(f"incremental-detail-btn-{ctx['analysis_id']}")
-    ).to_have_count(0)
-
-    # 旧页面：模板下拉看不到匹配模板
-    #
-    # **必须等模板回填完成再点开下拉**：模板是异步拉的，`reload()` 之后还会
-    # `form.setFieldValue('template_id', ...)` 回填一次——这会让 antd Select
-    # 重渲染，把刚打开的下拉**意外关闭**（antd 的已知竞态）。
-    # 「已选中的模板名可见」= 回填已完成，此后下拉不会再被关掉。
-    template_select = wide_admin_page.get_by_test_id("incremental-template-select")
-    expect(template_select).to_contain_text("第一遍", timeout=60_000)
-    template_select.click()
-    dropdown = wide_admin_page.locator(".ant-select-dropdown:visible")
-    expect(dropdown).to_contain_text("第一遍")
-    expect(dropdown).not_to_contain_text("匹配助手")
-    wide_admin_page.keyboard.press("Escape")
-    print("[断言] AC-398：旧页面记录列表与模板下拉都看不到新链路")
+    # 页面侧：旧轨退役后**只剩一个入口**（旧「增量分析」Tab 已下线，
+    # 它的 `template_name` 过滤补丁也随之消失——见 tasks.md §T244）。
+    top_tabs = wide_admin_page.get_by_role("tablist").first.get_by_role("tab")
+    expect(top_tabs).to_have_count(8)
+    expect(wide_admin_page.get_by_role("tab", name="增量分析")).to_have_count(0)
+    expect(wide_admin_page.get_by_role("tab", name="精准比对")).to_have_count(1)
+    print("[断言] AC-398：GET /analyses 仍含新链路 + 「精准比对」是唯一入口")
     shot(wide_admin_page, "t242-legacy-filter")

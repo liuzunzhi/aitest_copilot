@@ -801,7 +801,19 @@ def test_match_analysis_t241_discarded_panel_ui(
 def test_match_analysis_t241_ac398_legacy_filter_ui(
     wide_admin_page: Page, api, make_user, shot
 ) -> None:
-    """AC-398：旧页面看不到新链路记录，但接口响应仍含它；模板下拉也过滤。"""
+    """AC-398（**15 期 T244 后收口**）：后端 `GET /analyses` **零改动**，
+    新链路记录在接口里可见，且**「精准比对」是唯一入口**。
+
+    **T244 改变了这条断言的前提**：旧版验的是「旧页面按 `template_name`
+    过滤掉新链路记录」——那是**双轨制**的兼容补丁（旧页面还在时才有意义）。
+    旧轨退役后**旧页面已不存在**，过滤补丁也随之消失（`ProjectIncrementalTab.tsx`
+    连同两处 filter 一起删除）。
+
+    **AC-398 的实质没变**：**后端 `GET /analyses` 响应一个字节都没改**——
+    新链路记录照样在列表里，只是前端不再需要过滤了（因为只有一个入口）。
+    故这条断言保留接口侧，并把「页面侧」改成守 T244 的新判据：
+    **「精准比对」是唯一的增量分析入口**。
+    """
     ctx = _prepare_project(api, make_user)
     project_id = ctx["project"]["id"]
 
@@ -814,33 +826,19 @@ def test_match_analysis_t241_ac398_legacy_filter_ui(
     assert matched[0]["template_name"] == "增量分析·匹配助手·防呆"
     print(
         f"[断言] GET /analyses 仍含新链路记录 id={ctx['analysis_id']}"
-        f"（template={matched[0]['template_name']}）"
+        f"（template={matched[0]['template_name']}）—— 后端零改动"
     )
 
     wide_admin_page.reload()
     _open_match_panel(wide_admin_page, ctx["project"]["name"])
     expect(wide_admin_page.get_by_test_id("match-panel")).to_be_visible()
 
-    # ---- 旧页面：记录列表看不到新链路记录 ----
-    wide_admin_page.get_by_role("tab", name="增量分析").click()
-    table = wide_admin_page.get_by_test_id("incremental-analysis-table")
-    expect(table).to_contain_text("还没有增量分析记录", timeout=60_000)
-    expect(
-        wide_admin_page.get_by_test_id(f"incremental-detail-btn-{ctx['analysis_id']}")
-    ).to_have_count(0)
-
-    # ---- 旧页面：模板下拉看不到匹配模板（第一遍模板仍在）----
-    #
-    # **必须等模板回填完成再点开下拉**：模板是异步拉的，回填会触发 antd Select
-    # 重渲染，把刚打开的下拉**意外关闭**（antd 的已知竞态）。
-    template_select = wide_admin_page.get_by_test_id("incremental-template-select")
-    expect(template_select).to_contain_text("第一遍", timeout=60_000)
-    template_select.click()
-    dropdown = wide_admin_page.locator(".ant-select-dropdown:visible")
-    expect(dropdown).to_contain_text("第一遍")
-    expect(dropdown).not_to_contain_text("匹配助手")
-    wide_admin_page.keyboard.press("Escape")
-    print("[断言] 旧页面记录列表与模板下拉都看不到新链路（AC-398 + 偏差 #1）")
+    # ---- 页面侧：唯一入口 = 「精准比对」，旧「增量分析」Tab 不存在 ----
+    top_tabs = wide_admin_page.get_by_role("tablist").first.get_by_role("tab")
+    expect(top_tabs).to_have_count(8)
+    expect(wide_admin_page.get_by_role("tab", name="增量分析")).to_have_count(0)
+    expect(wide_admin_page.get_by_role("tab", name="精准比对")).to_have_count(1)
+    print("[断言] 顶层 8 个 Tab：旧「增量分析」不存在，「精准比对」唯一")
     shot(wide_admin_page, "t241-legacy-filter")
 
 

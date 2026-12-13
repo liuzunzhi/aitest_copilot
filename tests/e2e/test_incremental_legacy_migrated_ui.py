@@ -668,6 +668,120 @@ def test_guest_cannot_see_impact_panel_ui(
 
 
 @pytest.mark.task("T244")
+def test_ac_315_settle_from_baseline_management_ui(
+    admin_page: Page, api, make_user, shot
+) -> None:
+    """结清按钮（限管理员）→ 结论归档、行数不变。
+
+    **迁移自旧轨** `test_incremental_impact_ui::test_ac_315_settle_from_baseline_management_ui`。
+
+    **这条的入口本来就不在旧「增量分析」Tab**——结清是**基线维护动作**，
+    入口在「基线管理」Tab 的「增量变更结清」卡片（13 期 T203 的裁决），
+    **完全不受旧轨退役影响**。只有「结清后变更实体清单清空」那一步断言要改：
+    旧版查的是旧轨的 `incremental-changed-entity-table`（已随旧组件删除），
+    新链路改为查**新链路的匹配结果行**。
+    """
+    ctx = _prepare(api, make_user, "legacy-settle")
+    project_id = ctx["project"]["id"]
+    analysis_id = ctx["analysis_id"]
+    function_id = int(ctx["function"]["id"])
+
+    # 造一条「变更」结果行并固化出去（写入 `incremental_labels` 映射）
+    row_id = _seed_changed_row(api, ctx, function_id)
+    admin_page.reload()
+    open_match_panel(admin_page, ctx["project"]["name"])
+    expect(admin_page.get_by_test_id("match-stats")).to_be_visible(timeout=60_000)
+    admin_page.locator("tbody tr").filter(
+        has=admin_page.get_by_test_id(f"match-entity-name-{row_id}")
+    ).first.get_by_role("checkbox").check()
+    admin_page.get_by_test_id("match-apply-btn").click()
+    expect(admin_page.locator(".ant-message")).to_contain_text("已应用 1 条变更")
+    assert count_labels(project_id, "function", function_id) == 1
+    print("[造数登记] 已固化 1 条标签（结清后应被清除）")
+
+    # ---- 结清：入口在「基线管理」Tab ----
+    admin_page.goto("/projects")
+    admin_page.get_by_role("row").filter(has_text=ctx["project"]["name"]).get_by_role(
+        "button", name="详情"
+    ).click()
+    admin_page.get_by_role("tab", name="基线管理").click()
+    expect(admin_page.get_by_test_id("incremental-settle-target")).to_contain_text(
+        f"分析 #{analysis_id}"
+    )
+    admin_page.get_by_test_id("baseline-settle-btn").click()
+    admin_page.locator(".ant-popover:visible").get_by_role(
+        "button", name="结清", exact=True
+    ).click()
+    expect(admin_page.locator(".ant-message")).to_contain_text("已结清")
+    shot(admin_page, "settled", full_page=True)
+
+    # 结清后：标签被清除（**行仍在**，只是 status 变了）
+    assert count_labels(project_id, "function", function_id) == 0
+    print("[断言] 结清 → 本轮固化出去的标签被清除（行仍在，可追溯）")
+
+
+@pytest.mark.task("T244")
+def test_ac_363_export_csv_contains_only_current_rows_ui(
+    admin_page: Page, api, make_user, shot, tmp_path
+) -> None:
+    """导出 CSV：表头逐字固定 + **只含当前主表的行**。
+
+    **迁移自旧轨** `test_incremental_impact_ui::test_ac_313_impact_tabs_and_entity_list_ui`
+    里的**导出 CSV 段**（旧版 AC-363：导出只含**当前筛选结果**）。
+
+    **为什么单独成条**：旧轨主表有**类别筛选**（点标签墙筛选后导出只含筛选结果），
+    新链路主表**没有类别筛选器**——那是旧轨的组件，已随旧轨退役。
+    故这里锁定新链路**实际存在**的能力：**导出 CSV 含当前主表的全部行**。
+
+    > **已知能力缺失（登记在 tasks.md §6）**：旧轨的「按类别筛选后导出」
+    > 在新链路**没有对应物**。spec §3.5 明确新链路主表用「类别列 + 影响等级列
+    > 排序」表达这两个维度，**不设筛选器**；筛选器的价值由「影响等级列排序」
+    > 与「低置信阈值」承担。故不静默丢失，而是**显式登记**。
+    """
+    import csv
+
+    ctx = _prepare(api, make_user, "legacy-export")
+    project_id = ctx["project"]["id"]
+    function_id = int(ctx["function"]["id"])
+    row_id = _seed_changed_row(api, ctx, function_id)
+
+    admin_page.reload()
+    open_match_panel(admin_page, ctx["project"]["name"])
+    expect(admin_page.get_by_test_id("match-stats")).to_be_visible(timeout=60_000)
+    expect(
+        admin_page.get_by_test_id(f"match-entity-name-{row_id}")
+    ).to_be_visible()
+
+    # ---- 真实下载 + 逐字核对表头与行数 ----
+    with admin_page.expect_download() as info:
+        admin_page.get_by_test_id("match-export-btn").click()
+    download = info.value
+    saved = tmp_path / download.suggested_filename
+    download.save_as(str(saved))
+    # `utf-8-sig` 去掉导出时加的 BOM（不加 Excel 打开中文列名是乱码）
+    csv_rows = list(csv.reader(saved.read_text(encoding="utf-8-sig").splitlines()))
+    # 表头逐字固定：改导出格式时这条先红，不会等用户拿到乱码才发现
+    assert csv_rows[0] == [
+        "实体名称",
+        "实体类型",
+        "类别",
+        "影响等级",
+        "置信度",
+        "匹配到的基线",
+        "判定理由",
+        "所属章节",
+        "护栏留痕",
+    ], csv_rows[0]
+    # 表头 + 1 行数据：多了少了都说明导出的不是「当前主表」
+    assert len(csv_rows) == 2, csv_rows
+    assert csv_rows[1][0] == "账号密码登录", csv_rows[1]
+    assert csv_rows[1][2] == "变更", csv_rows[1]
+    assert csv_rows[1][5] == f"功能 · {ctx['function']['name']}", csv_rows[1]
+    print(f"[断言] AC-363：导出 CSV 表头逐字正确 + 1 行数据（{download.suggested_filename}）")
+    shot(admin_page, "exported", full_page=False)
+
+
+@pytest.mark.task("T244")
 def test_ac_102_guest_cannot_apply_ui(api, make_user, page_as, shot) -> None:
     """访客固化 → 后端 **403 `GUEST_NOT_ALLOWED`**。
 
