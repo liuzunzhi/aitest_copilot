@@ -149,8 +149,30 @@ def _purge_residual_rows() -> None:
         connection.execute(text("SET FOREIGN_KEY_CHECKS = 1"))
 
 
+def _is_e2e_session(pytestconfig: pytest.Config) -> bool:
+    """本次会话是不是**前台 e2e**。
+
+    e2e 库（`aitest_copilot_e2e`）是**长期库**：里面有手工维护的 `admin` 账号
+    与人工造的数据，清库是后端单测的职责，不该由前台会话触发。
+
+    **为什么必须显式判断**（15 期 T244 真实事故）：`scripts/run_e2e.py` 只把
+    `DB_DSN=..._e2e` 注入 uvicorn 子进程；但只要有人在 shell 里 `export DB_DSN`
+    指向 e2e 库，pytest 子进程就会继承它 → 库名带 `_e2e` 标记 →
+    `_switch_to_test_database` 尊重显式设置不再切换 → 会话级清理把 **e2e 库的
+    `users` 整表删光**（表现为所有 e2e 用例 401 `INVALID_CREDENTIALS`）。
+
+    判据用两个「只有前台会话才有的」特征（任一命中即视为 e2e）：
+    `-m e2e` 的 markexpr，或 pytest-playwright 的 `--base-url`。
+    """
+    if (pytestconfig.getoption("markexpr", "") or "").strip() == "e2e":
+        return True
+    return bool(pytestconfig.getoption("base_url", None))
+
+
 @pytest.fixture(scope="session", autouse=True)
-def _purge_residual_test_data(_require_database) -> Iterator[None]:
+def _purge_residual_test_data(
+    _require_database, pytestconfig: pytest.Config
+) -> Iterator[None]:
     """会话前后各清一次业务表，切断「真 commit 的用例」留下的跨轮脏数据。
 
     `db` 夹具靠外层事务回滚隔离，但少数用例（并发、跨会话）必须走
@@ -162,9 +184,17 @@ def _purge_residual_test_data(_require_database) -> Iterator[None]:
     （本轮留下的）。种子/配置表在 `_PRESERVED_TABLES` 白名单里，不动。
 
     注意：本夹具假设测试库不承载人工数据——这与现有用例「断言空库」
-    的前提一致。`SKIP_DB_PRECHECK=1`（不连库的场景）时整体跳过。
+    的前提一致。`SKIP_DB_PRECHECK=1`（不连库的场景）时整体跳过；
+    **前台 e2e 会话也整体跳过**（e2e 库有手工维护的 admin，见 `_is_e2e_session`）。
     """
     if os.getenv("SKIP_DB_PRECHECK") == "1":
+        yield
+        return
+
+    # 前台 e2e 会话一律不清库（见 `_is_e2e_session`：e2e 库有手工维护的 admin）。
+    # 前台数据由 `tests/e2e/conftest.py::cleanup_e2e_data` 按 `e2e-` 前缀清理。
+    if _is_e2e_session(pytestconfig):
+        print("\n[测试隔离] 本次是前台 e2e 会话，跳过会话级业务表清理。")
         yield
         return
 

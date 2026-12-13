@@ -1006,6 +1006,9 @@ e2e `-k "baseline"` **35 passed**（60 deselected）、`-k "derive or process_ba
     `INVALID_CREDENTIALS`**；恢复方式：往 e2e 库 `users` 表补一行
     `admin / hash(Admin12345) / global_role=system_admin / status=active`。
     **判定特征**：`dev_check.py` 报「登录 admin 失败（HTTP 401），无法判定连的是哪个库」。
+    **已加固（2026-12-13）**：`tests/conftest.py` 新增 `_is_e2e_session`，
+    前台会话（`-m e2e` 或带 `--base-url`）**整体跳过**会话级清理，
+    即使误 export 了 `DB_DSN` 指向 e2e 库也不会再删 `users`。
 
 ## 5. 04 收尾完成情况（2026-11-17）
 
