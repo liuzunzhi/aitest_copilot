@@ -106,12 +106,14 @@ aitest_copilot/
 │       └── pages/                # 页面与 Tab 组件
 │           ├── ProjectDetailPage.tsx        # 项目详情：8 个顶层 Tab 的宿主
 │           ├── ProjectDocumentsTab.tsx / ProjectBaselinesTab.tsx / ProjectBaselineTree.tsx
-│           ├── ProjectIncrementalTab.tsx / ProjectTestPointsTab.tsx / ProjectTestCasesTab.tsx
+│           ├── ProjectTestPointsTab.tsx / ProjectTestCasesTab.tsx
 │           ├── ProjectAutomationTab.tsx / ProjectTodoCard.tsx
-│           ├── IncrementalImpactPanel.tsx   # 13 期：变更波及分析面板
-│           ├── ImpactEntityTable.tsx        # 13 期：受影响实体表
-│           ├── NewDraftPanel.tsx            # 13 期：新实体草稿面板
-│           ├── ChapterPicker.tsx            # 13 期：章节树选择器（单选 / 多选）
+│           ├── MatchAnalysisPanel.tsx       # 15 期：精准比对（新链路，唯一增量分析入口）
+│           ├── MatchChapterTree.tsx         # 15 期：可勾选章节树（分析根）
+│           ├── MatchEntityTable.tsx         # 15 期：匹配结果主表
+│           ├── MatchNewDraftPanel.tsx       # 15 期：新增实体面板（Tab ②）
+│           ├── MatchDiscardedPanel.tsx      # 15 期：未命中与丢弃（Tab ③）
+│           ├── MatchTraceDrawer.tsx         # 15 期：详情抽屉（四段）
 │           └── settings/         # LlmProviderPanel（含思维链开关）/ PromptTemplatePanel
 │
 ├── migrations/                   # Alembic 迁移（当前 head = 0034）
@@ -137,7 +139,7 @@ aitest_copilot/
 | 02 | **Projects** 项目与申请 | `app/projects/router.py`（`/api/projects`）<br>`app/applications/router.py`（`/api/applications`）<br>`app/admin/applications_router.py`（`/api/admin`）<br>`app/users/router.py`（`/api/admin/users`） | `app/projects/service.py`、`query_service.py`、`apply_service.py` | `pages/ProjectListPage.tsx`<br>`AvailableProjectsPage.tsx`、`MyApplicationsPage.tsx`、`AdminApplicationsPage.tsx`、`AdminUsersPage.tsx` |
 | 03 | **Documents** 文档解析 | `app/documents/router.py`（`/api/projects/{id}/documents`） | `app/documents/service.py`、`parser.py`、`pdf.py` | 项目详情 **「文档」Tab**<br>`ProjectDocumentsTab.tsx` |
 | 04 | **Baseline** 功能基线 | `app/baselines/router.py`（`/api/projects/{id}/baselines/...`） | `app/baselines/service.py`（模块/功能/功能点、标签、快照、审核）、`derive.py`（反推引擎）、`approval.py`、`references.py`、`constants.py` | 项目详情 **「基线管理」Tab**<br>`ProjectBaselineTree.tsx`、`ProjectBaselineSnapshots.tsx`、`BaselineDeriveDrawer.tsx`、`BaselineReviewDrawer.tsx` |
-| 05 | **Incremental** 增量分析 | `app/incremental/router.py`（`/api/projects/{id}/incremental`）<br>`app/incremental/links_router.py`（`.../documents/{id}/versions/{vid}/links`） | `app/incremental/service.py`、`engine.py`（章节循环）、`context.py` / `context2b.py`（上下文与 Prompt）、`second_pass.py`（二遍裁决）、`apply.py`（标签落库）、`links.py` | 项目详情 **「增量分析」Tab**<br>`ProjectIncrementalTab.tsx`、`ProjectIncrementalDrawer.tsx`、`IncrementalSecondPass.tsx`、`IncrementalApply.tsx`、`ChapterLinkDrawer.tsx` |
+| 05 | **Incremental** 增量分析 | `app/incremental/router.py`（`/api/projects/{id}/incremental`）<br>`app/incremental/match_router.py`（**15 期新链路**：建记录 / scope-run / 进度 / 结果 / 固化）<br>`app/incremental/links_router.py`（`.../documents/{id}/versions/{vid}/links`） | `app/incremental/service.py`、`matcher.py`（**15 期**：防呆匹配 + L2 护栏）、`match_prompt.py`、`match_context.py`、`match_scope.py`、`match_config.py`、`graph_walk.py`、`engine.py`、`context.py` / `context2b.py`、`second_pass.py`、`apply.py`、`links.py` | 项目详情 **「精准比对」Tab**（15 期新链路，**旧「增量分析」Tab 已于 T244 退役**）<br>`MatchAnalysisPanel.tsx`、`MatchChapterTree.tsx`、`MatchEntityTable.tsx`、`MatchNewDraftPanel.tsx`、`MatchDiscardedPanel.tsx`、`MatchTraceDrawer.tsx`、`ChapterLinkDrawer.tsx` |
 | 06 | **LLM** 大模型与模板 | `app/llm_admin/router.py`<br>`admin_router`（`/api/admin/llm-providers`、`/api/admin/prompt-templates`）<br>`templates_router`（`/api/prompt-templates`） | `app/llm_admin/provider_service.py`、`template_service.py`；底座 `app/llm/provider.py`、`openai_compat.py`、`mock.py`、`json_utils.py`、`crypto.py`、`run_log.py` | **「系统设置」页**<br>`pages/settings/LlmProviderPanel.tsx`、`PromptTemplatePanel.tsx` |
 | 07 | **TestPoints** 测试点 | `app/test_points/router.py`（`/api/projects/{id}/test-points`） | `app/test_points/service.py`、`engine.py`（纯函数）、`context.py` | 项目详情 **「测试点」Tab**<br>`ProjectTestPointsTab.tsx`、`TestPointDrawer.tsx` |
 | 08 | **TestCases** 测试用例 | `app/test_cases/router.py`（`/api/projects/{id}/test-cases`） | `app/test_cases/service.py`、`engine.py`、`context.py`、`fingerprint.py`（SHA-256 待复核判定）、`labels.py`、`exporter.py`（Excel 导出） | 项目详情 **「测试用例」Tab**<br>`ProjectTestCasesTab.tsx`、`TestCaseDrawer.tsx`、`TestCaseStepsEditor.tsx` |
@@ -146,10 +148,10 @@ aitest_copilot/
 | 11 | **NavTabs** 导航收敛 | —（纯前端） | — | `ProjectDetailPage.tsx`（顶层 10 → 8 个 Tab）、`ProjectMembersTab.tsx` |
 | 12 / 12.5 | **ChapterLink** 章节引用图 | `app/incremental/links_router.py`（7 个端点：列表 / 新建 / 抽取引用 / AI 分析 / 单条与批量采纳 / 删除） | `app/incremental/links.py`、`link_analyze.py`（AI 分析 + 优雅降级）、`app/models/chapter_link.py` | `ChapterLinkDrawer.tsx`、`ChapterLinkTable.tsx`、`ChapterLinkDetailModal.tsx` |
 | 12.6 ~ 12.9 | **Baseline UX** 基线体验 | `app/baselines/router.py`（推导进度接口等） | `app/common/progress.py`（进度快照） | `ProjectBaselineTree.tsx`、`BaselineDetailPanel.tsx`、`AiProgressLog.tsx` |
-| 12.10 | **MatchFix** 增量「瞎认亲戚」修复 | —（既有端点内改） | `app/incremental/engine.py`（防呆三条）、`context.py`（Prompt 硬约束）、`service.py`（`target_name` 读时注入） | `incrementalMeta.tsx`、`ProjectIncrementalDrawer.tsx` |
+| 12.10 | **MatchFix** 增量「瞎认亲戚」修复 | —（既有端点内改） | `app/incremental/engine.py`（防呆三条）、`context.py`（Prompt 硬约束）、`service.py`（`target_name` 读时注入） | `incrementalMeta.tsx` |
 | 12.11 | **Thinking** 关闭思维链 | `app/llm_admin/router.py`（配置项透传） | `app/llm/openai_compat.py`（按模型族分派 `thinking` / `enable_thinking` / `reasoning_effort`）、`app/llm/provider.py`（唯一工厂入口） | `pages/settings/LlmProviderPanel.tsx`（思维链开关 + max_tokens） |
-| **13** | **Impact** 变更波及分析 | `app/incremental/impact_router.py`（8 个端点，见下表） | `app/incremental/impact.py`（种子四通道 → 3 跳 BFS → 实体映射 → 评审回写 → 结清） | `ProjectIncrementalDrawer.tsx`（抽屉改双 Tab）、`IncrementalImpactPanel.tsx`、`ImpactEntityTable.tsx`、`NewDraftPanel.tsx`、`ChapterPicker.tsx` |
-| **13** | **NewDraft** 新实体草稿池 | 同上（草稿 4 端点） | `app/baselines/new_drafts.py`（列表 / 落库 / 编辑 / 丢弃 / 采纳）、`app/models/baseline_new_drafts.py` | `NewDraftPanel.tsx` |
+| **13** | **Impact** 变更波及分析 | `app/incremental/impact_router.py`（8 个端点，见下表） | `app/incremental/impact.py`（种子四通道 → 3 跳 BFS → 实体映射 → 评审回写 → 结清） | **旧前端已于 15 期 T244 退役**（`ProjectIncrementalDrawer` / `IncrementalImpactPanel` / `ImpactEntityTable` / `ImpactChapterTree` / `ImpactTraceDrawer`）；后端端点**保留**（结清仍用 `settle_round`） |
+| **13** | **NewDraft** 新实体草稿池 | 同上（草稿 4 端点） | `app/baselines/new_drafts.py`（列表 / 落库 / 编辑 / 丢弃 / 采纳）、`app/models/baseline_new_drafts.py` | **旧 `NewDraftPanel.tsx` 已于 T244 退役**；新链路复用同一套草稿端点 → `MatchNewDraftPanel.tsx`（Tab ②） |
 | **13** | **Settle** 迭代结清 | `POST .../incremental/analyses/{id}/settle`（**限管理员**） | `impact.py::settle_round`（归档结论 + 清本轮标签 + 审计 + 幂等） | `ProjectBaselineManagementTab.tsx`（`incremental-settle-section`） |
 
 ### 13 期新增端点一览（前缀 `/api/projects/{project_id}/incremental`）
