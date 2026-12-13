@@ -65,6 +65,7 @@ from tests.e2e.support import (
     count_label_mappings,
     count_labels,
     function_source_method,
+    label_source_analysis,
     seed_match_results,
 )
 
@@ -432,3 +433,281 @@ def test_ac_286_289_incident_scenario_ui(
     )
     print("[断言] 丢弃明细可见（说明「没匹配上」有留痕，不是静默为空）")
     shot(admin_page, "incident")
+
+
+# --------------------------------------------------------------------------
+# 第二批：旧「变更波及分析」/「应用产出」→ 新「精准比对」的固化闭环
+# --------------------------------------------------------------------------
+
+
+def _seed_changed_row(api, ctx: dict, target_id: int) -> int:
+    """补一条「变更」结果行（主表只收 changed / affected，不补写就点不到固化）。"""
+    by_title = ctx["by_title"]
+    chapter = by_title.get("2.1 账号密码登录") or int(ctx["chapters"][0]["id"])
+    row_ids = seed_match_results(
+        ctx["analysis_id"],
+        [
+            {
+                "root_chapter_id": chapter,
+                "entity_name": "账号密码登录",
+                "matched_target_type": "function",
+                "matched_target_id": target_id,
+                "category": "changed",
+                "impact_level": "high",
+                "confidence": 0.92,
+                "reasons": [
+                    "与基线功能「账号密码登录」指向同一个业务能力，仅提示文案有微调。"
+                ],
+            }
+        ],
+    )
+    return row_ids[0]
+
+
+@pytest.mark.task("T244")
+def test_ac_314_323_review_writes_label_with_trace_ui(
+    admin_page: Page, api, make_user, shot
+) -> None:
+    """勾选实体 → **固化到基线** → 基线标签生效且可经 `source_analysis_id` 溯源。
+
+    **迁移自旧轨** `test_incremental_impact_ui::test_ac_314_323_review_writes_label_with_trace_ui`。
+    旧版点【评审通过】写标签，新链路点【**应用变更**】写标签——
+    **底层完全同一条**（`apply.write_labels`），所以断言口径逐字保留，
+    只把「评审通过」换成「应用变更」（15 期词汇红线 R13）。
+    """
+    ctx = _prepare(api, make_user, "legacy-review")
+    project_id = ctx["project"]["id"]
+    function_id = int(ctx["function"]["id"])
+    row_id = _seed_changed_row(api, ctx, function_id)
+    print(f"[造数登记] 匹配结果行 id={row_id} —— 这条是我造的，请勿同时操作")
+
+    admin_page.reload()
+    open_match_panel(admin_page, ctx["project"]["name"])
+    expect(admin_page.get_by_test_id("match-stats")).to_be_visible(timeout=60_000)
+
+    # 勾选那一行 → 【应用变更 (1)】
+    row = admin_page.locator("tbody tr").filter(
+        has=admin_page.get_by_test_id(f"match-entity-name-{row_id}")
+    ).first
+    expect(row).to_be_visible()
+    row.get_by_role("checkbox").check()
+    expect(admin_page.get_by_test_id("match-apply-btn")).to_contain_text("应用变更 (1)")
+    admin_page.get_by_test_id("match-apply-btn").click()
+    expect(admin_page.locator(".ant-message")).to_contain_text("已应用 1 条变更")
+    shot(admin_page, "reviewed", full_page=False)
+
+    # 标签生效：基线侧出现一条 `changed` 标签 + 一条映射行（成对）
+    assert count_labels(project_id, "function", function_id) == 1
+    assert count_label_mappings(ctx["analysis_id"]) == 1
+    labels = api.ctx.get(
+        f"/api/projects/{project_id}/baselines/labels",
+        params={"target_type": "function", "target_id": function_id},
+        headers=_headers(api),
+    )
+    assert labels.status == 200, labels.text()
+    items = labels.json()["items"]
+    assert items, "固化后基线侧应出现标签"
+    assert items[0]["label_type"] == "changed"
+
+    # AC-323：零迁移的间接溯源——标签只带 source_analysis_id，文档经分析记录拿到
+    trace = label_source_analysis(items[0]["id"])
+    assert trace["status"] == "active"
+    assert trace["source_analysis_id"] == ctx["analysis_id"]
+    print("[断言] AC-314/323：固化写标签 + 映射成对 + 可间接溯源")
+
+
+@pytest.mark.task("T244")
+def test_ac_319_edit_then_adopt_draft_ui(
+    admin_page: Page, api, make_user, shot
+) -> None:
+    """草稿编辑 → **采纳并写入基线** → 基线新增功能且 `source_method='incremental_new'`。
+
+    **迁移自旧轨** `test_incremental_impact_ui::test_ac_319_edit_then_adopt_draft_ui`。
+    旧版在旧草稿面板里编辑 / 采纳，新链路在 **Tab ②** 里做——
+    **底层同一条**（`PATCH /new-drafts/{id}` + `POST /new-drafts/{id}/adopt`）。
+    """
+    ctx = _prepare(api, make_user, "legacy-draft")
+    project_id = ctx["project"]["id"]
+    document_id = int(ctx["uploaded"]["document"]["id"])
+    version_id = int(ctx["uploaded"]["version"]["id"])
+    chapter = ctx["by_title"].get("2.1 账号密码登录") or int(ctx["chapters"][0]["id"])
+    draft_ids = _seed_drafts(
+        project_id,
+        ctx["analysis_id"],
+        [
+            {
+                "name": "退款审核",
+                "description": "新增退款审核流程",
+                "document_id": document_id,
+                "document_version_id": version_id,
+                "source_chapter_id": chapter,
+            }
+        ],
+    )
+    draft_id = draft_ids[0]
+    print(f"[造数登记] 草稿 id={draft_id} —— 这条是我造的，请勿同时操作")
+
+    admin_page.reload()
+    open_match_panel(admin_page, ctx["project"]["name"])
+    expect(admin_page.get_by_test_id("match-stats")).to_be_visible(timeout=60_000)
+
+    # ---- Tab ②：编辑草稿名与描述（行内编辑，保存后列表即时刷新）----
+    admin_page.get_by_test_id("match-tab-drafts").click()
+    expect(admin_page.get_by_test_id("match-drafts-panel")).to_be_visible(
+        timeout=30_000
+    )
+    admin_page.get_by_test_id(f"match-draft-edit-{draft_id}").click()
+    admin_page.get_by_test_id(f"match-draft-name-{draft_id}").fill("退款审核V2")
+    admin_page.get_by_test_id(f"match-draft-desc-{draft_id}").fill("退款审核流程说明")
+    admin_page.get_by_test_id(f"match-draft-save-{draft_id}").click()
+    expect(admin_page.locator(".ant-message")).to_contain_text("已保存")
+    expect(admin_page.get_by_test_id(f"match-draft-title-{draft_id}")).to_contain_text(
+        "退款审核V2"
+    )
+    shot(admin_page, "draft-edited", full_page=False)
+
+    # ---- 采纳：选所属模块 → 勾选 → 【采纳并写入基线 (1)】----
+    admin_page.get_by_test_id(f"match-draft-parent-{draft_id}").click()
+    admin_page.locator(
+        ".ant-select-dropdown:visible .ant-select-item-option",
+        has_text=ctx["module"]["name"],
+    ).first.click()
+    admin_page.locator("tbody tr").filter(
+        has=admin_page.get_by_test_id(f"match-draft-title-{draft_id}")
+    ).first.get_by_role("checkbox").check()
+    expect(admin_page.get_by_test_id("match-adopt-btn")).to_contain_text(
+        "采纳并写入基线 (1)"
+    )
+    admin_page.get_by_test_id("match-adopt-btn").click()
+    expect(admin_page.locator(".ant-message")).to_contain_text("已采纳并写入基线 1 条")
+
+    assert function_source_method(project_id, "退款审核V2") == "incremental_new"
+    print("[断言] AC-319：草稿编辑 → 采纳 → 基线新增功能（source_method=incremental_new）")
+    shot(admin_page, "draft-adopted", full_page=False)
+
+
+@pytest.mark.task("T244")
+def test_ac_98_101_apply_then_revoke_ui(
+    admin_page: Page, api, make_user, shot
+) -> None:
+    """固化到基线 → 标签生效可见 → 人工清除 → 标签被撤销。
+
+    **迁移自旧轨** `test_incremental_apply_ui::test_ac_98_101_apply_then_revoke_ui`。
+    旧版走「应用产出」段（`apply.write_labels`），新链路走【**应用变更**】——
+    **底层同一条写路径**，所以「固化 → 标签生效 → 人工清除 → 撤销」四步断言
+    逐字保留。
+    """
+    ctx = _prepare(api, make_user, "legacy-apply")
+    project_id = ctx["project"]["id"]
+    function_id = int(ctx["function"]["id"])
+    row_id = _seed_changed_row(api, ctx, function_id)
+    print(f"[造数登记] 匹配结果行 id={row_id} —— 这条是我造的，请勿同时操作")
+
+    admin_page.reload()
+    open_match_panel(admin_page, ctx["project"]["name"])
+    expect(admin_page.get_by_test_id("match-stats")).to_be_visible(timeout=60_000)
+
+    # ---- 固化：勾选 → 【应用变更 (1)】----
+    row = admin_page.locator("tbody tr").filter(
+        has=admin_page.get_by_test_id(f"match-entity-name-{row_id}")
+    ).first
+    row.get_by_role("checkbox").check()
+    admin_page.get_by_test_id("match-apply-btn").click()
+    expect(admin_page.locator(".ant-message")).to_contain_text("已应用 1 条变更")
+    assert count_labels(project_id, "function", function_id) == 1
+    print("[断言] 固化后：基线侧 1 条生效标签")
+    shot(admin_page, "applied")
+
+    # ---- 人工清除标签 → 标签被撤销（不物理删行）----
+    labels = api.ctx.get(
+        f"/api/projects/{project_id}/baselines/labels",
+        params={"target_type": "function", "target_id": function_id},
+        headers=_headers(api),
+    )
+    items = labels.json()["items"]
+    assert items, "固化后应有标签"
+    for label in items:
+        # **标签主键字段是 `id`**（`LabelOut` 的第一个字段）——
+        # 不是 `baseline_label_id`（那是 `incremental_labels` 映射行的外键名）。
+        cleared = api.ctx.post(
+            f"/api/projects/{project_id}/baselines/labels/{label['id']}/clear",
+            data={"clear_reason": "misjudged"},
+            headers=_headers(api),
+        )
+        assert cleared.status == 200, cleared.text()
+
+    # 生效标签数回到 0（行仍在，只是 status 变了）
+    assert count_labels(project_id, "function", function_id) == 0
+    print("[断言] 人工清除后：生效标签 0 条（行仍在，可追溯）")
+    shot(admin_page, "revoked")
+
+
+@pytest.mark.task("T244")
+def test_guest_cannot_see_impact_panel_ui(
+    api, make_user, page_as, shot
+) -> None:
+    """访客**只读**：能看主表，但**没有固化入口**。
+
+    **迁移自旧轨** `test_incremental_impact_ui::test_guest_cannot_see_impact_panel_ui`。
+    旧版断言访客看不到「变更波及分析面板」；新链路的等价物是
+    「访客不能固化」——【应用变更】对访客**禁用**（后端 403 `GUEST_NOT_ALLOWED`）。
+    """
+    ctx = _prepare(api, make_user, "legacy-guest-impact")
+    guest = make_user()
+    api.add_member(ctx["project"]["id"], guest["id"], "guest")
+
+    page = page_as(guest["username"], path=f"/projects/{ctx['project']['id']}")
+    page.get_by_role("tab", name="精准比对").click()
+    expect(page.get_by_test_id("match-panel")).to_be_visible()
+    # 访客能**看**主表（读端点成员可读，含访客）
+    expect(page.get_by_test_id("match-entity-table")).to_be_visible(timeout=60_000)
+    # 但**不能固化**：【应用变更】按钮禁用
+    expect(page.get_by_test_id("match-apply-btn")).to_be_disabled()
+    print("[断言] 访客：主表可读，【应用变更】禁用")
+    shot(page, "guest-readonly")
+
+
+@pytest.mark.task("T244")
+def test_ac_102_guest_cannot_apply_ui(api, make_user, page_as, shot) -> None:
+    """访客固化 → 后端 **403 `GUEST_NOT_ALLOWED`**。
+
+    **迁移自旧轨** `test_incremental_apply_ui::test_ac_102_guest_cannot_apply_ui`。
+    旧版断言访客看不到「应用产出」按钮；新链路除了按钮禁用，还要**接口层**
+    也拦住——**直接打接口断言 403**（按钮禁用只是前端表现，接口才是防线）。
+    """
+    ctx = _prepare(api, make_user, "legacy-guest-apply")
+    guest = make_user()
+    api.add_member(ctx["project"]["id"], guest["id"], "guest")
+
+    from tests.e2e.support import USER_PASSWORD, token_for
+
+    guest_token = token_for(api.ctx, guest["username"], USER_PASSWORD)
+
+    # 接口层：访客固化 → 403
+    response = api.ctx.post(
+        f"/api/projects/{ctx['project']['id']}/incremental/analyses/"
+        f"{ctx['analysis_id']}/match-results/apply",
+        data={
+            "items": [
+                {
+                    "target_type": "function",
+                    "target_id": int(ctx["function"]["id"]),
+                    "label_type": "changed",
+                }
+            ]
+        },
+        headers={"Authorization": f"Bearer {guest_token}"},
+    )
+    assert response.status == 403, response.text()
+    # **统一错误响应体是 `{"code", "message"}`**（`app/common/errors.py`
+    # 的 `install_error_handlers`），**不是** `{"error": {...}}`——
+    # FastAPI 默认的 `{"detail": ...}` 也被换掉了。
+    assert response.json()["code"] == "GUEST_NOT_ALLOWED", response.text()
+    print("[断言] AC-102：访客固化 → 403 GUEST_NOT_ALLOWED")
+
+    # 页面层：访客看不到可点的【应用变更】
+    page = page_as(guest["username"], path=f"/projects/{ctx['project']['id']}")
+    page.get_by_role("tab", name="精准比对").click()
+    expect(page.get_by_test_id("match-panel")).to_be_visible()
+    expect(page.get_by_test_id("match-apply-btn")).to_be_disabled()
+    shot(page, "guest-readonly")
