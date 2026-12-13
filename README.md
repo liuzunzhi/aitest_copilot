@@ -6,7 +6,7 @@
 - 前端：React 18 + TypeScript + Vite + Ant Design 6
 - 大模型：统一 Provider 抽象（OpenAI 兼容协议）+ Mock 实现，测试零真实网络
 - 研发方法：Spec Coding（`specs/` 下 spec / plan / tasks 三件套 + 可执行验收标准）
-- 当前进度：**13 期已收官**（后端 1939 条 + e2e 105 条，迁移 head `0034`）
+- 当前进度：**15 期已收官**（后端 2609 passed + e2e 122 条，迁移 head `0037`）
 
 ---
 
@@ -58,7 +58,7 @@
 ```
 aitest_copilot/
 ├── app/                          # 后端应用
-│   ├── main.py                   # 应用入口 + 全部路由注册（含 13 期 impact_router）
+│   ├── main.py                   # 应用入口 + 全部路由注册（含 13 期 impact_router / 15 期 match_router）
 │   ├── common/                   # 通用基建
 │   │   ├── config.py             # 配置（.env / 环境变量，必填项缺失即启动失败）
 │   │   ├── db.py                 # SQLAlchemy 引擎与会话（连接即强制 UTC）
@@ -69,12 +69,13 @@ aitest_copilot/
 │   │   ├── security.py           # 密码哈希、令牌
 │   │   ├── settings.py           # 系统配置（落库）
 │   │   ├── progress.py           # 12.9 期：长耗时任务进度（进程内存快照，无新表）
+│   │   ├── graph_snapshot.py     # 14 期：章节引用图快照（建/复用 + 边快照）
 │   │   ├── clock.py / captcha.py / scoped_repo.py
 │   ├── models/                   # ORM 模型（新增模型必须在此 import）
 │   │   ├── user.py / token.py / project.py / application.py / system.py
 │   │   ├── document.py / baseline.py / baseline_derive.py / baseline_review.py
 │   │   ├── baseline_new_drafts.py   # 13 期：基线外新实体草稿表
-│   │   ├── chapter_link.py / incremental.py / llm.py
+│   │   ├── chapter_link.py / chapter_graph.py / incremental.py / llm.py
 │   │   ├── test_point.py / test_case.py / automation.py / process_baseline.py
 │   ├── auth/                     # 01 登录、注册、改密、令牌
 │   ├── users/                    # 01 用户管理（系统管理员）
@@ -89,6 +90,9 @@ aitest_copilot/
 │   │   ├── links.py / links_router.py / link_analyze.py / apply.py
 │   │   ├── impact.py             # 13 期：种子四通道 + 3 跳扩散 + 实体映射 + 回写 + 结清
 │   │   ├── impact_router.py      # 13 期：波及 / 草稿 / 结清共 8 个端点（独立路由文件）
+│   │   ├── matcher.py / match_prompt.py / match_context.py / match_scope.py
+│   │   ├── match_config.py / graph_walk.py / text_diff.py / anchor.py / chapter_diff.py
+│   │   ├── match_router.py       # 15 期新链路：建记录 / scope-run / 进度 / 结果 / 固化
 │   ├── llm/                      # 06 大模型底座：Provider、Mock、JSON 容错、加密、留痕
 │   │   └── openai_compat.py      # 12.11 期：关闭思维链（按模型族分派）+ max_tokens
 │   ├── llm_admin/                # 06 大模型配置与提示词模板管理（系统设置页）
@@ -108,6 +112,9 @@ aitest_copilot/
 │           ├── ProjectDocumentsTab.tsx / ProjectBaselinesTab.tsx / ProjectBaselineTree.tsx
 │           ├── ProjectTestPointsTab.tsx / ProjectTestCasesTab.tsx
 │           ├── ProjectAutomationTab.tsx / ProjectTodoCard.tsx
+│           ├── ProjectBaselineManagementTab.tsx  # 顶层「基线管理」Tab（功能基线 / 流程基线）
+│           ├── ChapterLinkDrawer.tsx / ChapterLinkTable.tsx  # 12 期：章节引用图
+│           ├── ProjectProcessBaselineTab.tsx / ProcessBaselineDrawer.tsx / ProcessBaselineReviewDrawer.tsx  # 10 期：流程基线
 │           ├── MatchAnalysisPanel.tsx       # 15 期：增量分析·精准比对（新链路，唯一增量分析入口）
 │           ├── MatchChapterTree.tsx         # 15 期：可勾选章节树（分析根）
 │           ├── MatchEntityTable.tsx         # 15 期：匹配结果主表
@@ -116,9 +123,9 @@ aitest_copilot/
 │           ├── MatchTraceDrawer.tsx         # 15 期：详情抽屉（四段）
 │           └── settings/         # LlmProviderPanel（含思维链开关）/ PromptTemplatePanel
 │
-├── migrations/                   # Alembic 迁移（当前 head = 0034）
+├── migrations/                   # Alembic 迁移（当前 head = 0037）
 │   ├── env.py
-│   └── versions/0001_baseline.py … 0034_incremental_conclusion_archive.py
+│   └── versions/0001_baseline.py … 0037_incremental_match_results.py
 │
 ├── tests/                        # 后端测试 + Playwright 前台 e2e
 ├── specs/                        # 各期 spec / plan / tasks（与代码同库提交）
@@ -315,7 +322,7 @@ npm run lint
 
 ### 4.3 数据库迁移（Alembic）
 
-DSN 从 `.env` 读取（`alembic.ini` 里不写连接串）。当前 head = **0034**。
+DSN 从 `.env` 读取（`alembic.ini` 里不写连接串）。当前 head = **0037**。
 
 ```powershell
 # 应用到最新
