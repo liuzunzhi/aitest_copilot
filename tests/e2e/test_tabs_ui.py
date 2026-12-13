@@ -25,12 +25,14 @@ from tests.e2e.helpers import unique_name as _name
 
 pytestmark = pytest.mark.e2e
 
-# 8 个顶层 Tab 的名字与顺序（概览 / 文档 / 基线管理 / 增量分析 / 测试点 / 测试用例 / 自动化执行 / 成员）
+# 8 个顶层 Tab 的名字与顺序（概览 / 文档 / 基线管理 / 精准比对 / 测试点 / 测试用例 / 自动化执行 / 成员）
+#
+# **15 期 T244 旧轨退役**：「增量分析」Tab 已下线（顶层 **9 → 8** 个），
+# 「精准比对」成为唯一的增量分析入口。
 TAB_NAMES = [
     "概览",
     "文档",
     "基线管理",
-    "增量分析",
     "精准比对",
     "测试点",
     "测试用例",
@@ -43,7 +45,6 @@ TAB_ANCHORS = {
     "概览": "project-overview",
     "文档": "document-table",
     "基线管理": "baseline-keyword",
-    "增量分析": "incremental-analysis-table",
     "精准比对": "match-panel",
     "测试点": "test-point-analysis-table",
     "测试用例": "test-case-analysis-table",

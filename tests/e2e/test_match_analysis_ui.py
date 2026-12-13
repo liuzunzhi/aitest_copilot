@@ -26,13 +26,31 @@ from playwright.sync_api import Page, expect
 
 from tests.e2e.helpers import unique_name as _name
 from tests.e2e.helpers import wait_drawer_settled
-from tests.e2e.support import function_source_method
-from tests.e2e.test_incremental_ui import (
-    _approve_snapshot,
-    _create_function,
-    _create_module,
+from tests.e2e.incremental_helpers import (
+    approve_snapshot as _approve_snapshot,
+)
+from tests.e2e.incremental_helpers import (
+    create_function as _create_function,
+)
+from tests.e2e.incremental_helpers import (
+    create_match_analysis as _create_match_analysis,
+)
+from tests.e2e.incremental_helpers import (
+    create_module as _create_module,
+)
+from tests.e2e.incremental_helpers import (
+    list_chapters as _chapters,
+)
+from tests.e2e.incremental_helpers import (
+    open_match_panel as _open_match_panel,
+)
+from tests.e2e.incremental_helpers import (
+    upload_and_activate as _upload_and_activate,
+)
+from tests.e2e.incremental_helpers import (
     _headers,
 )
+from tests.e2e.support import function_source_method
 
 pytestmark = pytest.mark.e2e
 
@@ -148,61 +166,6 @@ DIFF_UNAVAILABLE = {
     "removed_count": 0,
     "summary": "",
 }
-
-
-def _upload_and_activate(api, project_id: int) -> dict:
-    """上传需求文档并确认生效（生效版本才能参与分析）。"""
-    response = api.ctx.post(
-        f"/api/projects/{project_id}/documents",
-        multipart={
-            "file": {
-                "name": "会员中心需求.md",
-                "mimeType": "text/markdown",
-                "buffer": DOC_MD.encode("utf-8"),
-            }
-        },
-        headers=_headers(api),
-    )
-    assert response.status in (200, 201), response.text()
-    payload = response.json()
-    activate = api.ctx.post(
-        f"/api/projects/{project_id}/documents/{payload['document']['id']}"
-        f"/versions/{payload['version']['id']}/activate",
-        headers=_headers(api),
-    )
-    assert activate.status in (200, 201), activate.text()
-    return payload
-
-
-def _chapters(api, project_id: int, uploaded: dict) -> list[dict]:
-    """取章节（扁平化，顺序与文档一致）。"""
-    response = api.ctx.get(
-        f"/api/projects/{project_id}/documents/{uploaded['document']['id']}"
-        f"/versions/{uploaded['version']['id']}/chapters",
-        headers=_headers(api),
-    )
-    assert response.status == 200, response.text()
-    flat: list[dict] = []
-
-    def walk(nodes: list[dict]) -> None:
-        for node in nodes:
-            flat.append(node)
-            walk(node.get("children", []))
-
-    walk(response.json())
-    return flat
-
-
-def _create_match_analysis(
-    api, project_id: int, revision_id: int, chapter_ids: list[int]
-) -> int:
-    response = api.ctx.post(
-        f"/api/projects/{project_id}/incremental/match-analyses",
-        data={"baseline_revision_id": revision_id, "chapter_ids": chapter_ids},
-        headers=_headers(api),
-    )
-    assert response.status in (200, 201), response.text()
-    return int(response.json()["analysis_id"])
 
 
 def _seed_match_rows(analysis_id: int, rows: list[dict]) -> list[int]:
@@ -345,21 +308,12 @@ def _seed_discarded(analysis_id: int, items: list[dict]) -> None:
         session.close()
 
 
-def _open_match_panel(page: Page, project_name: str) -> None:
-    """项目详情 → 精准比对 Tab。"""
-    page.get_by_role("row").filter(has_text=project_name).get_by_role(
-        "button", name="详情"
-    ).click()
-    page.get_by_role("tab", name="精准比对").click()
-    expect(page.get_by_test_id("match-panel")).to_be_visible()
-
-
 def _prepare_project(api, make_user) -> dict:
     """造一个带文档 / 快照 / 分析记录的项目，返回定位所需的一切。"""
     project = api.create_project(_name("match-trace"))
     module = _create_module(api, project["id"], "登录模块")
     function = _create_function(api, project["id"], module["id"], "账号密码登录")
-    uploaded = _upload_and_activate(api, project["id"])
+    uploaded = _upload_and_activate(api, project["id"], DOC_MD, "会员中心需求.md")
     revision = _approve_snapshot(api, project["id"], make_user)
     chapters = _chapters(api, project["id"], uploaded)
     by_title = {str(item["title"]): int(item["id"]) for item in chapters}
