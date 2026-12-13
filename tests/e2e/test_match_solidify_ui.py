@@ -1,6 +1,7 @@
 """新链路固化闭环前台核对（15 期 T242 · AC-388 / AC-389 / AC-390 / AC-391）。
 
-页面入口：项目详情 →「精准比对」Tab。
+页面入口：项目详情 →「增量分析」Tab（**15 期 T244.5：顶层 Tab 名已从
+「精准比对」改回「增量分析」**，见 tasks.md §6 偏差 #57）。
 
 覆盖四件事：
 
@@ -379,7 +380,7 @@ def test_match_solidify_legacy_page_filters_ui(
     wide_admin_page: Page, api, make_user, shot
 ) -> None:
     """AC-398 收口（**15 期 T244 后**）：`GET /analyses` 仍含新链路记录（后端零改动），
-    且「精准比对」是**唯一**增量分析入口。"""
+    且「增量分析」是**唯一**增量分析入口。"""
     ctx = _prepare(api, make_user)
     project_id = ctx["project"]["id"]
 
@@ -395,11 +396,15 @@ def test_match_solidify_legacy_page_filters_ui(
     _open_match_panel(wide_admin_page, ctx["project"]["name"])
     expect(wide_admin_page.get_by_test_id("match-panel")).to_be_visible()
 
-    # 页面侧：旧轨退役后**只剩一个入口**（旧「增量分析」Tab 已下线，
+    # 页面侧：旧轨退役后**只剩一个入口**（旧轨的「增量分析」Tab 已下线，
     # 它的 `template_name` 过滤补丁也随之消失——见 tasks.md §T244）。
+    #
+    # **15 期 T244.5**：新链路的顶层 Tab 名从「精准比对」**改回「增量分析」**
+    # （「精准比对」是 T239.3 实现时自起的名字，规格从未定过；双轨制过渡期
+    # 结束后新链路成为唯一入口，入口名不该变——见 tasks.md §6 偏差 #57）。
+    # 判据随之翻转：「增量分析」存在且**只有 1 个**。
     top_tabs = wide_admin_page.get_by_role("tablist").first.get_by_role("tab")
     expect(top_tabs).to_have_count(8)
-    expect(wide_admin_page.get_by_role("tab", name="增量分析")).to_have_count(0)
-    expect(wide_admin_page.get_by_role("tab", name="精准比对")).to_have_count(1)
-    print("[断言] AC-398：GET /analyses 仍含新链路 + 「精准比对」是唯一入口")
+    expect(wide_admin_page.get_by_role("tab", name="增量分析")).to_have_count(1)
+    print("[断言] AC-398：GET /analyses 仍含新链路 + 「增量分析」是唯一入口")
     shot(wide_admin_page, "t242-legacy-filter")

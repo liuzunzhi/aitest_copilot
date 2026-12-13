@@ -160,8 +160,9 @@ def test_ac_212_subtab_and_top_level_tabs_ui(wide_admin_page: Page, api, shot) -
     # 顶层 tablist 在 DOM 里排第一（内层那个在它的 content 里），
     # 所以按 tablist 取第一个即可。
     #
-    # **15 期 T239 并列新增了「精准比对」**（8 → 9 个）；
-    # **15 期 T244 旧轨退役**（「增量分析」Tab 下线，9 → 8 个）。
+    # **15 期 T239 并列新增了新链路 Tab**（8 → 9 个）；
+    # **15 期 T244 旧轨退役**（旧轨 Tab 下线，9 → 8 个；
+    # **T244.5** 新链路 Tab 名从「精准比对」**改回「增量分析」**，数量仍是 8）。
     top_tabs = wide_admin_page.get_by_role("tablist").first.get_by_role("tab")
     expect(top_tabs).to_have_count(8)
     expect(top_tabs.nth(7)).to_contain_text("成员")

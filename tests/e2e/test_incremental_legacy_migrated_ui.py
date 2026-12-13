@@ -3,7 +3,9 @@
 **为什么有这份文件**：T244 把旧「增量分析」Tab 及其 10 个前端组件下线了，
 旧轨的 e2e 用例点开已不存在的 Tab 会**全部失败**。按 tasks.md §T244 的要求
 「e2e 条数不减少（**旧用例已迁移，不是删除**）」，旧用例的**断言意图**
-逐条迁移到新链路「精准比对」上。
+逐条迁移到新链路「增量分析」上（**15 期 T244.5：顶层 Tab 名已从「精准比对」
+改回「增量分析」**——「精准比对」是 T239.3 实现时自起的名字，规格从未定过；
+双轨制过渡期结束后新链路成为唯一入口，入口名不该变，见 tasks.md §6 偏差 #57）。
 
 **迁移对照表**（逐条说明原因，不静默删用例）：
 
@@ -324,7 +326,7 @@ def test_ac_82_guest_has_no_create_entry_ui(api, make_user, page_as, shot) -> No
     api.add_member(ctx["project"]["id"], guest["id"], "guest")
 
     page = page_as(guest["username"], path=f"/projects/{ctx['project']['id']}")
-    page.get_by_role("tab", name="精准比对").click()
+    page.get_by_role("tab", name="增量分析").click()
     expect(page.get_by_test_id("match-panel")).to_be_visible()
 
     # 访客不能发起分析：按钮 disabled
@@ -436,7 +438,7 @@ def test_ac_286_289_incident_scenario_ui(
 
 
 # --------------------------------------------------------------------------
-# 第二批：旧「变更波及分析」/「应用产出」→ 新「精准比对」的固化闭环
+# 第二批：旧「变更波及分析」/「应用产出」→ 新链路的固化闭环
 # --------------------------------------------------------------------------
 
 
@@ -657,7 +659,7 @@ def test_guest_cannot_see_impact_panel_ui(
     api.add_member(ctx["project"]["id"], guest["id"], "guest")
 
     page = page_as(guest["username"], path=f"/projects/{ctx['project']['id']}")
-    page.get_by_role("tab", name="精准比对").click()
+    page.get_by_role("tab", name="增量分析").click()
     expect(page.get_by_test_id("match-panel")).to_be_visible()
     # 访客能**看**主表（读端点成员可读，含访客）
     expect(page.get_by_test_id("match-entity-table")).to_be_visible(timeout=60_000)
@@ -821,7 +823,7 @@ def test_ac_102_guest_cannot_apply_ui(api, make_user, page_as, shot) -> None:
 
     # 页面层：访客看不到可点的【应用变更】
     page = page_as(guest["username"], path=f"/projects/{ctx['project']['id']}")
-    page.get_by_role("tab", name="精准比对").click()
+    page.get_by_role("tab", name="增量分析").click()
     expect(page.get_by_test_id("match-panel")).to_be_visible()
     expect(page.get_by_test_id("match-apply-btn")).to_be_disabled()
     shot(page, "guest-readonly")

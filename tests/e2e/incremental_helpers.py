@@ -176,9 +176,14 @@ def open_project_detail(page: Page, project_name: str) -> None:
 
 
 def open_match_panel(page: Page, project_name: str) -> None:
-    """项目详情 →「精准比对」Tab（**新链路唯一入口**，T244 旧轨退役后）。"""
+    """项目详情 →「增量分析」Tab（**新链路唯一入口**，T244 旧轨退役后）。
+
+    **15 期 T244.5**：顶层 Tab 名从「精准比对」**改回「增量分析」**——
+    「精准比对」是 T239.3 实现时自起的名字，规格从未定过；双轨制过渡期结束后
+    新链路成为唯一入口，入口名不该变（见 tasks.md §6 偏差 #57）。
+    """
     open_project_detail(page, project_name)
-    page.get_by_role("tab", name="精准比对").click()
+    page.get_by_role("tab", name="增量分析").click()
     expect(page.get_by_test_id("match-panel")).to_be_visible()
 
 

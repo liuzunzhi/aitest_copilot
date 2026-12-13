@@ -108,7 +108,7 @@
 
 | 项 | 写法示例 |
 |---|---|
-| **前台路径** | `登录 admin → 项目详情 → 精准比对 Tab → 点判定理由 → 抽屉四段都在` |
+| **前台路径** | `登录 admin → 项目详情 → 增量分析 Tab → 点判定理由 → 抽屉四段都在` |
 | **截图落哪** | `.screenshots/T240/`（**文件名含 AC 编号**） |
 | **断言哪几处** | 写清「看什么」——「抽屉四段都在」太笼统，要写「四段的 testid 逐个可见 + ②段在降级场景显示提示而非空白」 |
 
@@ -544,7 +544,7 @@ cd web; npm run build; npm run lint; cd ..
 
 | 看什么 | 实测 |
 |---|---|
-| 顶层 Tab | **9** 个（并列新增「精准比对」） |
+| 顶层 Tab | **9** 个（并列新增新链路 Tab；**T244.5 已改名回「增量分析」**、T244 退役后为 **8** 个） |
 | 分析前左树 | 已列**全部 6 章**（不是等分析完才有） |
 | 基线快照 | **必须用户选**，不自动取最新 |
 | 主表类别 | 只有 **{变更, 受影响}**，无「新增」（AC-394） |
@@ -598,7 +598,7 @@ cd web; npm run build; npm run lint; cd ..
 **前台路径（② 的操作序列）**：
 
 ```
-登录 admin → 项目详情 → 精准比对 Tab → 点主表某行的「判定理由」文字
+登录 admin → 项目详情 → 增量分析 Tab → 点主表某行的「判定理由」文字
   → 抽屉打开（match-trace-drawer）
   → 逐段确认 ①判定摘要 ②证据 ③上下文 ④传导链路 四段都在
   → 切到一条「diff 降级」的行 → ②段显示降级提示（不是空白）
@@ -668,7 +668,7 @@ cd web; npm run build; npm run lint; cd ..
 **前台路径（② 的操作序列）**：
 
 ```
-登录 admin → 项目详情 → 精准比对 Tab
+登录 admin → 项目详情 → 增量分析 Tab
   → 切到 Tab ②（match-tab-drafts）→ 看到新增实体队列
   → 行内编辑草稿名 / 描述 / 归属章节 → 保存后列表即时刷新
   → 勾选一行 → 点【采纳并写入基线 (N)】→ 提示生效条数 → 草稿状态变「已采纳」
@@ -736,11 +736,11 @@ cd web; npm run build; npm run lint; cd ..
 **前台路径（② 的操作序列）**：
 
 ```
-登录 admin → 项目详情 → 精准比对 Tab → 勾选两行 changed/affected
+登录 admin → 项目详情 → 增量分析 Tab → 勾选两行 changed/affected
   → 点【应用变更 (2)】→ 提示「已应用 2 条变更」→ **刷新页面** → 标签仍在（持久化）
   → 再点一次【应用变更】→ **409 提示「本批未写入任何标签」** → 截图
   → 切到 Tab ② → 采纳一条草稿 → 基线里出现新实体 → 草稿变「已采纳」→ 截图
-  → 切到旧「增量分析」Tab → 分析记录列表里看不到新链路记录 → 截图
+  → 切到**旧轨**的「增量分析」Tab（T244 已退役；新链路 Tab 已改用同名）→ 分析记录列表里看不到新链路记录 → 截图
 ```
 
 **② 要看的具体几处**：
@@ -843,6 +843,13 @@ cd web; npm run build; npm run lint; cd ..
 | **T244.2** | 删剩余 5 个旧组件（3 个波及组件 + 第二遍 + 产出段） | 5 | `npm run build` 零 TS 报错 + 死代码 grep |
 | **T244.3** | 补齐**功能无丢失**的两处缺口（草稿「丢弃」入口 + `incrementalMeta` 清理） | ≤ 5 | build + lint + e2e |
 | **T244.4** | e2e 迁移（helper 上移 + 旧用例改写 + Tab 名单同步）+ 全量验证 | ≤ 5 | 全量 e2e + 截图对照 |
+| **T244.5** | **顶层 Tab 名回归「增量分析」**（`精准比对` → `增量分析`）+ 连带改判据（§6 偏差 #57） | ≤ 5 | 全量 e2e + 截图对照 + build/lint |
+
+> **为什么多出第 5 步**：T244.4 完成后复核发现，**顶层 Tab 名「精准比对」是
+> T239.3 实现时自起的名字，规格从未定过**。双轨制只是**过渡期手段**，
+> 过渡期结束、新链路成为唯一入口后，入口名**必须回归「增量分析」**
+> （详见 §6 偏差 #57）。本步**只改 1 处生产代码**（`ProjectDetailPage` 的 `label`），
+> 其余全是 e2e 断言与文档的同步。
 
 > **为什么比原计划的 2 步更细**：实施时发现旧轨**不止 5 个文件**——
 > `IncrementalSecondPass` / `IncrementalApply` / `NewDraftPanel` / `ChapterPicker`
@@ -884,8 +891,8 @@ cd web; npm run build; npm run lint; cd ..
 【退役前】登录 admin → 项目详情 → 旧「增量分析」Tab
   → 截图（记录退役前旧入口长什么样）
 【退役后】登录 admin → 项目详情
-  → 顶层 Tab **不再有**「增量分析」（只有「精准比对」）→ 截图
-  → 进「精准比对」→ 逐条核对：旧轨的每个能力在新链路**都有对应入口**
+  → 顶层 Tab 从 9 → 8，**「增量分析」仍在**（新链路沿用同名，见 §6 偏差 #57）→ 截图
+  → 进「增量分析」→ 逐条核对：旧轨的每个能力在新链路**都有对应入口**
       · 分析记录列表 → 新一代「分析记录」/ 自动载入最近一次
       · 结论表 → 主表（changed/affected）
       · 变更波及分析 → 主表传导链路（只读，抽屉④段）
@@ -899,8 +906,8 @@ cd web; npm run build; npm run lint; cd ..
 
 | 看什么 | 判据 |
 |---|---|
-| 旧入口消失 | 顶层 Tab 从 **9 个变 8 个**；「增量分析」Tab 不存在 |
-| 新入口可用 | 「精准比对」Tab 能打开、能跑通全链路（不是只剩空壳） |
+| 旧入口消失 | 顶层 Tab 从 **9 个变 8 个**；「增量分析」Tab **恰好 1 个**（旧轨下线后新链路**沿用同名**，§6 偏差 #57） |
+| 新入口可用 | 「增量分析」Tab 能打开、能跑通全链路（不是只剩空壳） |
 | **功能无丢失** | 旧轨 6 项能力（见上）在新链路**逐条有对应入口**——这是本 Task 的核心判据 |
 | 失效 testid 清理 | 前端 `grep` 旧 testid（`incremental-analysis-table` 等）**零命中**（除迁移后的新组件） |
 | 死代码清理 | 旧组件的 import / 路由引用**零残留** |
@@ -1008,7 +1015,7 @@ T230（迁移 0037 + 扩 CHECK + 播种模板）
 | T241 | ① `scripts\run_e2e.py -k match_analysis -s`（**改**：3 条 T240 + **新增 3 条 T241**）② 截图逐张核对 `.screenshots/T241/`（6 张）③ `npm run build` + `npm run lint` ④ `pytest tests/incremental`（含新增 `test_match_discarded_stats.py`） | **e2e：6 passed / 111 deselected**（29.08s）。**三 Tab**：`match-tab-entities` / `match-tab-drafts` / `match-tab-discarded` testid 各自独立，内容区随切换变化。**R14**：切到 Tab ② 后 `match-apply-btn=1` / `match-adopt-btn=1` **同时存在**且 testid 不同；按钮文案逐字 `采纳并写入基线 (1)`。**Tab ② 行内编辑**：改名「扫码登录 → 扫码登录（改）」+ 改描述 + 保存 → 列表即时刷新（未刷新页面，顶部出现「已保存」）；选所属模块「登录模块」→ 勾选 → 采纳 → 提示「已采纳并写入基线 1 条」→ 待处理队列里消失；**API 直查**草稿 `status='adopted'`，`function_source_method('扫码登录（改）')='incremental_new'`（基线里真的出现新实体）。**Tab ③**：`本轮丢弃 2 条`，两条分别 `MATCH_TARGET_OUT_OF_CANDIDATES` / `MATCH_NO_REASON`，目标名 `扫码登录` / `登录风控策略`、原因逐字可见（不是只有条数）。**AC-398**：`GET /analyses` 仍含新链路记录 `id=711`（`template_name=增量分析·匹配助手·防呆`）；旧「增量分析」Tab 的记录列表显示「还没有增量分析记录」且 `incremental-detail-btn-{id}` **0 个**；旧模板下拉只含「增量分析·第一遍·章节局部」，`匹配助手` **零出现**。**截图逐张看过**（`.screenshots/T241/`，文件名含 testid 语义）：`t241-tab-entities` 三 Tab 齐、Tab① 主表与【应用变更】在；`t241-draft-edited` 行内编辑后名称/描述即时更新；`t241-draft-selected` 父级模块已选、按钮计数 `(1)`、两按钮同屏；`t241-draft-adopted` 已采纳行消失、按钮回落 `(0)`；`t241-discarded` 四列（丢弃码 / 目标名 / 被判目标 / 原因）内容齐全、无折行错位；`t241-legacy-filter` 旧页面空态 + 模板下拉只有第一遍。**后端**：**1140 passed**（T240 的 1136 → **+4**，等于新增用例数）；新文件 `test_match_discarded_stats.py` **4 passed**（明细落库 / 候选侧剔除也落 / 无丢弃为空表 / 超 200 条截断 + `match_discarded_truncated=True`）。**前端**：`npm run build` 零 TS 报错；`npm run lint` **36 warnings / 0 errors = 基线**（零新增；新组件均 ≤ 400 行：356 / 146）。**红线自检**：**R4 通过**——`git diff ProjectIncrementalTab.tsx` = 1 个常量 + 记录列表 filter + 模板下拉 filter（两处过滤，别无改动）；**R14 通过**（见上）；**R13 通过**（生产代码零「评审回写 / 评审通过」，仅 e2e 断言字面量）；**R7 通过**（新代码零 `DELETE FROM`，Tab ③ 数据源为 `stats` JSON，不删行）；**R12 通过**——按偏差 #41 拆成 T241.1（2 文件）/ T241.2（5 文件）两次提交 | 2026-12-12 |
 | T242 | ① `scripts\run_e2e.py -k match -s`（**全链路 e2e 收口**，12 条）② 截图逐张核对 `.screenshots/T242/`（9 张）③ 变异测试 5 处 + 清场核对 | **e2e：12 passed / 110 deselected**（62.87s；T241 的 6 条 → **+6**，其中 T242.1 新建 3 条 + T242.2 新增 2 条 + T241 遗留竞态修复 1 条）。**AC-388/389**：勾选 → 【应用变更 (1)】→ 提示「已应用 1 条变更」→ `baseline_labels` 生效标签 1 条 + `incremental_labels` 映射 1 行（**成对**）。**持久化**：**刷新页面后**标签仍在（DB 计数 1 + `GET /baselines/labels` 接口 1 条 `changed`，双查）。**AC-390 整批原子**：第二批勾**2 条**（1 条已固化冲突 + 1 条同批不冲突）→ 409 → 提示**逐字**「该实体在同一基线版本下已有同类型标签，**本批未写入任何标签**，请先到基线管理清除后重试。」→ 冲突行标签数 **1 → 1**、映射数 **1 → 1**、**同批不冲突行标签数 0 → 0**（真·整批回滚，不是部分成功）；接口侧同样 **409 `DUPLICATE_LABEL`**。**AC-391**：Tab ② 选所属模块 → 勾选 → 【采纳并写入基线 (1)】→ 提示「已采纳并写入基线 1 条」→ 草稿消失 → API 直查 `status='adopted'` + `function_source_method('扫码登录')='incremental_new'` + 基线 **new** 标签 1 条。**AC-368**：左树列出**全部 6 章**、节点 testid 齐备、**初始勾选与 `root_chapter_ids` 一致（6 章）**。**AC-369**：清空 → 全选（6）→ 反选（0）→ 全选（6）→ 清空（0），三按钮 testid 独立。**AC-370**：搜索「登录」**6 → 4 章**，**可见的 4 个已勾选章节保持勾选**；清空搜索恢复 6 章。**AC-371**：类别角标点击后勾选数 **6 → 6 不变**（只读）。**AC-394**：主表类别集合**恰好 {变更, 受影响}**（角标 testid 集合逐字比对），`match-entity-category-new` **0 个**，新增行不在主表。**AC-395**：按钮文案「应用变更 (N)」；「评审回写」「评审通过」**零出现**。**三类清单非空**：`changed=2 / affected=1 / new=1`（防「mock 无 MATCH 分支」的假绿）。**截图逐张看过**（`.screenshots/T242/`，9 张）：`t242-apply-before` 主表两行已勾、按钮「应用变更 (1)」；`t242-apply-success` 固化成功提示 + 统计条；`t242-apply-409` **顶部 409 提示逐字可见**；`t242-adopt-before` 父级模块已选、按钮「采纳并写入基线 (1)」；`t242-adopt-done` 草稿队列空「还没有待处理的新实体」；`t242-legacy-filter` 旧页面记录列表空态 + 模板下拉**只有第一遍**；`t242-tree-search` 搜索框有「登录」、树**只剩 4 章**且全勾；`t242-tree-category-tag` 全树 6 章带「变更/受影响」角标、全勾；`t242-main-table-categories` 主表三类里**只有变更/受影响**两列标签、新增行不在主表。**变异测试 5 处全部先红后绿**：① `apply.py` 不写映射行 → `assert 0 == 1` 变红；② 409 走通用报错分支 → 提示变成「该对象在同一基线版本下已有同类型生效标签」（**缺「本批未写入任何标签」**）变红；③ `impact.py` 改成逐条独立提交 → 「同批不冲突的行也必须回滚」`assert 1 == 0` 变红；④ 去掉类别角标的 `stopPropagation` → 勾选数 **6 → 3** 变红；⑤ `filterTree` 搜索失效 → `assert 6 < 6` 变红；5 处恢复后 12 passed 转绿。**清场核对**：跑完全量 e2e 后 `SELECT COUNT(*) FROM incremental_match_results` = **0**（T242 前是 **59**，全是 T239 遗留的孤儿行——见偏差 #46）。**后端**：`pytest tests/incremental` **1140 passed / 0 failures**（与 T241 持平，零新增用例、零回归）。**前端**：`npm run build` 零 TS 报错；`npm run lint` **36 warnings / 0 errors = 基线**（零新增）。**红线自检**：**R11 通过**（判定理由 `scrollWidth 1262 > clientWidth 240`、单元格高 22px、主表行高 33px ≤ 40）；**R13 通过**（生产代码零「评审回写 / 评审通过」，仅 e2e 断言字面量）；**R14 通过**（`match-apply-btn` / `match-adopt-btn` 同时存在、testid 不同、两个独立端点）；**R7 通过**（生产代码零 `DELETE FROM`，清理逻辑只在 e2e 的 `support.py`）；**R3 通过**（5 个旧前端组件零 diff）；**R10 通过**（`package.json` 零 diff）；**R5 通过**（既有 e2e **零断言改动**：`test_match_analysis_ui.py` 只**追加** 2 条用例 + 修 1 处竞态（模板下拉等待，**断言内容不变**）；`support.py` 只追加清理项与造数辅助）；**R12 通过**——按偏差 #47 拆成 T242.1（5 文件）/ T242.2（1 文件）两次提交 | 2026-12-12 |
 | T243 | ① `scripts\check_frontend_contract.py` + **契约变异测试** ② 后端全量 `pytest --junitxml` ③ `scripts\run_e2e.py`（**全量**）④ `npm run build` + `npm run lint` ⑤ `alembic heads` + `check_migration.py` ⑥ 收官总结 + `PROGRESS.md` + 本表 | **契约脚本**：**`EXPECTED_ENDPOINTS` 10 → 15**（新链路 5 个分析端点进检查范围）、**`EXPECTED_PAIRS` 15 → 23**（新链路 8 对 schema），脚本报绿「前后端字段与路径全部一致」；8 对新 schema 逐对字段数一致（建记录 7 / 启动 3 / 进度 11 / 统计 13 / 主表行 18 / 详情 22 / 树节点 8 / 章节树 11）；15 个端点逐条 `[ OK ]`。**解析器两处补强**：`backend_fields` 支持**继承**（`MatchEntityDetailOut(MatchEntityOut)`）、`frontend_fields` 支持 **`extends`**（`MatchEntityDetail extends MatchEntity`）——不合并父类字段的话那对**永远报红**、脚本就废了。**契约变异测试 3 处全部先红后绿**：① 删前端 `MatchStats.graph_snapshot_missing` → 报「`MatchStatsOut ↔ MatchStats` 字段不一致」；② 前端路径写错（`scope-tree` → `scope-tree-typo`）→ 报「期望解析出 **15** 个端点，实际 **14** 个」；③ 后端加一个前端没有的字段 → 报「后端多出的字段：`['mutation_probe_field']`」；3 处恢复后脚本报绿。**后端全量**：**2609 passed / 122 deselected**（干净库 `aitest_copilot_clean`，**串行**，11m56s；`junitxml` 读出 `errors=0 skipped=0`）；**唯一 1 条失败是 09 期自动化执行的 `test_ac_185_timeout_kills_the_child_process`**（「样例没跑起来，超时测试的前提不成立」）——**已做基线对照**：把工作区 stash 掉、checkout 到**本期起点 `532ba54`**，该用例**连续 3 次同样失败** → **确认是存量红，不是本期引入的回归**；且本期对 `app/automation/` 与 `tests/automation/` **零改动**（`git diff --stat 532ba54..HEAD -- app/automation/ tests/automation/` 为空）。增量模块 **1140 passed / 0 failures**。**e2e 全量**：**120 passed / 2 failed**（7m12s）——失败的**正是那 2 条已知存量红**（`test_ac_33_34_archived_project_ui` / `test_ac_31_project_lifecycle_ui`，均为「Locator expected to contain text '已归档'」），**不新增**；**已核实归属**：两条用例的引入提交是 `f970720`（2026-11-25，`git merge-base --is-ancestor` 确认**早于本期起点 `532ba54`**），且本期对 `web/src/pages/ProjectListPage.tsx` **零改动**（`git diff --stat` 为空）。新链路单独跑 `-k match` → **12 passed / 110 deselected**。**清场**：跑完全量后 `SELECT COUNT(*) FROM incremental_match_results` = **0**。**前端**：`npm run build` **零 TS 报错**；`npm run lint` **36 warnings / 0 errors = 基线**（整期零新增）。**迁移**：`alembic heads` = **`0037`**；`check_migration.py --table incremental_match_results` → 「整表与 ORM 一致（无漂移）」；`--column incremental_analyses.root_chapter_ids` → 「列与 ORM 一致（无漂移）」。**红线自检**：**R2 通过**（既有 `router.py` / `impact_router.py` / `links_router.py` 零 diff，新链路全在独立 `match_router.py`）；**R3 通过**（5 个旧前端组件零 diff）；**R10 通过**（`package.json` 零 diff）；**R13 通过**（生产代码零「评审回写 / 评审通过」）；**R7 通过**（生产代码零 `DELETE FROM`）；**R17 通过**（`app/common/errors.py` 只加 **T235 的 2 个码**——`MATCH_INPUT_EMPTY`（400）/ `MATCH_CHAPTER_NOT_FOUND`（404），**409 复用既有 `DUPLICATE_LABEL`、零新增 409 条目**，与红线「409 不新增错误码」一致）；**R5 通过**（既有测试零改动，本期只新建 `test_match_analysis_ui.py` / `test_match_solidify_ui.py` / `test_match_discarded_stats.py`）；**R12 通过**——按偏差 #49 拆成 T243.1（契约脚本 1 文件）/ T243.2（收官总结 + `PROGRESS.md` + 本表 3 文件）两次提交 | 2026-12-12 |
-| T244 | ① `scripts\run_e2e.py`（**全量**，迁移后用例全绿）② `var/verify_t244_ui.py` → `.screenshots/T244/`（退役前后对照）③ `npm run build` + `npm run lint` + 死代码 grep | **进行中（T244.1 + T244.2 已完成，T244.3 / T244.4 未做）**。**已落地**：① 顶层 Tab **9 → 8**（「增量分析」Tab 已从 `ProjectDetailPage` 摘除，「精准比对」成为唯一增量分析入口）；② 删 **10 个旧轨前端文件**（`ProjectIncrementalTab` / `ProjectIncrementalDrawer` / `IncrementalImpactPanel` / `ImpactEntityTable` / `ImpactChapterTree` / `ImpactTraceDrawer` / `IncrementalSecondPass` / `IncrementalApply` / `NewDraftPanel` / `ChapterPicker`）；③ `npm run build` **零 TS 报错**（`✓ built in 2.48s`）；④ `npm run lint` **33 warnings / 0 errors**（36 → 33，**减 3 条**——删掉的组件自带 3 条既有 warning，**零新增**）；⑤ 契约脚本仍报绿（**15 端点 / 23 组字段**，删组件不影响——契约只比对 API 层）。**待做**：Tab ② 补「丢弃」入口（偏差 #54，**功能无丢失**的硬判据）/ `incrementalMeta` 旧轨映射清理（偏差 #56）/ e2e 迁移 + 全量验证 + 截图对照 | |
+| T244 | ① `scripts\run_e2e.py`（**全量**，迁移后用例全绿）② `var/verify_t244_ui.py` → `.screenshots/T244/`（退役前后对照）③ `npm run build` + `npm run lint` + 死代码 grep + **Tab 名回归核对** | **已完成（T244.1 ~ T244.5 全部收口）**。**已落地**：① 顶层 Tab **9 → 8**（旧轨「增量分析」Tab 已从 `ProjectDetailPage` 摘除）；② 删 **10 个旧轨前端文件**（`ProjectIncrementalTab` / `ProjectIncrementalDrawer` / `IncrementalImpactPanel` / `ImpactEntityTable` / `ImpactChapterTree` / `ImpactTraceDrawer` / `IncrementalSecondPass` / `IncrementalApply` / `NewDraftPanel` / `ChapterPicker`）；③ **T244.5 顶层 Tab 名从「精准比对」回归「增量分析」**（`ProjectDetailPage` 的 `label`，**唯一一处生产代码改动**；页面内标题保留「增量分析 · 精准比对」，偏差 #57）；④ `npm run build` **零 TS 报错**（`✓ built in 2.50s`）；⑤ `npm run lint` **33 warnings / 0 errors**（36 → 33，**减 3 条**——删掉的组件自带 3 条既有 warning，**零新增**）；⑥ 契约脚本仍报绿（**15 端点 / 23 组字段**）。**e2e 全量**：**120 passed / 2 failed**（7m49s）——失败的正是那 **2 条存量红**（`test_ac_33_34_archived_project_ui` / `test_ac_31_project_lifecycle_ui`，均为 `Locator expected to contain text '已归档'`，**与 15 期无关，不新增**；单独复跑复现同样 2 条红）。新链路 `-k match` 相关用例全绿。**截图验证**：`var/verify_t244_ui.py` **13 项判据全过**（顶层 Tab=8、**「增量分析」Tab 数=1**、旧 testid 零命中、旧组件文件零残留、R13 词汇零出现）；**4 张截图逐张看过**：`01-after-retire-tabs` 顶层 8 个 Tab 第 4 个是「增量分析」、无「精准比对」；`03-after-run` 页面内标题「增量分析 · 精准比对」+ 统计条 / 提示条 / 左树 / 三 Tab / 按钮链齐全（主表空属正常——2 个实体均为「新增」，按 AC-394 只进 Tab ②）；`04-after-tab-drafts` Tab ② 面板已渲染；`05-after-settle-entry` 基线管理页「增量变更结清」卡片在位（分析 #978 · V1）。**连带改判据**：T244 原写的两条「唯一入口」断言（`test_match_analysis_ui.py` / `test_match_solidify_ui.py`）判据由「旧『增量分析』不存在」**翻转**为「『增量分析』存在且只有 1 个」。**后端零改动**：`git diff --stat app/ migrations/` 为空。**偏差**：本次改动 **13 个文件**（1 生产 + 9 e2e + 3 文档）超过 ≤5 红线，按用户明确要求「一个独立 commit」未拆分，原因见偏差 #57 | 2026-12-13 |
 
 ---
 
@@ -1074,3 +1081,4 @@ T230（迁移 0037 + 扩 CHECK + 播种模板）
 | 54 | T244 | **Tab ②【新增实体】补「丢弃」入口**（复用既有 `POST /new-drafts/{id}/skip`） | **本 Task 的核心判据是「功能无丢失」**：旧轨草稿面板有「编辑 / 采纳 / **丢弃**」三个动作，Tab ② 只有「编辑 / 采纳」。直接删掉旧面板 = **丢弃能力丢失**（用户无法把误判的新增实体标成已跳过，草稿会永远挂在待处理队列里）。既有 `skipNewDraft` 端点**零改动**复用，前端只加一个按钮（**零新增后端端点**，符合「既有端点零改动」红线） |
 | 55 | T244 | **旧轨「结清」入口**（`ProjectBaselineManagementTab` 的「增量变更结清」卡片）**保留不动**，但它现在会命中**新链路**的分析记录 | 结清走既有 `impact.settle_round`（**只归档 `incremental_conclusions` + 清除有 `incremental_labels` 映射的标签**）。新链路的固化**同样写 `incremental_labels` 映射**（复用 `apply.write_labels`），所以结清对**新链路固化出去的标签**同样有效——这是**期望行为**，不是 bug。但结清**不归档新链路的匹配结果行**（`incremental_match_results`），已登记为 T245 的议题（spec §9「后续期」表里「新链路的结清」是**阻塞中**项）。**本 Task 不改后端**，只在前端结清卡片的文案里说明作用范围 |
 | 56 | T244 | **`incrementalMeta.tsx` 的旧轨专用映射表随旧组件一并清理**（`TEMPLATE_LABEL` / `GRANULARITY_LABEL` / `STATUS_META` / `SECOND_PASS_STATUS_META` / `CONFLICT_*` / `DISCARD_LABELS` / `IMPACT_*` / `STRENGTH_META` / `NEW_DRAFT_*` 等） | tasks §T244「迁移内容」已写明「旧轨专用的映射表：随旧组件一起清理（**仍在用的保留**）」。保留的是**仍在用的**：`LINK_TYPE_META` / `LINK_SOURCE_META` / `LINK_STATUS_META` / `LINK_AUDIT_ACTION_META` / `linkTypeTag` / `linkSourceTag` / `linkStatusTag`（**12.5 期章节引用图在用**，三个消费方：`ChapterLinkTable` / `ChapterLinkDetailModal`）。**旧组件独有的**映射表零消费方 → 一并删除，避免留下「看起来还在用、实际没人用」的死映射 |
+| 57 | T244 | **顶层 Tab 名从「精准比对」回归「增量分析」**（页面内标题保留「增量分析 · 精准比对」） | **「精准比对」是 T239.3 实现时自己起的名字，规格里从来没定过**（起因是 spec 反复用「基线精准比对」这个术语）。双轨制（旧「增量分析」Tab + 新「精准比对」Tab 并存）只是**过渡期的技术手段**——让旧 e2e 不破、能回滚。过渡期结束、旧轨退役（T244）后，新链路成为**唯一入口**，此时入口名**必须回归「增量分析」**：用户找的入口名字不该因为一次重构就变了。故改 `ProjectDetailPage.tsx` 的 `label`（**唯一一处生产代码改动**）。**页面内标题保留「增量分析 · 精准比对」**——既说明「入口没变」，又点明现在的核心能力（行级比对 / 图扩散 / 防呆匹配）。「精准比对」作为**特性词**继续保留（CSV 文件名 `精准比对-分析{id}.csv`、`api/index.ts` 与 `matchMeta.ts` 的代码注释、spec 的能力描述）。**连带改判据**：T244 写的两条「唯一入口」断言原本断言「旧『增量分析』Tab **不存在**」，改名后**语义反了**——「增量分析」现在是唯一入口，应**存在且只有 1 个**，两条断言的判据与文案一并翻转（`test_match_analysis_ui.py` / `test_match_solidify_ui.py`）。**7 个 e2e 文件**的 Tab 名清单 / 定位器同步从「精准比对」改回「增量分析」（`test_tabs_ui` / `test_t116_closing_ui` / `test_t123_closing_ui` / `incremental_helpers.open_match_panel` / `test_incremental_legacy_migrated_ui`（3 处）/ `test_process_baseline_ui` 与 `test_automation_ui` 的**注释**）。**后端零改动**。**⚠ 改动文件数 13 > 5 红线**：1 个生产文件（`ProjectDetailPage.tsx`）+ 9 个 e2e 文件（`test_tabs_ui` / `test_t116_closing_ui` / `test_t123_closing_ui` / `incremental_helpers` / `test_incremental_legacy_migrated_ui` / `test_match_analysis_ui` / `test_match_solidify_ui` / `test_process_baseline_ui` / `test_automation_ui`）+ 3 个文档（`tasks.md` / `PROGRESS.md` / `README.md`）。**按用户明确要求「一个独立 commit」未拆分**——这是一次**单一语义的改名传播**（1 处生产常量 + 其下游断言/文档），拆开反而会让「e2e 断言指向旧名 → 测试变红」的中间提交存在 |

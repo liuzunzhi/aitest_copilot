@@ -802,7 +802,7 @@ def test_match_analysis_t241_ac398_legacy_filter_ui(
     wide_admin_page: Page, api, make_user, shot
 ) -> None:
     """AC-398（**15 期 T244 后收口**）：后端 `GET /analyses` **零改动**，
-    新链路记录在接口里可见，且**「精准比对」是唯一入口**。
+    新链路记录在接口里可见，且**「增量分析」是唯一入口**。
 
     **T244 改变了这条断言的前提**：旧版验的是「旧页面按 `template_name`
     过滤掉新链路记录」——那是**双轨制**的兼容补丁（旧页面还在时才有意义）。
@@ -812,7 +812,8 @@ def test_match_analysis_t241_ac398_legacy_filter_ui(
     **AC-398 的实质没变**：**后端 `GET /analyses` 响应一个字节都没改**——
     新链路记录照样在列表里，只是前端不再需要过滤了（因为只有一个入口）。
     故这条断言保留接口侧，并把「页面侧」改成守 T244 的新判据：
-    **「精准比对」是唯一的增量分析入口**。
+    **「增量分析」是唯一的增量分析入口**（顶层 Tab 名已从「精准比对」回归原名，
+    见 tasks.md §6 偏差 #57）。
     """
     ctx = _prepare_project(api, make_user)
     project_id = ctx["project"]["id"]
@@ -833,12 +834,16 @@ def test_match_analysis_t241_ac398_legacy_filter_ui(
     _open_match_panel(wide_admin_page, ctx["project"]["name"])
     expect(wide_admin_page.get_by_test_id("match-panel")).to_be_visible()
 
-    # ---- 页面侧：唯一入口 = 「精准比对」，旧「增量分析」Tab 不存在 ----
+    # ---- 页面侧：唯一入口 = 「增量分析」（Tab 名回归原名）----
+    #
+    # **15 期 T244.5**：顶层 Tab 名从「精准比对」**改回「增量分析」**——
+    # 「精准比对」是 T239.3 实现时自起的名字，规格从未定过；双轨制过渡期结束后
+    # 新链路成为唯一入口，入口名不该变（见 tasks.md §6 偏差 #57）。
+    # 因此判据从「旧『增量分析』不存在」翻转为「『增量分析』存在且只有 1 个」。
     top_tabs = wide_admin_page.get_by_role("tablist").first.get_by_role("tab")
     expect(top_tabs).to_have_count(8)
-    expect(wide_admin_page.get_by_role("tab", name="增量分析")).to_have_count(0)
-    expect(wide_admin_page.get_by_role("tab", name="精准比对")).to_have_count(1)
-    print("[断言] 顶层 8 个 Tab：旧「增量分析」不存在，「精准比对」唯一")
+    expect(wide_admin_page.get_by_role("tab", name="增量分析")).to_have_count(1)
+    print("[断言] 顶层 8 个 Tab：「增量分析」是唯一入口")
     shot(wide_admin_page, "t241-legacy-filter")
 
 

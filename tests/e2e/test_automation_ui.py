@@ -144,8 +144,9 @@ def test_ac_194_tab_position_and_scan_import_ui(
         # ---- 1. Tab 在「测试用例」之后 ----
         # 顶层 tablist 在 DOM 里排第一；裸 get_by_role("tab") 会把内层子 Tab 也数进去
         tabs = wide_admin_page.get_by_role("tablist").first.get_by_role("tab")
-        # 15 期 T239 并列新增了「精准比对」（8 → 9 个）；
-        # **15 期 T244 旧轨退役**（「增量分析」Tab 下线，9 → 8 个）
+        # 15 期 T239 并列新增了新链路 Tab（8 → 9 个）；
+        # **15 期 T244 旧轨退役**（旧轨 Tab 下线，9 → 8 个；
+        # **T244.5** 新链路 Tab 名从「精准比对」**改回「增量分析」**，数量仍是 8）
         expect(tabs).to_have_count(8)
         expect(tabs.nth(7)).to_contain_text("成员")
         expect(tabs.nth(6)).to_contain_text("自动化执行")

@@ -25,15 +25,17 @@ from tests.e2e.helpers import unique_name as _name
 
 pytestmark = pytest.mark.e2e
 
-# 8 个顶层 Tab 的名字与顺序（概览 / 文档 / 基线管理 / 精准比对 / 测试点 / 测试用例 / 自动化执行 / 成员）
+# 8 个顶层 Tab 的名字与顺序（概览 / 文档 / 基线管理 / 增量分析 / 测试点 / 测试用例 / 自动化执行 / 成员）
 #
-# **15 期 T244 旧轨退役**：「增量分析」Tab 已下线（顶层 **9 → 8** 个），
-# 「精准比对」成为唯一的增量分析入口。
+# **15 期 T244 旧轨退役**：旧轨的「增量分析」Tab 已下线（顶层 **9 → 8** 个）。
+# **15 期 T244.5 Tab 名回归**：新链路的 Tab 名从「精准比对」**改回「增量分析」**
+# （「精准比对」是 T239.3 实现时自起的名字，规格从未定过；双轨制过渡期结束后
+# 新链路成为唯一入口，入口名不该变——见 tasks.md §6 偏差 #57）。
 TAB_NAMES = [
     "概览",
     "文档",
     "基线管理",
-    "精准比对",
+    "增量分析",
     "测试点",
     "测试用例",
     "自动化执行",
@@ -45,7 +47,7 @@ TAB_ANCHORS = {
     "概览": "project-overview",
     "文档": "document-table",
     "基线管理": "baseline-keyword",
-    "精准比对": "match-panel",
+    "增量分析": "match-panel",
     "测试点": "test-point-analysis-table",
     "测试用例": "test-case-analysis-table",
     "自动化执行": "automation-asset-table",

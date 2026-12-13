@@ -230,9 +230,11 @@ export default function ProjectDetailPage() {
           },
           {
             // 15 期 T239 新增、**T244 旧轨退役后成为唯一的增量分析入口**：
-            // 旧「增量分析」Tab 及其 5 个组件已下线（见 tasks.md T244）。
+            // 旧轨的「增量分析」Tab 及其 10 个组件已下线（见 tasks.md T244）；
+            // **T244.5 起新链路沿用「增量分析」这个入口名**（旧轨退役过渡期
+            // 结束后入口名回归原名，见 tasks.md §6 偏差 #57）。
             key: 'incremental-match',
-            label: '精准比对',
+            label: '增量分析',
             children: (
               <MatchAnalysisPanel projectId={projectId} canWrite={canManage} />
             ),
