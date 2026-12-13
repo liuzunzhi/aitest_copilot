@@ -2,6 +2,7 @@ import {
   App as AntdApp,
   Button,
   Input,
+  Popconfirm,
   Select,
   Space,
   Table,
@@ -15,6 +16,7 @@ import {
   adoptNewDraft,
   fetchNewDrafts,
   listBaselineModules,
+  skipNewDraft,
   updateNewDraft,
 } from '../api'
 import type { BaselineModule, NewDraft } from '../api'
@@ -55,6 +57,10 @@ const ENTITY_TYPE_LABEL: Record<string, string> = {
  *
  * **行内编辑**：草稿名 / 描述 / 归属章节复用既有 `PATCH /new-drafts/{id}`；
  * 保存后重新拉列表（**不刷新页面**），保证看到的是后端真实值。
+ *
+ * **「丢弃」入口**（T244 旧轨退役时补齐）：旧轨草稿面板的三个动作
+ * ——编辑 / 采纳 / **丢弃**——在新链路**一个都不能少**，
+ * 否则模型误判的新增实体无法标为「已跳过」，草稿会永远挂在待处理队列里。
  */
 export default function MatchNewDraftPanel({
   projectId,
@@ -71,6 +77,8 @@ export default function MatchNewDraftPanel({
   const [adopting, setAdopting] = useState(false)
   const [selectedIds, setSelectedIds] = useState<number[]>([])
   const [editing, setEditing] = useState<EditingState | null>(null)
+  /** 正在丢弃的草稿 id（**行级 loading**，避免整表转圈）。 */
+  const [skippingId, setSkippingId] = useState<number | null>(null)
   /** 草稿 id → 采纳时挂的父级（模块 / 功能）id。 */
   const [parents, setParents] = useState<Record<number, number | undefined>>({})
   /** 递增触发重拉（保存 / 采纳后刷新列表，**不刷新页面**）。 */
@@ -183,6 +191,30 @@ export default function MatchNewDraftPanel({
     refresh()
   }
 
+  /**
+   * 丢弃一条草稿（**T244 旧轨退役时补齐**）。
+   *
+   * **为什么必须有**：旧轨草稿面板有「编辑 / 采纳 / **丢弃**」三个动作，
+   * 退役后新链路 Tab ② 若只留前两个，**丢弃能力就丢了**——
+   * 用户没法把模型误判的新增实体标成「已跳过」，草稿会永远挂在待处理队列里。
+   *
+   * **复用既有端点** `POST /new-drafts/{id}/skip`（`status='skipped'`，行不删），
+   * **零新增后端**。
+   */
+  async function skip(draft: NewDraft) {
+    setSkippingId(draft.id)
+    try {
+      await skipNewDraft(projectId, draft.id)
+      message.success('已丢弃该草稿')
+      setSelectedIds((current) => current.filter((id) => id !== draft.id))
+      refresh()
+    } catch (error) {
+      message.error(errorMessage(error))
+    } finally {
+      setSkippingId(null)
+    }
+  }
+
   const columns: ColumnsType<NewDraft> = [
     {
       title: '草稿名',
@@ -288,7 +320,7 @@ export default function MatchNewDraftPanel({
     {
       title: '操作',
       key: 'actions',
-      width: 130,
+      width: 170,
       render: (_: unknown, row) =>
         editing?.id === row.id ? (
           <Space size={4}>
@@ -305,14 +337,37 @@ export default function MatchNewDraftPanel({
             </Button>
           </Space>
         ) : (
-          <Button
-            size="small"
-            disabled={!canWrite}
-            onClick={() => beginEdit(row)}
-            data-testid={`match-draft-edit-${row.id}`}
-          >
-            编辑
-          </Button>
+          <Space size={4}>
+            <Button
+              size="small"
+              disabled={!canWrite}
+              onClick={() => beginEdit(row)}
+              data-testid={`match-draft-edit-${row.id}`}
+            >
+              编辑
+            </Button>
+            {/* 丢弃（**T244 补齐旧轨的丢弃能力**，见上面 skip() 的注释） */}
+            <Popconfirm
+              title="丢弃这条草稿？"
+              description="丢弃后该草稿不会再出现在待处理列表，行仍保留可追溯。"
+              okText="丢弃"
+              okButtonProps={{ danger: true }}
+              cancelText="取消"
+              disabled={!canWrite}
+              onConfirm={() => void skip(row)}
+            >
+              <Button
+                size="small"
+                type="link"
+                danger
+                loading={skippingId === row.id}
+                disabled={!canWrite}
+                data-testid={`match-draft-skip-${row.id}`}
+              >
+                丢弃
+              </Button>
+            </Popconfirm>
+          </Space>
         ),
     },
   ]
