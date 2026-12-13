@@ -27,7 +27,6 @@ import ProjectBaselineManagementTab from './ProjectBaselineManagementTab'
 import ProjectBaselinesTab from './ProjectBaselinesTab'
 import ProjectAutomationTab from './ProjectAutomationTab'
 import ProjectDocumentsTab from './ProjectDocumentsTab'
-import ProjectIncrementalTab from './ProjectIncrementalTab'
 import MatchAnalysisPanel from './MatchAnalysisPanel'
 import ProjectMembersTab from './ProjectMembersTab'
 import ProjectTestCasesTab from './ProjectTestCasesTab'
@@ -230,20 +229,8 @@ export default function ProjectDetailPage() {
             ),
           },
           {
-            key: 'incremental',
-            label: '增量分析',
-            children: (
-              <ProjectIncrementalTab
-                projectId={projectId}
-                canWrite={canManage}
-                // 13 期：访客不渲染「变更波及分析」Tab（后端对访客一律 403）
-                isGuest={!canWrite}
-              />
-            ),
-          },
-          {
-            // 15 期 T239：**并列新增**的新链路入口（旧「增量分析」Tab 保持可用，
-            // 旧轨退役在 T244 独立提交）。既有 Tab 的内容零改动。
+            // 15 期 T239 新增、**T244 旧轨退役后成为唯一的增量分析入口**：
+            // 旧「增量分析」Tab 及其 5 个组件已下线（见 tasks.md T244）。
             key: 'incremental-match',
             label: '精准比对',
             children: (
