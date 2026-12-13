@@ -15,41 +15,74 @@
 | 能力 | 落地期 | 一句话 | 关键入口 |
 |---|---|---|---|
 | 文档 → 功能基线 | 04 | 从需求文档推导「模块 / 功能 / 功能点」三级基线，带标签、快照与审核 | `app/baselines/derive.py` |
-| 增量影响分析 | 05 | 逐章分析文档变更，产出 `new / changed / affected / unchanged` 结论 | `app/incremental/engine.py`、`second_pass.py` |
+| 增量分析 | 05 → **15 重构** | 「生效基线 ⟷ 新文档章节」做**实体级精准比对**：行级 diff + 图扩散 + 防呆匹配，产出「变更 / 受影响 / 新增」三类结果 | `app/incremental/matcher.py`、`match_scope.py`、`graph_walk.py`、`match_router.py` |
 | 章节引用图 | 12 / 12.5 | 章节间的 `references / depends_on` 边，AI 分析 + 人工评审闭环 | `app/incremental/links.py`、`link_analyze.py` |
-| **变更波及分析** | **13** | 基于章节关联图谱的**多跳扩散（最多 3 跳）**，实时算出受影响的基线实体清单，支持**评审回写** | `app/incremental/impact.py`、`impact_router.py` |
+| **变更波及分析** | **13**（后端保留） | 基于章节关联图谱的**多跳扩散（最多 3 跳）**，实时算出受影响的基线实体清单 | `app/incremental/impact.py`、`impact_router.py` |
 | **新实体草稿池** | **13** | AI 发现「基线里还不存在」的功能时不再丢弃，落成可编辑草稿，人工**采纳**进基线 | `app/models/baseline_new_drafts.py`、`app/baselines/new_drafts.py` |
 | **迭代结清** | **13** | 一键**归档本轮结论 + 逻辑清除本轮标签**，为下一迭代留出干净底座 | `POST .../incremental/analyses/{id}/settle` |
+| **增量分析闭环** | **15** | 匹配结果**落库**可回看；主表【应用变更】固化、Tab ② 草稿采纳进基线，形成「比对 → 固化」闭环 | `app/incremental/match_router.py`、`MatchAnalysisPanel.tsx` |
 | **大模型高可用基建** | **12.11** | 支持**关闭思维链**（按模型族动态分派参数）与 `max_tokens` 输出上界 | `app/llm/openai_compat.py`、`app/llm_admin/provider_service.py` |
 | 测试点 / 测试用例 | 07 / 08 | 由基线与测试点派生测试点与用例，支持评审、待复核指纹、Excel 导出 | `app/test_points/`、`app/test_cases/` |
 | 自动化执行 | 09 | 扫描测试资产入库，pytest 执行器编排与报告追溯 | `app/automation/` |
 | 流程基线 | 10 | 场景 CRUD、步骤覆盖、关联功能基线、反推与审核快照 | `app/process_baselines/` |
 
-### 13 期「变更波及分析」是怎么算的
+### 增量分析是怎么算的（15 期终局形态）
 
 ```
-① 种子提取（四通道，同章节只留最高优先级）
-   manual > draft > analysis > history
+① 分析范围（用户勾选「分析根」章节）
+   只算勾选章节里的需求实体；跨版本 / 跨文档一律不算
+
+② 基线侧锚定（行级 diff）
+   用基线实体自带的 source_version_id + source_chapter_id 定位基线侧旧正文，
+   与目标侧正文做行级 hunks；超 2000 字降级为段落截取比对
+
+③ 图扩散（默认 1 跳，硬上限 2）
+   只认 status='approved' 的 references / depends_on 边；
+   置信度沿路连乘，< 0.5 丢弃，单根最多 50 个上游章节
+
+④ 防呆匹配（LLM + L2 护栏）
+   逐实体判 modify / depend / null；越界目标、无理由、自相矛盾三类硬丢弃；
+   约束词命中强制 changed；运维侧词 / 入口类候选剔除
+
+⑤ 三类结果
+   变更（changed）/ 受影响（affected）进主表；
+   新增（new）落 baseline_new_drafts 草稿池（Tab ② 人工采纳）
+
+⑥ 四个写操作
+   应用变更 → 写 baseline_labels + incremental_labels（成对，不产生游离标签）
+   草稿采纳 → 建实体 + 写标签，source_method='incremental_new'
+   丢弃草稿 → 只改状态，行不删
+   结　　清 → 归档结论 + 清本轮标签（impact.settle_round，入口在「基线管理」Tab）
+```
+
+> **匹配结果落库**：新链路把结果行写进 `incremental_match_results`（判定理由 / diff 摘录 /
+> 传导路径一并留存），刷新后可回看、可溯源；重跑时旧结果 `status='archived'`，**不物理删行**。
+> **不产生游离标签**：应用变更与草稿采纳都成对写「基线标签 + 增量映射」，结清只动有映射的本轮标签。
+
+**13 / 13.5 期的旧形态已退役**：「第二遍裁决」「评审回写」「手动选种子」「章节局部结论」
+以及旧「增量分析」Tab 的 10 个前端组件均已下线（T244）。13 期「变更波及」的 8 个后端端点**保留**，
+其中 `settle` 仍被结清使用，其余仅作历史兼容；其算法现状如下（已按 14 / 15 期修正）：
+
+```
+① 种子提取（三通道合并，同章节只留最高优先级）
+   draft > analysis > history
    └─ 种子 = 「章节内含有带 changed / affected 标签的实体」的章节
-      （标签属于基线实体，章节本身没有标签）
+      （14 期 T220 起**手动通道已删除**——波及扫描不接受用户勾选种子）
 
 ② 章节级扩散（最多 3 跳，全局 visited 断环）
    只认 status='approved' 的 references / depends_on 边
    路径置信度沿路连乘 Π edge.confidence，NULL 视为 1.0
 
-③ 实体级映射（双通道）
+③ 实体级映射（三通道）
    通道 A（结论）：incremental_conclusions → 保留实体原有标签
-   通道 B（归属兜底）：baseline_*.source_chapter_id → 标签恒为 unchanged
-   同一实体两通道都命中时只留通道 A
+   通道 B（归属兜底）：baseline_*.source_chapter_id 落在种子章节 → 标签恒为 unchanged
+   渠道 C（扩散命中）：实体所在章节被路径命中 → 标签恒为 affected
+   同一实体多通道命中时按 A > B > C 取最高优先级
 
-④ 三个写操作（扫描全程只读、阅后即焚）
-   评审回写 → 复用产出段写标签 + 映射（不产生游离标签）
-   草稿采纳 → 建实体 + 写标签，source_method='incremental_new'（不写映射）
+④ 两个写操作（扫描本身只读）
+   应用变更 → 写标签 + 映射（13 期端点 /impact/review 保留，前端已不再调用）
    结　　清 → 结论 status='archived' + 本轮标签 clear_reason='requirement_done'
 ```
-
-> **扫描结果不落库**：扩散实体实时算、阅后即焚；全期只有评审回写、草稿采纳、结清三处写操作。
-> **不物理删行**：结清只归档结论、只逻辑清除「有映射且属于本轮」的标签，人工与审核写入的标签一概不动。
 
 ---
 
@@ -85,10 +118,10 @@ aitest_copilot/
 │   ├── documents/                # 03 文档上传与解析（docx / pdf）、章节、版本
 │   ├── baselines/                # 04 功能基线：模块/功能/功能点、标签、快照、审核、反推
 │   │   └── new_drafts.py         # 13 期：草稿 CRUD / 编辑 / 丢弃 / 采纳进基线
-│   ├── incremental/              # 05 增量分析：三阶段分析、二遍裁决、冲突、标签应用
+│   ├── incremental/              # 05 / 15 增量分析：基线精准比对 + 图扩散 + 防呆匹配（旧轨已退役）
 │   │   ├── context.py / context2b.py / engine.py / second_pass.py
 │   │   ├── links.py / links_router.py / link_analyze.py / apply.py
-│   │   ├── impact.py             # 13 期：种子四通道 + 3 跳扩散 + 实体映射 + 回写 + 结清
+│   │   ├── impact.py             # 13 期：种子三通道 + 3 跳扩散 + 实体三通道映射 + 结清（后端保留）
 │   │   ├── impact_router.py      # 13 期：波及 / 草稿 / 结清共 8 个端点（独立路由文件）
 │   │   ├── matcher.py / match_prompt.py / match_context.py / match_scope.py
 │   │   ├── match_config.py / graph_walk.py / text_diff.py / anchor.py / chapter_diff.py
@@ -115,7 +148,7 @@ aitest_copilot/
 │           ├── ProjectBaselineManagementTab.tsx  # 顶层「基线管理」Tab（功能基线 / 流程基线）
 │           ├── ChapterLinkDrawer.tsx / ChapterLinkTable.tsx  # 12 期：章节引用图
 │           ├── ProjectProcessBaselineTab.tsx / ProcessBaselineDrawer.tsx / ProcessBaselineReviewDrawer.tsx  # 10 期：流程基线
-│           ├── MatchAnalysisPanel.tsx       # 15 期：增量分析·精准比对（新链路，唯一增量分析入口）
+│           ├── MatchAnalysisPanel.tsx       # 15 期：增量分析（页面标题：增量分析 · 精准比对）
 │           ├── MatchChapterTree.tsx         # 15 期：可勾选章节树（分析根）
 │           ├── MatchEntityTable.tsx         # 15 期：匹配结果主表
 │           ├── MatchNewDraftPanel.tsx       # 15 期：新增实体面板（Tab ②）
@@ -136,7 +169,7 @@ aitest_copilot/
 
 ---
 
-## 2. 核心模块指南（01 ~ 13 期）
+## 2. 核心模块指南（01 ~ 15 期）
 
 > 快速定位：后端 Router（前缀）→ 核心 Service / 引擎 → 前端 Tab 入口。
 
@@ -146,27 +179,27 @@ aitest_copilot/
 | 02 | **Projects** 项目与申请 | `app/projects/router.py`（`/api/projects`）<br>`app/applications/router.py`（`/api/applications`）<br>`app/admin/applications_router.py`（`/api/admin`）<br>`app/users/router.py`（`/api/admin/users`） | `app/projects/service.py`、`query_service.py`、`apply_service.py` | `pages/ProjectListPage.tsx`<br>`AvailableProjectsPage.tsx`、`MyApplicationsPage.tsx`、`AdminApplicationsPage.tsx`、`AdminUsersPage.tsx` |
 | 03 | **Documents** 文档解析 | `app/documents/router.py`（`/api/projects/{id}/documents`） | `app/documents/service.py`、`parser.py`、`pdf.py` | 项目详情 **「文档」Tab**<br>`ProjectDocumentsTab.tsx` |
 | 04 | **Baseline** 功能基线 | `app/baselines/router.py`（`/api/projects/{id}/baselines/...`） | `app/baselines/service.py`（模块/功能/功能点、标签、快照、审核）、`derive.py`（反推引擎）、`approval.py`、`references.py`、`constants.py` | 项目详情 **「基线管理」Tab**<br>`ProjectBaselineTree.tsx`、`ProjectBaselineSnapshots.tsx`、`BaselineDeriveDrawer.tsx`、`BaselineReviewDrawer.tsx` |
-| 05 | **Incremental** 增量分析 | `app/incremental/router.py`（`/api/projects/{id}/incremental`）<br>`app/incremental/match_router.py`（**15 期新链路**：建记录 / scope-run / 进度 / 结果 / 固化）<br>`app/incremental/links_router.py`（`.../documents/{id}/versions/{vid}/links`） | `app/incremental/service.py`、`matcher.py`（**15 期**：防呆匹配 + L2 护栏）、`match_prompt.py`、`match_context.py`、`match_scope.py`、`match_config.py`、`graph_walk.py`、`engine.py`、`context.py` / `context2b.py`、`second_pass.py`、`apply.py`、`links.py` | 项目详情 **「增量分析」Tab**（15 期新链路，**旧轨同名 Tab 已于 T244 退役**；页面内标题「增量分析 · 精准比对」）<br>`MatchAnalysisPanel.tsx`、`MatchChapterTree.tsx`、`MatchEntityTable.tsx`、`MatchNewDraftPanel.tsx`、`MatchDiscardedPanel.tsx`、`MatchTraceDrawer.tsx`、`ChapterLinkDrawer.tsx` |
+| 05 | **Incremental** 增量分析 | `app/incremental/router.py`（`/api/projects/{id}/incremental`）<br>`app/incremental/match_router.py`（**15 期新链路**：建记录 / scope-run / 进度 / 结果 / 固化）<br>`app/incremental/links_router.py`（`.../documents/{id}/versions/{vid}/links`） | `app/incremental/service.py`、`matcher.py`（**15 期**：防呆匹配 + L2 护栏）、`match_prompt.py`、`match_context.py`、`match_scope.py`、`match_config.py`、`graph_walk.py`、`text_diff.py`、`anchor.py`、`chapter_diff.py`、`engine.py`、`context.py` / `context2b.py`、`second_pass.py`、`apply.py`、`links.py` | 项目详情 **「增量分析」Tab**（15 期新链路，**旧轨同名 Tab 已于 T244 退役**；页面内标题「增量分析 · 精准比对」）<br>`MatchAnalysisPanel.tsx`、`MatchChapterTree.tsx`、`MatchEntityTable.tsx`、`MatchNewDraftPanel.tsx`、`MatchDiscardedPanel.tsx`、`MatchTraceDrawer.tsx`、`ChapterLinkDrawer.tsx` |
 | 06 | **LLM** 大模型与模板 | `app/llm_admin/router.py`<br>`admin_router`（`/api/admin/llm-providers`、`/api/admin/prompt-templates`）<br>`templates_router`（`/api/prompt-templates`） | `app/llm_admin/provider_service.py`、`template_service.py`；底座 `app/llm/provider.py`、`openai_compat.py`、`mock.py`、`json_utils.py`、`crypto.py`、`run_log.py` | **「系统设置」页**<br>`pages/settings/LlmProviderPanel.tsx`、`PromptTemplatePanel.tsx` |
 | 07 | **TestPoints** 测试点 | `app/test_points/router.py`（`/api/projects/{id}/test-points`） | `app/test_points/service.py`、`engine.py`（纯函数）、`context.py` | 项目详情 **「测试点」Tab**<br>`ProjectTestPointsTab.tsx`、`TestPointDrawer.tsx` |
 | 08 | **TestCases** 测试用例 | `app/test_cases/router.py`（`/api/projects/{id}/test-cases`） | `app/test_cases/service.py`、`engine.py`、`context.py`、`fingerprint.py`（SHA-256 待复核判定）、`labels.py`、`exporter.py`（Excel 导出） | 项目详情 **「测试用例」Tab**<br>`ProjectTestCasesTab.tsx`、`TestCaseDrawer.tsx`、`TestCaseStepsEditor.tsx` |
 | 09 | **Automation** 自动化执行 | `app/automation/router.py`（`/api/projects/{id}/automation`） | `app/automation/service.py`（扫描入库、执行编排、报告）、`scanner.py`（纯函数扫描）、`runner.py`（pytest 执行器） | 项目详情 **「自动化执行」Tab**<br>`ProjectAutomationTab.tsx`、`AutomationScanModal.tsx`、`AutomationReportDrawer.tsx` |
 | 10 | **ProcessBaseline** 流程基线 | `app/process_baselines/router.py`（`/api/projects/{id}/process-baselines`） | `app/process_baselines/service.py`（场景 CRUD、步骤覆盖、关联）、`derive.py`（反推）、`schemas.py` | **「基线管理」Tab → 二级子菜单「流程基线」**<br>`ProjectProcessBaselineTab.tsx` |
 | 11 | **NavTabs** 导航收敛 | —（纯前端） | — | `ProjectDetailPage.tsx`（顶层 10 → 8 个 Tab）、`ProjectMembersTab.tsx` |
-| 12 / 12.5 | **ChapterLink** 章节引用图 | `app/incremental/links_router.py`（7 个端点：列表 / 新建 / 抽取引用 / AI 分析 / 单条与批量采纳 / 删除） | `app/incremental/links.py`、`link_analyze.py`（AI 分析 + 优雅降级）、`app/models/chapter_link.py` | `ChapterLinkDrawer.tsx`、`ChapterLinkTable.tsx`、`ChapterLinkDetailModal.tsx` |
+| 12 / 12.5 | **ChapterLink** 章节引用图 | `app/incremental/links_router.py`（9 个端点：列表 / 新建 / 抽取引用 / AI 分析 / 单条与批量采纳 / 编辑 / 删除 / 变更历史） | `app/incremental/links.py`、`link_analyze.py`（AI 分析 + 优雅降级）、`app/models/chapter_link.py` | `ChapterLinkDrawer.tsx`、`ChapterLinkTable.tsx`、`ChapterLinkDetailModal.tsx` |
 | 12.6 ~ 12.9 | **Baseline UX** 基线体验 | `app/baselines/router.py`（推导进度接口等） | `app/common/progress.py`（进度快照） | `ProjectBaselineTree.tsx`、`BaselineDetailPanel.tsx`、`AiProgressLog.tsx` |
-| 12.10 | **MatchFix** 增量「瞎认亲戚」修复 | —（既有端点内改） | `app/incremental/engine.py`（防呆三条）、`context.py`（Prompt 硬约束）、`service.py`（`target_name` 读时注入） | `incrementalMeta.tsx` |
+| 12.10 | **MatchFix** 增量「瞎认亲戚」修复（**旧轨，已退役**） | —（既有端点内改） | `app/incremental/engine.py`（防呆三条）、`context.py`（Prompt 硬约束）、`service.py`（`target_name` 读时注入） | `incrementalMeta.tsx`（现仅被章节引用图组件复用） |
 | 12.11 | **Thinking** 关闭思维链 | `app/llm_admin/router.py`（配置项透传） | `app/llm/openai_compat.py`（按模型族分派 `thinking` / `enable_thinking` / `reasoning_effort`）、`app/llm/provider.py`（唯一工厂入口） | `pages/settings/LlmProviderPanel.tsx`（思维链开关 + max_tokens） |
-| **13** | **Impact** 变更波及分析 | `app/incremental/impact_router.py`（8 个端点，见下表） | `app/incremental/impact.py`（种子四通道 → 3 跳 BFS → 实体映射 → 评审回写 → 结清） | **旧前端已于 15 期 T244 退役**（`ProjectIncrementalDrawer` / `IncrementalImpactPanel` / `ImpactEntityTable` / `ImpactChapterTree` / `ImpactTraceDrawer`）；后端端点**保留**（结清仍用 `settle_round`） |
+| **13** | **Impact** 变更波及分析 | `app/incremental/impact_router.py`（8 个端点，见下表） | `app/incremental/impact.py`（种子三通道 → 3 跳 BFS → 实体三通道映射 → 结清） | **旧前端已于 15 期 T244 退役**（`ProjectIncrementalDrawer` / `IncrementalImpactPanel` / `ImpactEntityTable` / `ImpactChapterTree` / `ImpactTraceDrawer`）；后端端点**保留**（结清仍用 `settle_round`） |
 | **13** | **NewDraft** 新实体草稿池 | 同上（草稿 4 端点） | `app/baselines/new_drafts.py`（列表 / 落库 / 编辑 / 丢弃 / 采纳）、`app/models/baseline_new_drafts.py` | **旧 `NewDraftPanel.tsx` 已于 T244 退役**；新链路复用同一套草稿端点 → `MatchNewDraftPanel.tsx`（Tab ②） |
 | **13** | **Settle** 迭代结清 | `POST .../incremental/analyses/{id}/settle`（**限管理员**） | `impact.py::settle_round`（归档结论 + 清本轮标签 + 审计 + 幂等） | `ProjectBaselineManagementTab.tsx`（`incremental-settle-section`） |
 
-### 13 期新增端点一览（前缀 `/api/projects/{project_id}/incremental`）
+### 13 期端点一览（后端保留，旧前端已退役；前缀 `/api/projects/{project_id}/incremental`）
 
 | 方法 | 路径 | 作用 | 权限 |
 |---|---|---|---|
-| GET | `/analyses/{analysis_id}/impact` | 实时扫描（**只读**，不落库） | 成员（非访客） |
-| POST | `/analyses/{analysis_id}/impact/review` | 评审回写：勾选实体写成基线标签 | 成员（非访客） |
+| GET | `/analyses/{analysis_id}/impact` | 实时扫描（**只读**） | 成员（非访客） |
+| POST | `/analyses/{analysis_id}/impact/review` | 应用变更（13 期旧端点，保留）：勾选实体写成基线标签 | 成员（非访客） |
 | GET | `/analyses/{analysis_id}/changed-entities` | 变更实体清单（只读，独立分页） | 成员（非访客） |
 | GET | `/analyses/{analysis_id}/new-drafts` | 草稿列表（只读） | 成员（非访客） |
 | PATCH | `/new-drafts/{draft_id}` | 编辑草稿（名称 / 描述 / 归属章节 / 标签） | 成员（非访客） |
@@ -178,12 +211,24 @@ aitest_copilot/
 > 拦截顺序是「**先判项目成员、再判访客**」——顺序反了会让非成员收到「你是访客」，泄露项目存在访客角色。
 > 结清端点走 `ensure_admin`，访客与普通成员一样得到 403 `NOT_PROJECT_ADMIN`。
 
+### 15 期新增端点一览（新链路，前缀 `/api/projects/{project_id}/incremental`）
+
+| 方法 | 路径 | 作用 | 权限 |
+|---|---|---|---|
+| POST | `/match-analyses` | 建一条新链路分析记录（**不跑第一遍**），绑定基线 / 文档版本与图快照 | 项目管理员 |
+| POST | `/analyses/{id}/scope-run` | **异步**跑匹配：立即返回 `task_id`，后台线程执行（保存到库） | 项目管理员 |
+| GET | `/analyses/{id}/scope-progress` | 读一次匹配进度（404 = 进度不可用，前端停止轮询） | 成员（含访客） |
+| POST | `/analyses/{id}/match-results/apply` | **【应用变更】**：勾选行写基线标签 + 增量映射（整批原子，冲突 409） | 成员（非访客） |
+| GET | `/analyses/{id}/match-results` | 匹配结果列表（主表数据源，**只收 changed / affected**） | 成员（含访客） |
+| GET | `/analyses/{id}/match-results/{result_id}` | 单条结果详情（判定理由 / diff 证据 / 上下文 / 传导链路） | 成员（含访客） |
+| GET | `/analyses/{id}/scope-tree` | 分析根树（统计条 + 类别聚合 + 扩散徽标） | 成员（含访客） |
+
 ### 通用约定
 
 - **权限判定顺序统一为**：`项目 404 → 归档 409 → 角色 403 → 业务校验 400`（见 `app/common/permissions.py`）。
 - **路由统一前缀**：`/api/projects/{project_id}/...`；系统级为 `/api/admin/...`。
 - **引擎层是纯函数**：签名里没有 `session`，不写库，便于不起 HTTP、不起数据库地逐条断言（`app/*/engine.py`、`app/automation/scanner.py`）。
-- **错误码统一**：`app/common/errors.py` 集中定义（当前 **150 个错误码**），前端在 `web/src/api/client.ts` 里配中文文案。
+- **错误码统一**：`app/common/errors.py` 集中定义（当前 **155 个错误码**），前端在 `web/src/api/client.ts` 里配中文文案。
 - **前端 Tab 宿主**：项目详情页 `web/src/pages/ProjectDetailPage.tsx`（顶层 8 个 Tab：概览 / 文档 / 基线管理 / 增量分析 / 测试点 / 测试用例 / 自动化执行 / 成员——「基线管理」内含二级子菜单「功能基线」/「流程基线」；「成员」内含二级子菜单「成员列表」/「加入申请」；「版本快照」并入「文档」Tab 内的卡片）。
 - **一个 Provider 入口**：`app/` 下只有 `app/llm/provider.py:92`（工厂）与 `app/llm_admin/provider_service.py:423`（连通性测试）两处构造 `OpenAICompatProvider`，**任何引擎不得自建 provider**（`tests/llm/test_provider_single_entry.py` 源码扫描防呆）。
 
@@ -191,34 +236,34 @@ aitest_copilot/
 
 ## 3. 测试体系
 
-### 目录分布（`tests/`，共 2044 条：后端 1939 + e2e 105）
+### 目录分布（`tests/`，共 2732 条：后端 2610 + e2e 122）
 
 | 目录 | 条数 | 覆盖 |
 |---|---|---|
-| `tests/incremental/` | 492 | 一遍/二遍/产出段、冲突裁决、章节链接、标签应用、权限、状态机、基线描述进 prompt（12.6）、三结构化字段进 prompt（12.7）、**变更波及全链路（种子 / 扩散 / 映射 / 回写 / 结清，13 期）** |
-| `tests/llm/` | 228 | Provider 工厂、OpenAI 兼容、JSON 容错（thinking / code fence）、密钥加解密、模板与运行留痕、**关闭思维链与 max_tokens（12.11）** |
+| `tests/incremental/` | 1140 | 章节链接、标签应用、权限、状态机、基线描述 / 三结构化字段进 prompt、变更波及全链路（种子 / 扩散 / 映射 / 结清，13 期）、**15 期新链路（匹配 Prompt / 防呆护栏 / 反向图扩散 / 行级 diff / 锚定 / scope-run 异步与进度 / 固化闭环）** |
+| `tests/llm/` | 234 | Provider 工厂、OpenAI 兼容、JSON 容错（thinking / code fence）、密钥加解密、模板与运行留痕、**关闭思维链与 max_tokens（12.11）** |
 | `tests/baselines/` | 212 | 模块/功能/功能点 CRUD、标签、快照、审核、反推、保留策略、三结构化字段读写与推导（12.7）、**草稿 CRUD / 采纳 / 迁移（13 期）** |
 | `tests/process_baselines/` | 176 | 流程基线数据层与迁移、场景 CRUD、步骤覆盖、关联功能基线、反推、审核快照 |
 | `tests/projects/` | 160 | 项目 CRUD、成员与角色、项目隔离、申请与审批、概览、待办计数 |
 | `tests/automation/` | 141 | 扫描路径安全、入库、资产 CRUD、执行器超时与死锁防护、报告追溯 |
 | `tests/test_cases/` | 141 | 用例生成引擎、步骤覆盖、评审、待复核指纹、Excel 导出、权限 |
 | `tests/test_points/` | 101 | 测试点生成引擎、评审、待复核、留痕、权限 |
-| `tests/common/` | 96 | 审计覆盖、权限、安全、配置、验证码 |
-| `tests/documents/` | 77 | 上传、解析、章节、版本激活/作废、下载、概览计数 |
+| `tests/common/` | 112 | 审计覆盖、权限、安全、配置、验证码、迁移静态检查 |
+| `tests/documents/` | 78 | 上传、解析、章节、版本激活/作废、下载、概览计数 |
 | `tests/auth/` | 58 | 注册、登录、登出、令牌、改密、密码重置、守卫 |
 | `tests/users/` | 33 | 用户管理、角色 |
 | `tests/integration/` | 3 | 审计链路贯通 |
 | `tests/test_config.py` / `test_db.py` / `test_models.py` | 21 | 配置、连接、模型基线 |
-| `tests/e2e/` | **105** | Playwright 前台用例（真实浏览器，独立执行） |
+| `tests/e2e/` | **122** | Playwright 前台用例（真实浏览器，独立执行） |
 
 ### 规模与执行方式
 
-- **当前规模：后端 1939 条（`pytest` 全量）+ e2e 105 条 = 2044 条**，覆盖 01 ~ 13 期全部模块。
+- **当前规模：后端 2610 条（`pytest` 全量）+ e2e 122 条 = 2732 条**，覆盖 01 ~ 15 期全部模块。
 - 后端与 e2e **分开跑**：平台 `addopts` 含 `-m 'not e2e'`，全量 pytest 默认自动排除 e2e。
 
 ```powershell
 # 后端全量（串行，禁止用 -n auto）
-$env:DB_DSN="mysql+pymysql://aitest:aitestpass123@127.0.0.1:3306/aitest_copilot_clean?charset=utf8mb4"
+$env:DB_DSN="mysql+pymysql://aitest:aitestpass123@192.168.31.91:3306/aitest_copilot_clean?charset=utf8mb4"
 .\.venv\Scripts\python.exe -m pytest --junitxml=var/pytest-full.xml
 
 # 读统计数字（不要靠肉眼找统计行）
