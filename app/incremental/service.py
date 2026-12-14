@@ -46,6 +46,7 @@ from app.common.errors import (
     BaselineRevisionRequired,
     ConflictAlreadyResolved,
     ConflictNotFound,
+    DocumentNotFound,
     DocumentVersionNotAnalyzable,
     GuestNotAllowed,
     IncrementalAnalysisNotFound,
@@ -212,6 +213,54 @@ def _load_revision(
     if revision is None:
         raise BaselineRevisionRequired("基线快照不存在、不属于该项目或尚未通过审核")
     return revision
+
+
+def ensure_document_version_in_project(
+    session: Session, *, project_id: int, document_version_id: int
+) -> None:
+    """文档版本必须属本项目（15.5 期 T248 · AC-432）。
+
+    **不复用 `_load_version`**：那个还要求版本是**生效版本**
+    （非生效 → `NO_ACTIVE_DOCUMENT_VERSION` 400）。批次列表查的是
+    **历史批次**——历史批次对应的版本早就归档了，用 `_load_version`
+    会把「查历史」误判成「版本不合法」。
+
+    **错误码用 `DOCUMENT_NOT_FOUND`（404）**：spec §5 通用口径明确写了
+    「传了但不属于本项目 → `document_version_id` 走 404 `DOCUMENT_NOT_FOUND`」。
+    """
+    found = session.scalar(
+        select(DocumentVersion.id)
+        .join(Document, Document.id == DocumentVersion.document_id)
+        .where(
+            DocumentVersion.id == document_version_id,
+            Document.project_id == project_id,
+        )
+    )
+    if found is None:
+        raise DocumentNotFound("文档版本不存在或不属于该项目")
+
+
+def ensure_revision_in_project(
+    session: Session, *, project_id: int, revision_id: int
+) -> None:
+    """基线快照必须属本项目（15.5 期 T248 · AC-432）。
+
+    **错误码用 `BASELINE_REVISION_REQUIRED`（400）**：spec §5 通用口径
+    明确写了「`baseline_revision_id` 走 400 `BASELINE_REVISION_REQUIRED`
+    （15 期既有码）」。
+
+    **不复用 `_load_revision`**：那个还要求快照**已审核通过**——
+    批次列表要能查到「跑在 pending 快照上的批次」（历史快照可能已被
+    替换成新的 approved），用 `_load_revision` 会把它们全滤掉。
+    """
+    found = session.scalar(
+        select(BaselineRevision.id).where(
+            BaselineRevision.id == revision_id,
+            BaselineRevision.project_id == project_id,
+        )
+    )
+    if found is None:
+        raise BaselineRevisionRequired("基线快照不存在或不属于该项目")
 
 
 def _load_version(
@@ -2279,13 +2328,18 @@ def create_match_analysis(
 
     | 项 | 旧链路 | 新链路 |
     |---|---|---|
-    | `status` | `running` → 跑完回填 | **直接 `succeeded`**（没有「第一遍」这个阶段） |
+    | `status` | `running` → 跑完回填 | **`pending`**（已建、未跑）→ `running` → 终态 |
     | `template_id` | 前端传的模板 id | **匹配模板**（按名字取，不让前端选） |
     | `root_chapter_ids` | 无 | **存本次分析根**（可复现） |
 
-    **为什么直接 `succeeded`**：新链路的分析记录**没有「第一遍」这个阶段**，
-    匹配由后续的 `scope-run` 异步执行。不复用旧链路的 `status` 语义——旧链路的
-    `succeeded` 表示「第一遍跑完了」。
+    **为什么是 `pending` 而不是 `succeeded`**（15.5 期 T248 · D6 状态机）：
+    建记录只是「建了一条分析」，**匹配还没跑**。15 期的「创建即 succeeded」
+    让库里看不出「没跑 / 跑挂」——批次列表与「已分析」角标都无从判断。
+    新链路的状态机固定为：
+
+    ```
+    pending（已建） → running（scope-run 已提交） → succeeded / failed
+    ```
 
     **图快照照旧绑定**（复用 `_bind_graph_snapshots`）：上游 / 下游扩散都要靠它
     保证可复现（spec §2.12 R12）。
@@ -2317,9 +2371,11 @@ def create_match_analysis(
         document_id=document.id,
         document_version_id=version.id,
         split_granularity=DEFAULT_GRANULARITY,
-        status="succeeded",
+        # **15.5 期 T248 · D6**：建记录 = 已建、未跑 → `pending`。
+        # `finished_at` 留空——它只在跑完（succeeded / failed）时才有值。
+        status="pending",
         started_at=_now(),
-        finished_at=_now(),
+        finished_at=None,
         root_chapter_ids=[chapter.id for chapter in chapters],
         created_by=actor.id,
     )
@@ -2428,6 +2484,46 @@ def _finish_match_progress(
         error_code=error_code,
         error_message=error_message,
     )
+
+
+def _write_match_terminal_status(
+    *,
+    project_id: int,
+    analysis_id: int,
+    status: str,
+    error_code: str | None = None,
+    error_message: str | None = None,
+) -> None:
+    """把分析记录的**运行终态**写进库（15.5 期 T248 · D6）。
+
+    **必须用独立 session**（不能复用 `execute_match_run` 的那个）：
+    终态必须在**事务提交之后**写——否则①`failed` 会被回滚掉，
+    ②`succeeded` 可见时结果还没提交（前端拉到的是旧数据，
+    用户只能手动 F5）。15 期已在进度终态上踩过同一个坑。
+
+    **为什么不用 `session_scope()` 的自动提交**：这里要吞掉一切异常
+    （后台线程不能把异常抛给解释器），所以自己开连接 + 自己 commit。
+
+    **失败不阻断**：写状态失败只记日志——这一轮的结果已经落库了，
+    不能因为「状态没写上」就把整轮判定为失败。
+    """
+    try:
+        with session_scope() as session:
+            row = session.get(IncrementalAnalysis, analysis_id)
+            if row is None or row.project_id != project_id:
+                return
+            row.status = status
+            row.finished_at = _now()
+            row.error_code = error_code
+            row.error_message = error_message
+            session.commit()
+    except Exception:  # noqa: BLE001 - 写状态失败不能拖垮整轮
+        logger.exception(
+            "写匹配终态失败：project_id=%s analysis_id=%s status=%s",
+            project_id,
+            analysis_id,
+            status,
+        )
 
 
 def execute_match_run(
@@ -2631,6 +2727,15 @@ def prepare_scope_run(
     校验顺序与建记录一致：项目 404 → 归档 409 → 角色 403 → 章节 404/400。
     `baseline_revision_id` 可省略；给了且与分析记录不一致 → 400（基线口径
     不能被一次请求悄悄改掉）。
+
+    **15.5 期 T248 · D6 状态机**：校验通过后把 `status` 置 **`running`**。
+
+    **为什么在请求线程里置**（而不是后台线程）：后台线程用独立连接，
+    它看到的是**请求事务提交之后**的状态。请求线程里置 `running` 并由
+    路由层 `commit()`，前端在 `scope-run` 返回 200 时就能在**另一条连接**
+    上读到 `running`（AC-405）——这正是「这一轮真的开跑了」的可信信号。
+
+    **注意**：这里只 `flush`，**由调用方 commit**（路由层在起线程前提交）。
     """
     _ensure_writable_project(session, project_id)
     _ensure_admin(session, project_id=project_id, actor=actor)
@@ -2649,7 +2754,15 @@ def prepare_scope_run(
             session, project_id=project_id, chapter_ids=chapter_ids
         )
         analysis.root_chapter_ids = [chapter.id for chapter in chapters]
-        session.flush()
+
+    # **置 `running`**：这一轮真的开跑了。清掉上一轮的失败信息——
+    # 否则重跑成功后批次列表里还挂着旧的 `error_message`。
+    analysis.status = "running"
+    analysis.error_code = None
+    analysis.error_message = None
+    analysis.started_at = _now()
+    analysis.finished_at = None
+    session.flush()
     return analysis
 
 
@@ -2668,6 +2781,18 @@ def run_scope_match_async(
 
     `provider` 由**请求线程**取好传进来：后台线程再调 `get_provider` 会另开
     一条连接查配置，测试里还可能绕过 `dependency_overrides` 打到真实接口。
+
+    **15.5 期 T248 · D6 状态机**：后台线程在**事务提交之后**把运行终态
+    写进库（`succeeded` / `failed`）。
+
+    **为什么终态写在事务外**：
+    - `failed` 若在 `execute_match_run` 的事务里写，异常回滚会**把 failed
+      本身也回滚掉**（记录永远停在 `running`）；
+    - `succeeded` 若在事务里写，前端一看到终态就来拉结果，读到的却是
+      **还没提交的旧数据**（用户只能手动 F5）——15 期已在进度终态上踩过。
+
+    **`failed` 时的结果行数 = 0**：整批回滚语义不变（`execute_match_run`
+    只 flush 不 commit，异常向上抛 → 外层回滚）。
     """
 
     def _job() -> None:
@@ -2693,11 +2818,37 @@ def run_scope_match_async(
                 project_id=project_id,
                 status=progress_store.STATUS_SUCCEEDED,
             )
-        except Exception:  # noqa: BLE001 - 后台线程不能把异常抛给解释器
+            _write_match_terminal_status(
+                project_id=project_id,
+                analysis_id=analysis_id,
+                status="succeeded",
+            )
+        except AppError as exc:
+            # 业务异常：保留它的错误码与文案（前端要能说清「为什么失败」）。
             logger.exception(
                 "匹配后台任务失败：project_id=%s analysis_id=%s",
                 project_id,
                 analysis_id,
+            )
+            _write_match_terminal_status(
+                project_id=project_id,
+                analysis_id=analysis_id,
+                status="failed",
+                error_code=exc.code,
+                error_message=exc.message,
+            )
+        except Exception as exc:  # noqa: BLE001 - 后台线程不能把异常抛给解释器
+            logger.exception(
+                "匹配后台任务失败：project_id=%s analysis_id=%s",
+                project_id,
+                analysis_id,
+            )
+            _write_match_terminal_status(
+                project_id=project_id,
+                analysis_id=analysis_id,
+                status="failed",
+                error_code="LLM_CALL_FAILED",
+                error_message=f"匹配执行失败：{exc}"[:200],
             )
 
     thread = threading.Thread(
@@ -2973,6 +3124,92 @@ def list_match_results(
             chapter_titles=chapter_titles,
             target_names=target_names,
         )
+        for row in rows
+    ]
+    return _page(items, page, page_size)
+
+
+def list_match_batches(
+    session: Session,
+    *,
+    project_id: int,
+    document_version_id: int | None = None,
+    baseline_revision_id: int | None = None,
+    page: int = 1,
+    page_size: int = 50,
+) -> dict:
+    """**批次列表**（15.5 期 T248 · spec §5.1 · AC-408）。
+
+    **一个批次 = 一次【开始分析】** = 一条 `incremental_analyses`
+    （`template_id` = 匹配模板）。
+
+    **两个查询参数都可选**（评审 P0-6）：`document_version_id` /
+    `baseline_revision_id` 不传时**不做该维度过滤**，返回该项目
+    **全部**匹配批次（新项目没有历史批次时也能拉到空列表，不报 404）。
+
+    **只含匹配模板的批次**：旧链路的分析记录（第一遍模板）**不可见**——
+    它们不是「精准比对」的批次。
+
+    **`batch_no` 由后端编号**：按**同范围内** `analysis_id` **升序**
+    （B1、B2…）。前端不自己算——编号口径必须唯一，前后端各算一次
+    早晚对不上。
+
+    **排序**：`analysis_id desc`（自增即创建顺序，比时间戳稳）。
+
+    **`active_count`** = 该批次 `status='active'` 的结果行数（**含 `new`**），
+    用一条 `GROUP BY` 聚合查，**不 N+1**。
+    """
+    template = _load_match_template(session)
+    query = select(IncrementalAnalysis).where(
+        IncrementalAnalysis.project_id == project_id,
+        IncrementalAnalysis.template_id == template.id,
+    )
+    if document_version_id is not None:
+        query = query.where(
+            IncrementalAnalysis.document_version_id == document_version_id
+        )
+    if baseline_revision_id is not None:
+        query = query.where(
+            IncrementalAnalysis.baseline_revision_id == baseline_revision_id
+        )
+    rows = session.scalars(query.order_by(IncrementalAnalysis.id.desc())).all()
+
+    # **`batch_no` 按同范围 `analysis_id` 升序编号**：先把范围内的 id
+    # 升序排一遍，取「这个 id 在第几位」，倒序输出时 B1 是最早那个。
+    ordered_ids = sorted(row.id for row in rows)
+    batch_no_by_id = {
+        analysis_id: index + 1 for index, analysis_id in enumerate(ordered_ids)
+    }
+
+    # **`active_count` 一条 SQL 聚合**（不 N+1）：按 `analysis_id` 分组计数。
+    counts: dict[int, int] = {}
+    if rows:
+        grouped = session.execute(
+            select(
+                IncrementalMatchResult.analysis_id,
+                func.count(IncrementalMatchResult.id),
+            )
+            .where(
+                IncrementalMatchResult.analysis_id.in_([row.id for row in rows]),
+                IncrementalMatchResult.status == "active",
+            )
+            .group_by(IncrementalMatchResult.analysis_id)
+        ).all()
+        counts = {int(analysis_id): int(total) for analysis_id, total in grouped}
+
+    items = [
+        {
+            "analysis_id": row.id,
+            "batch_no": batch_no_by_id[row.id],
+            "created_at": row.created_at,
+            "finished_at": row.finished_at,
+            "status": row.status,
+            "root_chapter_ids": list(row.root_chapter_ids or []),
+            "root_count": len(row.root_chapter_ids or []),
+            "active_count": counts.get(row.id, 0),
+            "error_code": row.error_code,
+            "error_message": row.error_message,
+        }
         for row in rows
     ]
     return _page(items, page, page_size)

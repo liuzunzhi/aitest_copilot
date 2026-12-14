@@ -840,3 +840,43 @@ class MatchRunLogPageOut(BaseModel):
     page: int
     page_size: int
 
+
+class MatchBatchOut(BaseModel):
+    """一个**批次**（= 一次【开始分析】= 一条 `incremental_analyses`）。
+
+    **15.5 期 T248 · spec §5.1**：批次列表是「选哪一批」的数据源——
+    页面挂载时默认选**最新的 `succeeded` 批次**（AC-430）。
+
+    | 字段 | 口径 |
+    |---|---|
+    | `analysis_id` | 批次 id（= 分析记录 id） |
+    | `batch_no` | **后端**按同范围内 `analysis_id` 升序编号（B1、B2…）——前端不自己算 |
+    | `status` | `pending` / `running` / `succeeded` / `failed`（D6 状态机） |
+    | `active_count` | 该批次 `status='active'` 的结果行数（**含 `new`**） |
+    | `root_count` | 分析根章节数 |
+    | `error_message` | 失败原因（`succeeded` 时为 `None`） |
+
+    **字段名是 `active_count` 不是 `entity_count`**：避免与聚合统计的
+    `deduped_count` 撞义——后者是**去重后**的实体数（spec §5.1）。
+    """
+
+    analysis_id: int
+    batch_no: int
+    created_at: datetime
+    finished_at: datetime | None = None
+    status: str
+    root_chapter_ids: list[int] = []
+    root_count: int = 0
+    active_count: int = 0
+    error_code: str | None = None
+    error_message: str | None = None
+
+
+class MatchBatchPageOut(BaseModel):
+    """批次列表的分页信封（**字段直写**，与 `MatchRunLogPageOut` 同款）。"""
+
+    items: list[MatchBatchOut] = []
+    total: int
+    page: int
+    page_size: int
+

@@ -33,13 +33,14 @@ from sqlalchemy.orm import Session
 from app.common import progress as progress_store
 from app.common.db import get_db
 from app.common.deps import current_user
-from app.common.errors import IncrementalAnalysisNotFound
+from app.common.errors import GuestNotAllowed, IncrementalAnalysisNotFound
 from app.incremental import service
 from app.incremental.schemas import (
     ImpactReviewIn,
     ImpactReviewOut,
     MatchAnalysisCreate,
     MatchAnalysisOut,
+    MatchBatchPageOut,
     MatchEntityDetailOut,
     MatchEntityOut,
     MatchProgressLogOut,
@@ -51,9 +52,28 @@ from app.incremental.schemas import (
     Page,
 )
 from app.llm.provider import get_provider
+from app.models.project import ProjectMember
 from app.models.user import User
 
 router = APIRouter(prefix="/api/projects/{project_id}/incremental", tags=["incremental"])
+
+
+def _reject_guest(session: Session, *, project_id: int, actor: User) -> None:
+    """访客拦截（15.5 期 T248 · AC-431）。
+
+    **在 `ensure_readable` 之后调用**：先判「是不是成员」（非成员 →
+    `NOT_PROJECT_MEMBER`），再判「是不是访客」（访客 → `GUEST_NOT_ALLOWED`）。
+    顺序反了会让非成员收到 `GUEST_NOT_ALLOWED`，泄露「这项目有访客角色」。
+
+    **与 13 期 `impact_router._reject_guest` 同款**：两个模块各写一份，
+    而不是抽到公共模块——抽公共函数会动 `app/common/permissions.py`
+    （本期红线 R5/R6 禁改）。
+    """
+    if actor.global_role == "system_admin":
+        return
+    member = session.get(ProjectMember, (project_id, actor.id))
+    if member is not None and member.role == "guest":
+        raise GuestNotAllowed("访客不能查看匹配批次")
 
 
 @router.post("/match-analyses", response_model=MatchAnalysisOut, status_code=201)
@@ -65,8 +85,9 @@ def create_match_analysis(
 ) -> MatchAnalysisOut:
     """建一条**新链路**的分析记录（**不跑第一遍**）。
 
-    新链路没有「第一遍」这个阶段：这里只建记录（`status='succeeded'`）、
-    绑两个图快照、存本次分析根（`root_chapter_ids`），匹配由随后的
+    新链路没有「第一遍」这个阶段：这里只建记录（`status='pending'`——
+    15.5 期 T248 · D6 状态机：已建、未跑）、绑两个图快照、存本次分析根
+    （`root_chapter_ids`），匹配由随后的
     `POST /analyses/{id}/scope-run` **异步**执行。
     """
     analysis = service.create_match_analysis(
@@ -85,6 +106,55 @@ def create_match_analysis(
         root_chapter_ids=list(analysis.root_chapter_ids or []),
         template_name=service.MATCH_TEMPLATE_NAME,
     )
+
+
+@router.get("/match-batches", response_model=MatchBatchPageOut)
+def list_match_batches(
+    project_id: int,
+    document_version_id: int | None = Query(default=None),
+    baseline_revision_id: int | None = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
+    session: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> MatchBatchPageOut:
+    """**批次列表**（15.5 期 T248 · spec §5.1 · AC-408）。
+
+    **一个批次 = 一次【开始分析】**。页面挂载时拉它，**默认选中最新的
+    `succeeded` 批次**（AC-430）——这是「刷新后不再显示空批次」的根治点。
+
+    **两个查询参数都可选**（评审 P0-6）：不传 → 返回该项目**全部**匹配批次，
+    不做该维度过滤、**不报错**（新项目没有历史批次时也能拉到空列表）。
+
+    **跨项目校验**（AC-432）：
+    - `document_version_id` 不属于本项目 → 404 `DOCUMENT_NOT_FOUND`；
+    - `baseline_revision_id` 不属于本项目 → 400 `BASELINE_REVISION_REQUIRED`。
+
+    **权限**：成员可读；**访客 403 `GUEST_NOT_ALLOWED`**（AC-431）。
+    顺序是「先判成员、再判访客」——反了会让非成员收到访客错误码，
+    泄露「这项目有访客角色」。
+    """
+    service.ensure_readable(session, project_id=project_id, actor=user)
+    _reject_guest(session, project_id=project_id, actor=user)
+
+    if document_version_id is not None:
+        service.ensure_document_version_in_project(
+            session, project_id=project_id, document_version_id=document_version_id
+        )
+    if baseline_revision_id is not None:
+        service.ensure_revision_in_project(
+            session, project_id=project_id, revision_id=baseline_revision_id
+        )
+
+    page_data = service.list_match_batches(
+        session,
+        project_id=project_id,
+        document_version_id=document_version_id,
+        baseline_revision_id=baseline_revision_id,
+        page=page,
+        page_size=page_size,
+    )
+    return MatchBatchPageOut(**page_data)
 
 
 @router.post(
