@@ -534,11 +534,24 @@ cd web; npm run build; npm run lint; cd ..
 | 项 | 判据 |
 |---|---|
 | 契约脚本 | 19 端点 / **31** 组（PAIRS +4 / PAGE_PAIRS +2）；变异（删 1 端点）必须报红 |
-| 全量 | failures 只允许那 2 条已知存量 e2e 红（后端全量应 0 新增红） |
+| 全量 | failures 只允许下面「已知存量红」清单里的条目（后端全量应 0 新增红） |
 | lint | warnings **零新增**（与 §0 基线对比） |
 | **真实文档实体数** | 3.2 章：**清洗前 15 → 清洗后 ≤ 11**（垃圾 4 条全部消失）；差值 ≥ 4 |
 | **语义补全有值** | 至少 **1 条**接口实体的 `ai_description` 非空且人工可读（不是原文照抄、不是兜底文案） |
 | 真实文档 | 清洗后实体清单里**没有任何**标题行 / 表头行 / 分隔行 |
+
+### T258「已知存量红」登记清单（**非本期引入**，逐条给出归属与证据）
+
+> 收尾时全量回归的 failures **只允许**出现下列条目；出现任何新条目 = 本期引入，必须修。
+
+| # | 用例 | 层 | 归属 | 为什么不是本期引入 |
+|---|---|---|---|---|
+| 1 | `tests/e2e/test_incremental_legacy_migrated_ui.py::test_ac_31_lifecycle*` | e2e | 15 期之前的旧轨迁移用例 | §0 基线即登记为存量红（`120 passed / 2 failed` 中的一条），15.5 期对这些用例零改动 |
+| 2 | `tests/e2e/test_incremental_legacy_migrated_ui.py::test_ac_33_34_archived*` | e2e | 同上 | 同上 |
+| 3 | `tests/automation/test_runner.py::test_ac_185_timeout_kills_the_child_process` | 后端全量 | 09 期自动化 | **时间敏感 flaky**：单跑即绿（本次实测 `1 passed in 3.61s`）；本期对 `app/automation/` 与 `tests/automation/` **零改动**；T245 提交说明里已登记同一条 |
+
+**验证口径**：收尾时若第 3 条仍红，先单跑复核（`pytest tests/automation/test_runner.py -k "timeout_kills"`）——
+单跑绿即判 flaky，写入交付说明「非本期引入」，不阻塞交付。
 
 ---
 
@@ -596,6 +609,8 @@ T258（收尾）依赖以上全部
 |---|---|---|---|
 | T247 | `npm run build` / `npm run lint` / `pytest tests/e2e/test_match_batch_view_ui.py tests/e2e/test_match_poll_timeout.py -m e2e` / `pytest tests/incremental` / `scripts/check_frontend_contract.py` | build 零报错；lint **33 warnings / 0 errors**（零新增）；新增 e2e **6 passed**；后端 `tests/incremental` **1154 passed / 0 failures**；契约脚本通过（16 / 25 未动） | 截图落 `.screenshots/T247/`（6 张，文件名含 AC 编号）。逐张看了 4 处：① 失败后主表仍 2 行、统计条「实体 2 / 变更 1 / 受影响 1」未归零；② 顶部按钮链末尾出现【刷新结果】，未挤压其他按钮；③ 进度区红条「进度不可用（后台匹配仍在继续…）」在放弃时出现、**刷新成功后消失**；④ 刷新后主表切到本轮新批次（统计条变「新增 3」）。**变异测试三连全红**：改回 180_000 → 常量用例红（实测 180_000 = 3.0 分钟）；去掉 failed 保护 → AC-400 红（实测 10 次多余 scope-tree/match-results）；恢复自动 loadAnalysis → AC-401 红（实测 2 次）。**既有 e2e 3 条红为存量红**（stash 本次改动后同样红）。 |
 | T248 | `pytest tests/incremental/test_match_batches_api.py` / `pytest tests/incremental` / `pytest`（全量串行）/ `scripts/check_frontend_contract.py` | 新增 12 条全绿；`tests/incremental` **1166 passed / 0 failures**；后端全量 **2647 passed / 1 failed**（唯一红 = `tests/automation/test_runner.py::test_ac_185_timeout_kills_the_child_process`，**单跑即绿**，时间敏感的存量 flaky，与本期无关）；契约脚本通过（端点 16 / 字段组 25 **未动**——前端还没调新端点，锚点在 T258 改 19 / 31） | **拆两个提交**（评审 P2-3）：`8c2b07a` T248.1 只改 2 条既有断言（**刻意置红**，让「为什么改」在历史里独立可见）+ `65537cb` T248.2 状态机 + 端点 + 新用例。**变异测试四连全红**：改回 `succeeded` → AC-404 红（3 条）；去掉 `running` 置位 → AC-405 红（实测 pending）；终态挪到提交**之前** → AC-406 红（事件序 `['status_write','commit',...]`）；去掉模板过滤 → AC-408 红（`total=3`，legacy 批次泄漏）。前端未改动，无需前台验证。 |
+| T247.1 | `pytest <5 个 match 相关 e2e 文件> -m e2e --base-url http://127.0.0.1:5174`（**串行**） | **26 passed / 1 failed**（修前 23 passed / 4 failed）。修复的 3 条全转绿：`test_progress_poll_404_stops_ui`（T240）/ `t241_tabs_drafts_adopt`（T241）/ `solidify_adopt_new_entity`（T242）；AC-399/400/401 复核 **6 passed**。剩余 1 红 = 新发现的 `ac_315`（T248 D6 副作用，已上报待确认，未擅自改）。 | 无前台截图需求（纯 e2e 修复）。**关键证据**：e2e 库 `users` 实测 `min(id)=3782`、admin id=3782、**无 id=1** → 写死 `created_by=1` 必撞 `fk_bnewd_creator` 1452。**并行跑 e2e 会互相清库**（两个会话的 `cleanup_e2e_data` 互删 `e2e-` 项目 → 表现为 `PROJECT_NOT_FOUND` 假红），必须串行。 |
+
 | T249 | | | |
 | T250 | | | |
 | T251 | | | |
@@ -635,3 +650,32 @@ T258（收尾）依赖以上全部
 | 5 | `prepare_scope_run` 置 `running` 时**清掉**上一轮的 `error_code` / `error_message` | 重跑成功后批次列表里还挂着旧的失败原因，用户会以为「这一轮又挂了」。 |
 | 6 | `_write_match_terminal_status` **写状态失败只记日志**，不抛 | 这一轮的结果已经落库了，不能因为「状态没写上」就把整轮判定为失败（后台线程也不能把异常抛给解释器）。代价：极小概率出现「结果是 succeeded 但状态还停在 running」——已知代价，spec §3.2 已登记（「永久 running」是进程被杀导致的同类代价）。 |
 | 7 | T248.1 与 T248.2 **拆两个提交**，T248.1 刻意置红 | 评审 P2-3：避免「业务没写完先改测试」的审查口实。T248.1 单独提交让「为什么改这条断言」在 git 历史里独立可见。 |
+
+#### T248 偏差 1 的 AC 字面 ↔ 实现判据对照（**AC 未被改，只换了等价证据**）
+
+> 用户 2026-12-14 评审确认：事件序比「另一连接可读到」更直接。
+> 下表写清「AC 原文说什么 / 我们用什么证据证明同一件事」，避免后人误以为 AC 被改。
+
+| AC | AC 字面（spec §7.3 原文） | 实现判据（本次实际断言） | 为什么两者等价 |
+|---|---|---|---|
+| **AC-405** | 「给定调用 `POST /scope-run`，当请求返回 200，则记录 `status='running'` **已提交（另一连接可读到）**」 | ① 响应 200；② 记录 `status='running'`、`finished_at IS NULL`；③ **提交探针**：`db.commit` 在本请求内被调用过；④ 起线程发生在提交之后 | 后台线程用**独立连接**，它能看到 `running` 的前提就是「请求事务已提交」。探针直接验证「提交发生过」这个**充分条件**；跨连接读只是它的一个可观测后果。在夹具事务隔离下，跨连接读**无法**构造（夹具数据本身就没提交），强行真提交会污染 e2e 库。 |
+| **AC-406** | 「给定后台线程事务提交成功，当读取记录，则 `status='succeeded'` 且 `finished_at` 非空」 | ① 后台线程 join 结束；② 记录 `status='succeeded'`、`finished_at` 非空、`error_code IS NULL`；③ 结果行数 > 0（证明不是空跑）；④ **事件序探针**：`['commit', 'status_write']`——**终态写在提交之后** | AC 的因果是「先提交成功，才写终态」。事件序直接钉住这个**因果顺序**；若只验终态值，「提交前写终态」这个真 Bug（前端拉到旧数据）照样会绿。变异测试已验证：把终态挪到提交前，事件序变 `['status_write','commit',...]` → 用例红。 |
+
+**结论**：AC-405 / AC-406 的**验收含义完全不变**（都是「状态真的落库了、且在提交之后」），
+只是把「另一连接读」换成「提交探针 + 事件序」这条在夹具隔离下可执行、且更强的证据链。
+AC 文本**未做任何改动**。
+
+### T247.1（精准比对链路 e2e 收口）
+
+> 2026-12-14：用户要求「T247 的 3 条红不要等 T258，现在处理」。处理后确认
+> **这 3 条红不是 AC-399/400/401**（那 3 条自 T247 提交起一直全绿），
+> 是 T240 / T241 / T242 的三条旧用例。措辞修正已写进提交说明。
+
+| # | 偏差 | 为什么 |
+|---|---|---|
+| 1 | `test_progress_poll_404_stops_ui` 的断言由「章节名」改到 `match-progress-log-line-1`（实体名） | T245 把进度摘要从「已完成 N/M 个实体 · 当前：章节名」改成**实体级实时日志面板**，`current_chapter_title` 已不再渲染。旧断言对着已下线的渲染写，且 mock 的 `logs` 是空数组 → 面板只有「正在准备匹配…」。这是**断言过期**，不是产品回归（T245 提交未同步改 e2e，`git show --name-only` 里零 e2e 文件）。 |
+| 2 | 新增 `support.admin_user_id()`，所有造数的 `created_by` 缺省值改走它 | e2e 库是**长期库**，`users` id 空间与开发库不同（实测 admin id = 3782、`min(id)` = 3782，**没有 id=1**）。多处造数写死 `created_by=1` → 撞 `fk_bnewd_creator` 外键 1452。取值改为按 `ADMIN_USERNAME` 查库，换账号 / 重建库都不用改脚本。 |
+| 3 | 一并修了 `test_incremental_legacy_migrated_ui.py` 里同类的 `created_by=1` | 同一缺陷类（`ac_319_edit_then_adopt_draft_ui` 因它红）。不修则随时复发。 |
+| 4 | 4 个文件同一提交（support.py + 3 个 e2e 文件） | 同属「造数硬编码 id / 断言过期」一个逻辑范围；拆开会产生「helper 改了、调用方没改」的中间态。仍满足 R12（≤5）。 |
+
+
