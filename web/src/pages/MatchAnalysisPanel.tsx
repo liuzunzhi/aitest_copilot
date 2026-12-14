@@ -59,14 +59,44 @@ const MATCH_TEMPLATE_NAME = '增量分析·匹配助手·防呆'
 
 /** 轮询间隔（毫秒）。 */
 const PROGRESS_POLL_INTERVAL = 1000
-/** 轮询上限（毫秒）——超过就当「进度不可用」，不无限等。 */
-const PROGRESS_POLL_TIMEOUT = 180_000
+/**
+ * 轮询上限（毫秒）——超过就当「进度不可用」，不无限等。
+ *
+ * **60 分钟**（15.5 期 T247 · D1）：算式见 spec §8——
+ * 实测 15 实体 / 253s ≈ 17s/实体，`MAX_ENTITIES=100` → 100 × 17s ≈ 28.3 分钟，
+ * 加语义补全 20~60s ≈ 29.3 分钟。**原 3 分钟（180_000）会把一次成功的真实
+ * LLM 运行判成「失败」**，用户看到的是「分析失败」+ 上一轮结果被清空。
+ *
+ * 60 分钟留约 2 倍余量，慢模型（>34s/实体）也不会误判。
+ *
+ * **这个字面量被 `tests/e2e/test_match_poll_timeout.py` 锁死**——
+ * 改回 180_000 / 1_800_000 必红。
+ */
+const PROGRESS_POLL_TIMEOUT = 3_600_000
 /** 连续轮询失败多少次才放弃（网络抖动不该让进度条消失）。 */
 const MAX_POLL_FAILURES = 3
 /** 结果刷新重试次数（等后端把这一批提交完）。 */
 const RESULT_RETRY_ATTEMPTS = 5
 /** 结果刷新重试间隔（毫秒）。 */
 const RESULT_RETRY_DELAY = 400
+
+/**
+ * 轮询上限的**唯一注入机制**（15.5 期 T247 · P0-5）：URL 参数 `?pollTimeoutMs=`。
+ *
+ * **只在 e2e / DEV 环境生效**（生产构建里 `import.meta.env.DEV` 为 false，
+ * 参数被忽略）。**不使用 `window.__xxx__` 全局变量**——那类全局在
+ * 生产构建里也留着，是个随时会被人误用的后门。
+ *
+ * 缺省一律走常量 `PROGRESS_POLL_TIMEOUT`（3_600_000）。
+ */
+function resolvePollTimeout(): number {
+  if (!import.meta.env.DEV) return PROGRESS_POLL_TIMEOUT
+  const raw = new URLSearchParams(window.location.search).get('pollTimeoutMs')
+  if (!raw) return PROGRESS_POLL_TIMEOUT
+  const parsed = Number.parseInt(raw, 10)
+  if (!Number.isFinite(parsed) || parsed <= 0) return PROGRESS_POLL_TIMEOUT
+  return parsed
+}
 
 /**
  * 新链路页面骨架：顶部按钮链 + 左树 + 右主表（15 期 T239）。
@@ -129,6 +159,14 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
   const [progressInitializing, setProgressInitializing] = useState(false)
   /** 轮询超时 → 「进度不可用」（**不中断**后台匹配）。 */
   const [progressUnavailable, setProgressUnavailable] = useState(false)
+  /**
+   * 【刷新结果】按钮是否可见（15.5 期 T247 · AC-401）。
+   *
+   * **与 `progressUnavailable` 分开**：后者的语义是「进度看不到」
+   * （后台可能还在跑），而本状态是「这一轮已经结束得不明不白，
+   * 需要用户手动拉一次结果」——**匹配失败**也属于这一类。
+   */
+  const [refreshAvailable, setRefreshAvailable] = useState(false)
   /** 轮询定时器 id（**必须 `useRef`**：cleanup 要能拿到同一个 id）。 */
   const pollTimerRef = useRef<number | null>(null)
   /** 轮询截止时间（毫秒时间戳）。 */
@@ -245,6 +283,16 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
    *
    * **判据用「实体数变了没」**：终态快照带着本轮的实体总数，
    * 只要读回来的实体数与它一致，就说明这一批已经可读了。
+   *
+   * **期望值的口径是 `snapshot.total`（本轮实体总数）**，不是
+   * `snapshot.completed`（15.5 期 T247 · P2-1）——终态时两者相等，
+   * 但 `total` 才是「这一批应该有多少行」的稳定定义。
+   *
+   * **等值不是「已提交」的唯一信号**：有丢弃时结果行数天然小于
+   * `total`（被丢弃的实体不落行），所以**不等不算失败**——
+   * 重试只是**有限兜底**（最多 5 次 × 400ms），取最后一次读到的结果，
+   * **绝不因不等而报错**。「已提交」的真正保证是 D6 的状态落库
+   * （`succeeded` 在提交之后才写）与 15 期的进度终态后置写。
    */
   const loadAnalysisWithRetry = useCallback(
     async (analysisId: number, expectedEntityCount?: number) => {
@@ -275,6 +323,11 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
    * `match-results` 会拿到**上一轮的旧数据**，用户看到的现象就是
    * 「分析完了但结果没变，只能手动 F5」。所以这里**重试几次**，
    * 直到结果确实变了或重试用尽。
+   *
+   * **失败时绝不拉结果**（15.5 期 T247 · AC-400）：失败轮的结果行是
+   * 0 行（整批回滚），此时再拉一次 `scope-tree` / `match-results`
+   * 只会把**上一轮的成功结果换成空表**——用户看到的现象就是
+   * 「3.1 的记录整个消失」。失败只弹错误，主表与统计条**保持原样**。
    */
   const finishRun = useCallback(
     async (
@@ -284,15 +337,19 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
       expectedEntityCount?: number,
     ) => {
       try {
+        if (status === 'failed') {
+          // **失败不覆盖**（AC-400）：不发任何 scope-tree / match-results 请求，
+          // 主表行数与统计条数字与失败前完全一致。
+          // 【刷新结果】按钮同时出现——用户想自己拉一次由他决定。
+          setRefreshAvailable(true)
+          message.error(errorText || '匹配执行失败')
+          return
+        }
         const scopeTree = await loadAnalysisWithRetry(
           analysisId,
           expectedEntityCount,
         )
-        if (status === 'failed') {
-          message.error(errorText || '匹配执行失败')
-        } else {
-          message.success(`分析完成，产出 ${scopeTree.stats.entity_count} 个实体`)
-        }
+        message.success(`分析完成，产出 ${scopeTree.stats.entity_count} 个实体`)
       } catch (error) {
         message.error(errorMessage(error))
       } finally {
@@ -304,6 +361,35 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
   )
 
   /**
+   * 【刷新结果】——轮询放弃 / 匹配失败后手动拉一次结果。
+   *
+   * **只在「这一轮结束得不明不白」时出现**：轮询超时 / 连续失败 / 匹配失败。
+   * 普通状态下不出现——轮询正常时结果会自动刷新，常驻一个「刷新」按钮
+   * 只会诱导用户去点它。
+   *
+   * **拉的是哪一批**：优先用**本轮正在跑**的分析 id（`runningAnalysisIdRef`），
+   * 回落到当前树上那一条。原实现里「放弃轮询后自动 `loadAnalysis(analysisId)`」
+   * 拉的就是这一批——本改动只是把它从**自动**改成**用户手动触发**。
+   *
+   * **刷成功后清掉「进度不可用」**：刚拿到结果，「进度不可用」已经是过期状态，
+   * 留着会让进度区残留一条红字（T247 前台核对第 4 处）。
+   */
+  const refreshResults = useCallback(async () => {
+    const analysisId = runningAnalysisIdRef.current ?? tree?.analysis_id ?? null
+    if (analysisId == null) return
+    setLoading(true)
+    try {
+      await loadAnalysis(analysisId)
+      setProgressUnavailable(false)
+      message.success('已刷新结果')
+    } catch (error) {
+      message.error(errorMessage(error))
+    } finally {
+      setLoading(false)
+    }
+  }, [loadAnalysis, message, tree?.analysis_id])
+
+  /**
    * 读一次进度。
    *
    * **404 → 「正在初始化」，继续轮询**（15 期 T245）：
@@ -313,13 +399,16 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
    * 现在改成：404 → 静默显示「正在初始化」→ **继续轮询**。
    *
    * **其他异常**（网络抖动 / 5xx）→ 连续 3 次才放弃，放弃后
-   * **仍尽力刷新一次结果**（进度丢了不是结果丢了）。
+   * **绝不重载结果**（15.5 期 T247 · AC-401）：只显示【刷新结果】，
+   * 由用户决定什么时候拉一次。自动重载会把「当前这一批还没跑完」
+   * 的空结果盖掉上一轮的成功结果——原 Bug 的第二个触发路径。
    */
   const pollOnce = useCallback(
     async (analysisId: number, taskId: string) => {
       if (Date.now() > pollDeadlineRef.current) {
         stopPolling()
         setProgressUnavailable(true)
+        setRefreshAvailable(true)
         setRunning(false)
         setLoading(false)
         return
@@ -336,7 +425,7 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
           analysisId,
           snapshot.status,
           snapshot.error_message,
-          snapshot.completed,
+          snapshot.total,
         )
       } catch (error) {
         // **404 = 任务还没初始化** → 静默「正在初始化」，**继续轮询**。
@@ -348,19 +437,20 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
         if (pollFailureRef.current < MAX_POLL_FAILURES) return
         stopPolling()
         setProgressUnavailable(true)
+        setRefreshAvailable(true)
         setRunning(false)
         setLoading(false)
-        void loadAnalysis(analysisId).catch(() => undefined)
+        // **不重载结果**（AC-401）：【刷新结果】按钮由用户点。
       }
     },
-    [projectId, stopPolling, finishRun, loadAnalysis],
+    [projectId, stopPolling, finishRun],
   )
 
   /** 启动轮询：先立即读一次，再按固定间隔读。 */
   const beginPolling = useCallback(
     (analysisId: number, taskId: string) => {
       stopPolling()
-      pollDeadlineRef.current = Date.now() + PROGRESS_POLL_TIMEOUT
+      pollDeadlineRef.current = Date.now() + resolvePollTimeout()
       pollTimerRef.current = window.setInterval(() => {
         void pollOnce(analysisId, taskId)
       }, PROGRESS_POLL_INTERVAL)
@@ -499,6 +589,7 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
     setLoading(true)
     setProgress(null)
     setProgressUnavailable(false)
+    setRefreshAvailable(false)
     setProgressInitializing(true)
     pollFailureRef.current = 0
     try {
@@ -634,6 +725,26 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
               >
                 运行留痕
               </Button>
+              {/*
+                【刷新结果】（15.5 期 T247 · AC-401）：**只在「这一轮结束得
+                不明不白」时出现**——轮询超时 / 连续失败 / 匹配失败。
+
+                **为什么不在普通状态下出现**：轮询正常时结果会自动刷新，
+                常驻一个「刷新」按钮只会诱导用户点它（点了会重置当前视图的
+                加载态）。它在这三种场景下才是**唯一**的补救手段。
+
+                **它拉的是哪一批**：优先本轮正在跑的分析 id，回落到当前树上
+                那一条（批次下拉是 T250 的活，本期不动）。
+              */}
+              {refreshAvailable ? (
+                <Button
+                  loading={loading}
+                  onClick={refreshResults}
+                  data-testid="match-refresh-btn"
+                >
+                  刷新结果
+                </Button>
+              ) : null}
             </Space>
           </Space>
 
