@@ -30,4 +30,13 @@ CLEAR_REASONS = (
 # 标签类型 4 类：新增 / 变更 / 受影响 / 无变化
 LABEL_TYPES = ("new", "changed", "affected", "unchanged")
 
-__all__ = ["CLEAR_REASONS", "LABEL_TYPES"]
+# 模块名长度上限（15 期 T246）。
+#
+# **为什么在这里定义**：`baseline_modules.name` 是 VARCHAR(128)，
+# 而「按名字采纳草稿」这条新路径（`app/baselines/new_drafts.py`）
+# 与「模型给的目标模块名」（`app/incremental/matcher.py`）
+# **都要用到同一个上限**——两处各写一个常量必然漂移。
+# 放进这个**不依赖任何其他模块**的常量文件，两边都从这里导入。
+MODULE_NAME_MAX_LENGTH = 128
+
+__all__ = ["CLEAR_REASONS", "LABEL_TYPES", "MODULE_NAME_MAX_LENGTH"]

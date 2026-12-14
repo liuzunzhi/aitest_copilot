@@ -504,6 +504,8 @@ def test_new_drafts_list_pagination(client: TestClient, db: Session):
         "name",
         "description",
         "parent_hint",
+        # 15 期 T246：功能草稿的归属模块名（可为空 = 留给用户填）
+        "parent_module_name",
         "label_type",
         "confidence",
         "rationale",

@@ -235,23 +235,38 @@ export default function MatchChapterTree({
           />
         </Space>
 
-        <Tree
-          checkable
-          selectable={Boolean(onSelectOnly)}
-          defaultExpandAll
-          treeData={treeData}
-          checkedKeys={checkedIds}
-          onCheck={(keys) => {
-            // antd 的 onCheck 在父子级联时会传 `{checked, halfChecked}`，
-            // 这里只取「全选中的」那半——半选不是分析根。
-            const list = Array.isArray(keys) ? keys : keys.checked
-            onCheckedChange(list.map((key) => Number(key)))
+        <div
+          data-testid="match-tree-scroll"
+          style={{
+            // **左树独立滚动**（T245）：长树必须**自己**滚，
+            // 不能把整页撑长——否则右侧主表被推到屏幕外，
+            // 用户每勾一个章节都要滚回上面看勾没勾上。
+            //
+            // **maxHeight + overflowY 缺一不可**：没有 `overflowY` 就不是滚动容器，
+            // 写 `scrollTop` 是空操作；没有 `maxHeight` 就永远不会滚。
+            maxHeight: 'calc(100vh - 320px)',
+            overflowY: 'auto',
+            minHeight: 160,
           }}
-          onSelect={(keys) => {
-            if (!keys.length || !onSelectOnly) return
-            onSelectOnly(Number(keys[0]))
-          }}
-        />
+        >
+          <Tree
+            checkable
+            selectable={Boolean(onSelectOnly)}
+            defaultExpandAll
+            treeData={treeData}
+            checkedKeys={checkedIds}
+            onCheck={(keys) => {
+              // antd 的 onCheck 在父子级联时会传 `{checked, halfChecked}`，
+              // 这里只取「全选中的」那半——半选不是分析根。
+              const list = Array.isArray(keys) ? keys : keys.checked
+              onCheckedChange(list.map((key) => Number(key)))
+            }}
+            onSelect={(keys) => {
+              if (!keys.length || !onSelectOnly) return
+              onSelectOnly(Number(keys[0]))
+            }}
+          />
+        </div>
 
         {/* 类别角标是派生展示，必须说清怎么改（spec §6.3 逐字文案） */}
         <Typography.Paragraph

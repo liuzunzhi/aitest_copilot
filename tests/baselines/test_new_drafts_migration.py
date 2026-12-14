@@ -1,11 +1,14 @@
 """迁移 `0033` 的数据库层断言（13 期 T188 · `baseline_new_drafts`）。
 
-覆盖：表真的建出来了；23 列的列名集合与 spec §4.1 一致；
+覆盖：表真的建出来了；24 列的列名集合与 spec §4.1 一致；
 4 个 CHECK 分别拒绝非法值（MySQL 3819）；`status` 默认 `'pending'`、
 `label_type` 默认 `'new'`；4 个索引都在；`analysis_id` 外键带 CASCADE。
 
 `0033 → 0032 → 0033` 的往返不在这里跑——迁移在独立事务里执行，
 与 `db` 夹具的嵌套事务会互相干扰；往返由 T188 的验证命令实跑。
+
+**15 期 T246 改了列数**：新增 `parent_module_name`（迁移 0038），
+23 列 → 24 列。
 """
 
 import uuid
@@ -36,6 +39,8 @@ EXPECTED_COLUMNS = {
     "name",
     "description",
     "parent_hint",
+    # 15 期 T246：功能草稿的归属模块名（可为空 = 留给用户填）
+    "parent_module_name",
     "label_type",
     "confidence",
     "rationale",
@@ -97,14 +102,15 @@ def test_ac_301_table_exists(engine: Engine):
     assert TABLE in names
 
 
-def test_ac_301_table_has_exactly_23_columns(engine: Engine):
-    """表结构与 spec §4.1 的字段表**逐列一致**（23 列）。
+def test_ac_301_table_has_exactly_24_columns(engine: Engine):
+    """表结构与 spec §4.1 的字段表**逐列一致**（24 列）。
 
     用「列名集合相等」而不是「列数相等」——
     集合相等能同时锁住「不多不少」和「没有拼错名字」。
 
     **这里保持严格相等是对的**（与「既有表加列」的情形不同）：
-    `baseline_new_drafts` 是 13 期**新建**的表，此后没有再加过列。
+    `baseline_new_drafts` 是 13 期**新建**的表，此后只加过 15 期 T246 的
+    `parent_module_name` 一列（见迁移 0038）。
     如果将来给它加列，这条断言转红正是**想要的效果**——
     提醒人同步更新 spec §4.1 的字段表。
     真正脆弱的是「既有表加列」场景（见
@@ -113,7 +119,7 @@ def test_ac_301_table_has_exactly_23_columns(engine: Engine):
     """
     columns = _columns(engine)
     assert set(columns) == EXPECTED_COLUMNS
-    assert len(EXPECTED_COLUMNS) == 23
+    assert len(EXPECTED_COLUMNS) == 24
 
 
 def test_ac_301_status_defaults_to_pending(engine: Engine):

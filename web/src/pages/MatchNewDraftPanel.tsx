@@ -39,6 +39,23 @@ interface EditingState {
   sourceChapterId: number | null
 }
 
+/**
+ * 一条草稿的「所属模块」选择（15 期 T246）。
+ *
+ * **两种形态**：
+ * - `moduleId` 有值 → 选了基线里**已有的模块**（传 id）；
+ * - `moduleName` 有值、`moduleId` 为空 → 用户**敲了一个模块名**
+ *   （可能是全新的，也可能与已有模块同名——**同名时后端会复用**）。
+ *
+ * **为什么不用一个联合类型**：antd `Select` 的 `value` 要么是
+ * 「选项的 value」要么是字符串，两种语义混在一个 state 里
+ * 会分不清「这是 id 还是名字」。拆成两个字段就没有歧义。
+ */
+interface ParentChoice {
+  moduleId?: number
+  moduleName?: string
+}
+
 const ENTITY_TYPE_LABEL: Record<string, string> = {
   function: '功能',
   feature_point: '功能点',
@@ -54,6 +71,13 @@ const ENTITY_TYPE_LABEL: Record<string, string> = {
  * **为什么每行都要选「所属模块」**：功能草稿必须挂在模块下，后端 `parent_id`
  * 缺省会直接 400 `ADOPT_TARGET_INVALID`。把选择放在行内（而不是全局一个），
  * 是因为同一批新增实体可能属于不同模块。
+ *
+ * **「所属模块」允许输入全新模块名（15 期 T246）**：
+ * 原来这里只能从**基线已有模块**里选——全新模块里的新功能、
+ * 或模型没正确映射到已有模块时，**用户根本没法选**（阻断级缺陷）。
+ * 现在可以**直接敲一个模块名**：
+ * - 输入的名字**已存在** → 采纳时**复用**那个模块；
+ * - 输入的名字**不存在** → 采纳时**自动建一个同名新模块**再挂上去。
  *
  * **行内编辑**：草稿名 / 描述 / 归属章节复用既有 `PATCH /new-drafts/{id}`；
  * 保存后重新拉列表（**不刷新页面**），保证看到的是后端真实值。
@@ -79,8 +103,8 @@ export default function MatchNewDraftPanel({
   const [editing, setEditing] = useState<EditingState | null>(null)
   /** 正在丢弃的草稿 id（**行级 loading**，避免整表转圈）。 */
   const [skippingId, setSkippingId] = useState<number | null>(null)
-  /** 草稿 id → 采纳时挂的父级（模块 / 功能）id。 */
-  const [parents, setParents] = useState<Record<number, number | undefined>>({})
+  /** 草稿 id → 采纳时挂的父级（模块 / 功能）。 */
+  const [parents, setParents] = useState<Record<number, ParentChoice>>({})
   /** 递增触发重拉（保存 / 采纳后刷新列表，**不刷新页面**）。 */
   const [reloadToken, setReloadToken] = useState(0)
 
@@ -118,7 +142,6 @@ export default function MatchNewDraftPanel({
     () => modules.map((item) => ({ value: item.id, label: item.name })),
     [modules],
   )
-
   const chapterOptions = useMemo(
     () =>
       Object.entries(chapterTitles).map(([id, title]) => ({
@@ -127,6 +150,51 @@ export default function MatchNewDraftPanel({
       })),
     [chapterTitles],
   )
+
+  /**
+   * 一条草稿的「所属模块」候选项（**15 期 T246**）。
+   *
+   * **三条来源合并**：
+   * 1. **基线已有模块**（下拉里能选中的那些）；
+   * 2. **模型给的目标模块名**（`parent_module_name`）——
+   *    它**可能不存在于基线**（模型判「新增」且找不到对应模块），
+   *    这时要**显式列出来**并标成「将新建」，
+   *    让用户一眼看出「这个模块还没有，选它就会新建」；
+   * 3. **用户刚敲进去的名字**（`onSearch` 写入的那一个）。
+   *
+   * **同名时只列一次**（已有模块优先）——避免同一个名字出现两项，
+   * 用户选了「新建」结果后端却复用了老模块，行为不可预期。
+   *
+   * **value 统一是字符串**：已有模块用 id 的字符串，
+   * 新模块用 `new:<名字>`——`Select` 的 value 类型单一才不会出类型坑。
+   */
+  function moduleOptionsFor(row: NewDraft): { value: string; label: string }[] {
+    const options: { value: string; label: string }[] = moduleOptions.map((item) => ({
+      value: String(item.value),
+      label: item.label,
+    }))
+    const typed = parents[row.id]?.moduleName?.trim()
+    const suggested = row.parent_module_name?.trim()
+    for (const name of [typed, suggested]) {
+      if (!name) continue
+      if (modules.some((item) => item.name === name)) continue
+      if (options.some((item) => item.label.startsWith(name))) continue
+      options.unshift({
+        value: `new:${name}`,
+        label: `${name}（将新建）`,
+      })
+    }
+    return options
+  }
+
+  /** 把候选项的 value 解析成「已有模块 id」或「新模块名」。 */
+  function parseParentValue(value: string | number): ParentChoice {
+    const text = String(value)
+    if (text.startsWith('new:')) {
+      return { moduleName: text.slice(4) }
+    }
+    return { moduleId: Number(value) }
+  }
 
   function beginEdit(row: NewDraft) {
     setEditing({
@@ -164,20 +232,28 @@ export default function MatchNewDraftPanel({
       message.warning('请先勾选要采纳的草稿')
       return
     }
-    const missing = items.filter(
-      (draft) => draft.entity_type === 'function' && !parents[draft.id],
-    )
+    const missing = items.filter((draft) => {
+      if (draft.entity_type !== 'function') return false
+      const choice = parents[draft.id]
+      return !choice?.moduleId && !choice?.moduleName
+    })
     if (missing.length) {
-      message.warning(`有 ${missing.length} 条功能草稿未选择「所属模块」`)
+      message.warning(
+        `有 ${missing.length} 条功能草稿未选择「所属模块」（可从下拉选，也可直接输入新模块名）`,
+      )
       return
     }
     setAdopting(true)
     let succeeded = 0
     const failures: string[] = []
     for (const draft of items) {
+      const choice = parents[draft.id]
       try {
         await adoptNewDraft(projectId, draft.id, {
-          parent_id: parents[draft.id] ?? null,
+          // **两种形态都给**：后端 `parent_id` 优先，
+          // 没有 id 时才用 `parent_module_name`（同名复用 / 不存在则自动新建）。
+          parent_id: choice?.moduleId ?? null,
+          parent_module_name: choice?.moduleName ?? null,
         })
         succeeded += 1
       } catch (error) {
@@ -271,17 +347,42 @@ export default function MatchNewDraftPanel({
     {
       title: '所属模块',
       key: 'parent',
-      width: 170,
+      width: 190,
       render: (_: unknown, row) => (
         <Select
           style={{ width: '100%' }}
-          value={parents[row.id]}
-          placeholder="选择模块"
-          options={moduleOptions}
+          // **值有两种形态**：已有模块的 id，或「用户敲的模块名」。
+          // 统一用字符串承载，靠 `new:` 前缀区分两种语义
+          // （见 `ParentChoice` 的注释）。
+          value={
+            parents[row.id]?.moduleName
+              ? `new:${parents[row.id].moduleName}`
+              : parents[row.id]?.moduleId
+                ? String(parents[row.id].moduleId)
+                : undefined
+          }
+          placeholder="选择或输入模块名"
+          options={moduleOptionsFor(row)}
           showSearch
+          // **按 label 过滤**（`options` 的默认值是 `value`）——
+          // 不改的话用户搜中文会搜不到（value 是数字 id）。
           optionFilterProp="label"
+          // **允许输入新模块名**（15 期 T246）：
+          // 用户敲的字直接作为「新建模块」的候选项补进下拉，
+          // 选中它 → 采纳时后端**同名复用、不存在就自动新建**。
+          onSearch={(text) => {
+            const typed = text.trim()
+            if (!typed) return
+            setParents((prev) => ({
+              ...prev,
+              [row.id]: { moduleName: typed },
+            }))
+          }}
           onChange={(value) =>
-            setParents((prev) => ({ ...prev, [row.id]: value }))
+            setParents((prev) => ({
+              ...prev,
+              [row.id]: parseParentValue(value),
+            }))
           }
           disabled={!canWrite || row.entity_type !== 'function'}
           data-testid={`match-draft-parent-${row.id}`}

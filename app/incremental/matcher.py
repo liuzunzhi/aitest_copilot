@@ -39,6 +39,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from app.baselines import constants as baselines_constants
 from app.incremental.match_prompt import (
     MatchCandidate,
     RequirementEntity,
@@ -69,6 +70,13 @@ MAX_REASON_LENGTH = 1000
 # 候选侧剔除在极端情况下可能产生数千条；明细只用于 Tab ③ 溯源，
 # 超过上限时截断并置 `match_discarded_truncated`，由前端提示。
 MAX_DISCARDED_DETAILS = 200
+# 目标模块名的长度上限（15 期 T246）。
+# **与 `baseline_modules.name` 的 VARCHAR(128) 对齐**——
+# 超长的名字宁可留空让用户填，也不要塞一个存不进去的值。
+#
+# **常量在 `app/baselines/constants.py`**：采纳路径（`app/baselines/new_drafts.py`）
+# 与本模块**都要用同一个上限**，两处各写一个必然漂移。
+MODULE_NAME_MAX_LENGTH = baselines_constants.MODULE_NAME_MAX_LENGTH
 
 # `match` → `category` 的唯一映射（裁决 ①：不用 `impact_level` 反推类别）
 MATCH_TO_CATEGORY = {"modify": "changed", "depend": "affected", "null": "new"}
@@ -106,6 +114,21 @@ class MatchOutcome:
     matched_target_id: int | None = None
     guard_note: str | None = None
     low_confidence: bool = False
+    """
+    新增类实体的**目标模块名**（15 期 T246）。
+
+    **语义**：模型说的「这个新实体应该挂在哪个模块下」。
+    - `None` = 模型**没给出**，或**基线里没有对应模块**（该建全新模块）——
+      此时草稿的「所属模块」**留空**，交给用户人工填；
+    - 有值 = 模块名。采纳时：**同名模块已存在就复用**，
+      不存在就**自动建一个同名新模块**再挂上去。
+
+    **为什么不让模型硬凑旧模块**：模型把新实体塞进一个不相干的旧模块
+    （比如把「回收站」塞进「登录功能模块」），比留空更糟——
+    基线结构会被污染，而用户根本看不出挂错了。
+    """
+
+    target_module_name: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -120,6 +143,7 @@ class MatchOutcome:
             "matched_target_id": self.matched_target_id,
             "guard_note": self.guard_note,
             "low_confidence": self.low_confidence,
+            "target_module_name": self.target_module_name,
         }
 
 
@@ -168,6 +192,24 @@ def _as_confidence(value: Any) -> Decimal | None:
     if number < 0 or number > 1:
         return None
     return number.quantize(Decimal("0.01"))
+
+
+def _as_module_name(value: Any) -> str | None:
+    """取模型给的「目标模块名」（15 期 T246）。
+
+    **空值是合法且有意义的**——模型判「新增」但**在基线里找不到对应模块**时
+    应当留空（`null` / 空串 / 缺失都归一为 `None`），
+    这时草稿的「所属模块」**留空交给用户填**，而不是硬凑一个旧模块。
+
+    **过长 / 非字符串 → `None`**：宁可留空让用户填，也不要塞一个
+    被截断的半截模块名进基线。
+    """
+    if not isinstance(value, str):
+        return None
+    name = " ".join(value.split())
+    if not name or len(name) > MODULE_NAME_MAX_LENGTH:
+        return None
+    return name
 
 
 def _as_reasons(value: Any) -> tuple[str, ...] | None:
@@ -322,6 +364,9 @@ def evaluate_entity(
     category = MATCH_TO_CATEGORY[match]
     guard_note: str | None = None
     resolved: tuple[str, int] | None = None
+    # 15 期 T246：新增类的「目标模块名」——**空值是合法且有意义的**，
+    # 表示「模型找不到对应模块 / 该建全新模块」，**交给用户填**。
+    target_module_name = _as_module_name(payload.get("target_module_name"))
 
     # ① 越界：非 null 必须指向本轮候选清单里的真实键
     if match != "null":
@@ -395,6 +440,9 @@ def evaluate_entity(
         matched_target_id=resolved[1] if resolved else None,
         guard_note=guard_note,
         low_confidence=low_confidence,
+        # **只有新增类需要目标模块名**：变更 / 受影响类的归属由
+        # 已匹配的基线实体决定，模型给的模块名没有意义（T246）。
+        target_module_name=target_module_name if category == "new" else None,
     )
 
 

@@ -3,7 +3,6 @@ import {
   Alert,
   Button,
   Card,
-  Dropdown,
   Progress,
   Select,
   Space,
@@ -40,6 +39,8 @@ import MatchChapterTree from './MatchChapterTree'
 import MatchDiscardedPanel from './MatchDiscardedPanel'
 import MatchEntityTable from './MatchEntityTable'
 import MatchNewDraftPanel from './MatchNewDraftPanel'
+import MatchProgressLog from './MatchProgressLog'
+import MatchRunLogDrawer from './MatchRunLogDrawer'
 import MatchTraceDrawer from './MatchTraceDrawer'
 import { MATCH_DUPLICATE_LABEL_HINT, downloadMatchCsv } from './matchMeta'
 
@@ -60,6 +61,12 @@ const MATCH_TEMPLATE_NAME = '增量分析·匹配助手·防呆'
 const PROGRESS_POLL_INTERVAL = 1000
 /** 轮询上限（毫秒）——超过就当「进度不可用」，不无限等。 */
 const PROGRESS_POLL_TIMEOUT = 180_000
+/** 连续轮询失败多少次才放弃（网络抖动不该让进度条消失）。 */
+const MAX_POLL_FAILURES = 3
+/** 结果刷新重试次数（等后端把这一批提交完）。 */
+const RESULT_RETRY_ATTEMPTS = 5
+/** 结果刷新重试间隔（毫秒）。 */
+const RESULT_RETRY_DELAY = 400
 
 /**
  * 新链路页面骨架：顶部按钮链 + 左树 + 右主表（15 期 T239）。
@@ -108,14 +115,34 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
   const [applying, setApplying] = useState(false)
   /** 详情抽屉当前查看的行。 */
   const [traceRow, setTraceRow] = useState<MatchEntity | null>(null)
+  /** 运行留痕抽屉是否打开（查 `llm_run_logs`——模型调用留痕）。 */
+  const [runLogOpen, setRunLogOpen] = useState(false)
   /** 最近一次进度快照（`null` = 还没开始轮询）。 */
   const [progress, setProgress] = useState<MatchProgress | null>(null)
-  /** 进度 404 / 超时 → 「进度不可用」（**不中断**后台匹配）。 */
+  /**
+   * 进度任务**尚未初始化**（后端 404）。
+   *
+   * **这不是错误**：后台线程要先把分析记录读完才开始写快照，
+   * 第一次轮询很可能早于快照诞生。**静默显示「正在初始化」**，
+   * 绝不能报红字、更不能因此停轮询。
+   */
+  const [progressInitializing, setProgressInitializing] = useState(false)
+  /** 轮询超时 → 「进度不可用」（**不中断**后台匹配）。 */
   const [progressUnavailable, setProgressUnavailable] = useState(false)
   /** 轮询定时器 id（**必须 `useRef`**：cleanup 要能拿到同一个 id）。 */
   const pollTimerRef = useRef<number | null>(null)
   /** 轮询截止时间（毫秒时间戳）。 */
   const pollDeadlineRef = useRef(0)
+  /** 连续轮询失败计数（达到 `MAX_POLL_FAILURES` 才放弃）。 */
+  const pollFailureRef = useRef(0)
+  /**
+   * 本轮分析 id（**`useRef` 而不是 state**）。
+   *
+   * **为什么**：轮询成功后要拿它去刷新结果，而 `loadAnalysis` 会
+   * `setState`——若把 id 放进 state，刷新又会触发重渲染 → 又触发轮询回调。
+   * 用 ref 读值不订阅变化，天然避开自激循环。
+   */
+  const runningAnalysisIdRef = useRef<number | null>(null)
 
   const stopPolling = useCallback(() => {
     if (pollTimerRef.current !== null) {
@@ -207,15 +234,60 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
     [projectId],
   )
 
-  /** 一轮匹配跑完（成功 / 失败）→ 拉结果 + 收起 loading。 */
+  /**
+   * 载入结果，**必要时重试**（等后端把这一批提交完）。
+   *
+   * **为什么必须重试**：后台线程用 `session_scope` **独立事务**，
+   * 进度快照写「succeeded」发生在**提交之前**——从快照看终态到
+   * 数据真正可读，中间有一个窗口。此时去读 `scope-tree` 会拿到
+   * **上一轮的旧数据**（统计条实体数不变、主表还是老行），
+   * 用户看到的现象就是「分析完了但结果没变，只能手动 F5」。
+   *
+   * **判据用「实体数变了没」**：终态快照带着本轮的实体总数，
+   * 只要读回来的实体数与它一致，就说明这一批已经可读了。
+   */
+  const loadAnalysisWithRetry = useCallback(
+    async (analysisId: number, expectedEntityCount?: number) => {
+      let lastTree: MatchScopeTree | null = null
+      for (let attempt = 0; attempt < RESULT_RETRY_ATTEMPTS; attempt += 1) {
+        const scopeTree = await loadAnalysis(analysisId)
+        lastTree = scopeTree
+        if (
+          expectedEntityCount === undefined ||
+          scopeTree.stats.entity_count === expectedEntityCount
+        ) {
+          return scopeTree
+        }
+        // 还没提交完 → 等一拍再读
+        await new Promise((resolve) => window.setTimeout(resolve, RESULT_RETRY_DELAY))
+      }
+      // 重试用尽：返回最后一次读到的（**不抛错**——有旧数据总比白屏好）
+      return lastTree as MatchScopeTree
+    },
+    [loadAnalysis],
+  )
+
+  /**
+   * 一轮匹配跑完（成功 / 失败）→ 拉结果 + 收起 loading。
+   *
+   * **必须等后端提交完再拉**：后台线程用独立事务，匹配结束到
+   * `session_scope` 提交之间有极短窗口——此刻去读 `scope-tree` /
+   * `match-results` 会拿到**上一轮的旧数据**，用户看到的现象就是
+   * 「分析完了但结果没变，只能手动 F5」。所以这里**重试几次**，
+   * 直到结果确实变了或重试用尽。
+   */
   const finishRun = useCallback(
     async (
       analysisId: number,
       status: MatchProgress['status'],
       errorText: string | null,
+      expectedEntityCount?: number,
     ) => {
       try {
-        const scopeTree = await loadAnalysis(analysisId)
+        const scopeTree = await loadAnalysisWithRetry(
+          analysisId,
+          expectedEntityCount,
+        )
         if (status === 'failed') {
           message.error(errorText || '匹配执行失败')
         } else {
@@ -228,15 +300,20 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
         setLoading(false)
       }
     },
-    [loadAnalysis, message],
+    [loadAnalysisWithRetry, message],
   )
 
   /**
    * 读一次进度。
    *
-   * **404 → 进度不可用**（12.9 期既有口径）：进程重启会丢内存快照。
-   * 此时**只停轮询**，后台正在跑的匹配不受影响；顺手尽力刷新一次结果，
-   * 拿不到就保持当前表格（**不弹错**——进度丢了不是结果丢了）。
+   * **404 → 「正在初始化」，继续轮询**（15 期 T245）：
+   * 后台线程要先把分析记录读完才开始写快照，第一次轮询很可能
+   * **早于**快照诞生。此时把 404 当成「进度不可用」并**停掉轮询**，
+   * 用户就永远看不到进度、也等不到自动刷新——这正是「手动 F5」的由来。
+   * 现在改成：404 → 静默显示「正在初始化」→ **继续轮询**。
+   *
+   * **其他异常**（网络抖动 / 5xx）→ 连续 3 次才放弃，放弃后
+   * **仍尽力刷新一次结果**（进度丢了不是结果丢了）。
    */
   const pollOnce = useCallback(
     async (analysisId: number, taskId: string) => {
@@ -250,11 +327,25 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
       try {
         const snapshot = await fetchScopeProgress(projectId, analysisId, taskId)
         setProgress(snapshot)
+        setProgressInitializing(false)
         setProgressUnavailable(false)
+        pollFailureRef.current = 0
         if (snapshot.status === 'running') return
         stopPolling()
-        await finishRun(analysisId, snapshot.status, snapshot.error_message)
-      } catch {
+        await finishRun(
+          analysisId,
+          snapshot.status,
+          snapshot.error_message,
+          snapshot.completed,
+        )
+      } catch (error) {
+        // **404 = 任务还没初始化** → 静默「正在初始化」，**继续轮询**。
+        if (errorCode(error) === 'INCREMENTAL_ANALYSIS_NOT_FOUND') {
+          setProgressInitializing(true)
+          return
+        }
+        pollFailureRef.current += 1
+        if (pollFailureRef.current < MAX_POLL_FAILURES) return
         stopPolling()
         setProgressUnavailable(true)
         setRunning(false)
@@ -408,11 +499,14 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
     setLoading(true)
     setProgress(null)
     setProgressUnavailable(false)
+    setProgressInitializing(true)
+    pollFailureRef.current = 0
     try {
       const created = await createMatchAnalysis(projectId, {
         baseline_revision_id: revisionId,
         chapter_ids: checkedChapterIds,
       })
+      runningAnalysisIdRef.current = created.analysis_id
 
       // 异步跑匹配：立即返回，进度靠轮询；轮询结束再拉结果。
       const taskId = `match-${created.analysis_id}-${Date.now()}`
@@ -424,6 +518,7 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
       message.error(errorMessage(error))
       setRunning(false)
       setLoading(false)
+      setProgressInitializing(false)
     }
   }
 
@@ -470,11 +565,6 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
     if (!tree) return
     downloadMatchCsv(rows, `精准比对-分析${tree.analysis_id}.csv`)
   }
-
-  const moreItems = [
-    { key: 'export', label: '⬇ 导出 CSV' },
-    { key: 'traces', label: '查看运行留痕' },
-  ]
 
   return (
     <div data-testid="match-panel">
@@ -524,7 +614,7 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
               <Button
                 type="primary"
                 loading={running}
-                disabled={!canWrite}
+                disabled={!canWrite || running}
                 onClick={startAnalysis}
                 data-testid="match-create-btn"
               >
@@ -537,16 +627,13 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
               >
                 ⬇ 导出 CSV
               </Button>
-              <Dropdown
-                menu={{
-                  items: moreItems,
-                  onClick: (info) => {
-                    if (info.key === 'export') exportCsv()
-                  },
-                }}
+              <Button
+                disabled={!tree}
+                onClick={() => setRunLogOpen(true)}
+                data-testid="match-run-log-btn"
               >
-                <Button data-testid="match-more-btn">⋯ 更多 ▾</Button>
-              </Dropdown>
+                运行留痕
+              </Button>
             </Space>
           </Space>
 
@@ -568,11 +655,11 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
             <Alert type="info" showIcon message={hint} data-testid="match-hint" />
           ) : null}
 
-          {/* ---- 异步进度（T240）：轮询到终态才收 ---- */}
-          {running || progress || progressUnavailable ? (
+          {/* ---- 异步进度（T240）+ 实时日志面板（T245）---- */}
+          {running || progress || progressUnavailable || progressInitializing ? (
             <Space
               direction="vertical"
-              size={4}
+              size={8}
               style={{ width: '100%' }}
               data-testid="match-progress"
             >
@@ -603,14 +690,20 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
                 >
                   进度不可用（后台匹配仍在继续，完成后可刷新查看结果）
                 </Typography.Text>
-              ) : (
-                <Typography.Text type="secondary">
-                  {`已完成 ${progress?.completed ?? 0}/${progress?.total ?? 0} 个实体`}
-                  {progress?.current_chapter_title
-                    ? ` · 当前：${progress.current_chapter_title}`
-                    : ''}
-                </Typography.Text>
-              )}
+              ) : null}
+              {/*
+                **实时日志面板**（T245）：进度行由后端 `progress.update` 实时推送，
+                这里只负责渲染 + 自动滚底。
+
+                **404（任务未初始化）不报错**：面板显示「正在初始化」，
+                轮询继续——这是「不弹红字」的实现点。
+              */}
+              {!progressUnavailable ? (
+                <MatchProgressLog
+                  progress={progress}
+                  initializing={progressInitializing}
+                />
+              ) : null}
             </Space>
           ) : null}
         </Space>
@@ -715,6 +808,14 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
         row={traceRow}
         chapterTitles={chapterTitles}
         onClose={() => setTraceRow(null)}
+      />
+
+      {/* 运行留痕抽屉：查 `llm_run_logs`（模型调用留痕），不是用户操作审计 */}
+      <MatchRunLogDrawer
+        open={runLogOpen}
+        projectId={projectId}
+        analysisId={tree?.analysis_id ?? null}
+        onClose={() => setRunLogOpen(false)}
       />
     </div>
   )

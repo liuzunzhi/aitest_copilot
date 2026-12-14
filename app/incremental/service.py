@@ -113,6 +113,7 @@ from app.models.incremental import (
     IncrementalMatchResult,
     PromptTemplate,
 )
+from app.models.llm import LLMRunLog
 from app.models.project import Project, ProjectMember
 from app.models.user import User
 
@@ -2435,6 +2436,7 @@ def execute_match_run(
     analysis: IncrementalAnalysis,
     provider: LLMProvider,
     progress_task_id: str | None = None,
+    finish_progress_on_success: bool = True,
 ) -> MatchRunSummary:
     """跑一轮匹配：范围扩散 → 抽实体 → 装配候选 → 逐实体调模型 → 落库。
 
@@ -2445,6 +2447,15 @@ def execute_match_run(
     **重跑语义**：同一分析重跑时**不物理删除**旧结果（R7），而是把上一批
     `status='active'` 的行**归档**（`status='archived'`）——唯一键含 `status`，
     归档行与新行共存，历史可追溯。
+
+    **`finish_progress_on_success=False`**：把「写成功终态」这一步**交给调用方**，
+    且必须在**事务提交之后**再写。
+
+    **为什么必须这样**：进度终态一旦可见，前端就立刻来拉结果。
+    若在 `commit` **之前**写终态，前端读到的还是**上一轮的旧数据**——
+    用户看到的现象是「分析完了但结果没变，只能手动按 F5」。
+    后台线程（`run_scope_match_async`）因此传 `False`，
+    在 `session_scope` 提交成功**之后**才写终态。
     """
     roots = list(analysis.root_chapter_ids or [])
     if not roots:
@@ -2542,6 +2553,9 @@ def execute_match_run(
                     ),
                     graph_path=list(chain) if chain else None,
                     guard_note=outcome.guard_note,
+                    # 15 期 T246：模型的「目标模块名」随结果行落库，
+                    # 草稿从它取值（为空 = 交给用户填）。
+                    target_module_name=outcome.target_module_name,
                     status="active",
                 )
             )
@@ -2589,11 +2603,12 @@ def execute_match_run(
         )
         raise
 
-    _finish_match_progress(
-        progress_task_id,
-        project_id=analysis.project_id,
-        status=progress_store.STATUS_SUCCEEDED,
-    )
+    if finish_progress_on_success:
+        _finish_match_progress(
+            progress_task_id,
+            project_id=analysis.project_id,
+            status=progress_store.STATUS_SUCCEEDED,
+        )
     return MatchRunSummary(
         analysis_id=analysis.id,
         result_count=len(rows),
@@ -2661,12 +2676,23 @@ def run_scope_match_async(
                 analysis = load_analysis(
                     session, project_id=project_id, analysis_id=analysis_id
                 )
+                # **`finish_progress_on_success=False`**：终态**不在这里**写——
+                # 它必须在 `session_scope` **提交成功之后**才写，
+                # 否则前端一看到「succeeded」就来拉结果，读到的却是
+                # **还没提交的旧数据**（用户只能手动按 F5）。
                 execute_match_run(
                     session,
                     analysis=analysis,
                     provider=provider,
                     progress_task_id=progress_task_id,
+                    finish_progress_on_success=False,
                 )
+            # 到这里 = **事务已提交** → 结果真的可读了 → 才写成功终态。
+            _finish_match_progress(
+                progress_task_id,
+                project_id=project_id,
+                status=progress_store.STATUS_SUCCEEDED,
+            )
         except Exception:  # noqa: BLE001 - 后台线程不能把异常抛给解释器
             logger.exception(
                 "匹配后台任务失败：project_id=%s analysis_id=%s",
@@ -2801,6 +2827,12 @@ def materialize_new_drafts(session: Session, *, analysis: IncrementalAnalysis) -
     created = 0
     for row in rows:
         chapter = session.get(DocumentChapter, row.root_chapter_id)
+        # 15 期 T246：把模型给的「目标模块名」带进草稿。
+        #
+        # **为空是有意义的**：模型在基线里找不到对应模块时会**留空**，
+        # 这时草稿的「所属模块」**空着交给用户填**——
+        # 而不是硬凑一个不相干的旧模块。
+        module_name = (row.target_module_name or "").strip() or None
         draft = drafts_service.create_draft(
             session,
             project_id=analysis.project_id,
@@ -2813,6 +2845,7 @@ def materialize_new_drafts(session: Session, *, analysis: IncrementalAnalysis) -
                 "source_chapter_title": chapter.title if chapter else None,
                 "entity_type": row.entity_type,
                 "name": row.entity_name,
+                "parent_module_name": module_name,
                 "label_type": "new",
                 "confidence": row.confidence,
                 "rationale": ("；".join(row.reasons or [])[:500] or None),
@@ -3155,4 +3188,69 @@ def get_match_scope_tree(
         "stats": _match_stats(session, analysis, scope),
         # 阈值**由后端下发**（spec §3.10）：前端不硬编码 0.70
         "low_confidence_threshold": float(matcher.LOW_CONFIDENCE_THRESHOLD),
+    }
+
+
+def list_match_run_logs(
+    session: Session,
+    *,
+    project_id: int,
+    analysis_id: int,
+    page: int = 1,
+    page_size: int = 20,
+) -> dict:
+    """本轮分析的**模型运行留痕**（`GET /analyses/{id}/run-logs`，15 期 T245）。
+
+    **查的是 `llm_run_logs`（模型调用留痕），不是 `audit_logs`（用户操作审计）**：
+    前者回答「这轮调了几次模型、耗时多久、有没有失败」，
+    后者回答「谁在何时做了什么操作」——两者互不替代。
+
+    **只按 `analysis_id` 过滤**：一条留痕 = **一次任务**（一次匹配的全程），
+    不是一次 HTTP 调用——所以这里返回的是「本轮匹配这一条」，
+    而不是「本轮每个实体一条」。
+
+    **权限**：成员可读（含访客）——与同组的 `scope-tree` / `match-results`
+    读端点口径一致（读接口不含写动作）。
+
+    **先校验分析记录归属本项目**：跨项目一律 404（不泄露别的项目的分析存在性）。
+    """
+    load_analysis(session, project_id=project_id, analysis_id=analysis_id)
+
+    query = (
+        select(LLMRunLog)
+        .where(
+            LLMRunLog.analysis_id == analysis_id,
+            LLMRunLog.project_id == project_id,
+        )
+        .order_by(LLMRunLog.id.desc())
+    )
+    total = session.scalar(
+        select(func.count()).select_from(LLMRunLog).where(
+            LLMRunLog.analysis_id == analysis_id,
+            LLMRunLog.project_id == project_id,
+        )
+    )
+    rows = session.scalars(
+        query.offset((page - 1) * page_size).limit(page_size)
+    ).all()
+    return {
+        "items": [
+            {
+                "id": row.id,
+                "task_type": row.task_type,
+                "provider_name": row.provider_name,
+                "model": row.model,
+                "template_version": row.template_version,
+                "call_count": row.call_count,
+                "latency_ms": row.latency_ms,
+                "status": row.status,
+                "error_code": row.error_code,
+                "error_message": row.error_message,
+                "created_at": row.created_at,
+            }
+            for row in rows
+        ],
+        "total": int(total or 0),
+        "page": page,
+        "page_size": page_size,
     }

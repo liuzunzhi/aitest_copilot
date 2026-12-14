@@ -24,14 +24,16 @@ ROOT = Path(__file__).resolve().parent.parent
 # ---- 期望数量锚点（§3.7 铁律二）----
 # 解析数少于这个值说明解析器瞎了，而不是「恰好都对」。
 # **本期新增端点 / 类型时必须同步改这两个常量。**
-EXPECTED_ENDPOINTS = 15  # 13 期 T197~T199：impact / review / changed-entities
+EXPECTED_ENDPOINTS = 16  # 13 期 T197~T199：impact / review / changed-entities
 #                        / new-drafts / patch / adopt / skip / settle
 #                        + 14 期 T227 补引用边：PATCH links/{id}、GET links/{id}/history
 #                        + 15 期 T243 补新链路 5 个：scope-run / scope-progress
 #                        / match-results / match-results/{id} / match-results/apply
-EXPECTED_PAIRS = 23  # 11 个实体 schema + 2 个分页信封（13.5 期 T204 加 BaselineContentOut）
+#                        + 15 期 T245 补运行留痕：GET analyses/{id}/run-logs
+EXPECTED_PAIRS = 25  # 11 个实体 schema + 2 个分页信封（13.5 期 T204 加 BaselineContentOut）
 #                      + 14 期 T227 补 ChapterLinkOut / ChapterLinkHistoryItem
 #                      + 15 期 T243 补新链路 8 对（见 PAIRS 末尾）
+#                      + 15 期 T245 补 MatchRunLogOut + MatchRunLogPageOut
 
 # 端点 → (后端 schema 名, 前端 TS 接口名)
 PAIRS = [
@@ -110,6 +112,8 @@ PAIRS = [
         "name",
         "description",
         "parent_hint",
+        # 15 期 T246：功能草稿的归属模块名（可为空 = 留给用户填）
+        "parent_module_name",
         "label_type",
         "confidence",
         "rationale",
@@ -273,6 +277,22 @@ PAIRS = [
         "stats",
         "low_confidence_threshold",
     ),
+    # 运行留痕（**模型调用留痕**，不是用户操作审计——15 期 T245）
+    (
+        "MatchRunLogOut",
+        "MatchRunLog",
+        "id",
+        "task_type",
+        "provider_name",
+        "model",
+        "template_version",
+        "call_count",
+        "latency_ms",
+        "status",
+        "error_code",
+        "error_message",
+        "created_at",
+    ),
 ]
 
 # 分页信封的字段（前后端各一份，但字段名固定）
@@ -282,6 +302,8 @@ PAGE_FIELDS = ("items", "total", "page", "page_size")
 PAGE_PAIRS = (
     ("ChangedEntityPageOut", "ChangedEntityPage"),
     ("NewDraftPageOut", "NewDraftPage"),
+    # 15 期 T245：运行留痕分页信封（`MatchRunLogPageOut(Page[MatchRunLogOut])`）
+    ("MatchRunLogPageOut", "MatchRunLogPage"),
 )
 
 
@@ -446,9 +468,12 @@ _CHAPTER_LINK_HISTORY = re.compile(
 #   用 `analyses/` 判据天然收不到它（前后端都收不到 → 集合比对一致）；
 # - 草稿端点已被 `_IMPACT_PATH_KEYWORDS` 的 `new-drafts` 收走，
 #   重复收会算成两个端点。
+#
+# 15 期 T245：新增 `run-logs`（模型运行留痕）——同样挂在 `analyses/` 下，
+# 一并进本判据（否则前后端都会漏收 → 集合一致但**漏检**，等于没查）。
 _MATCH_ANALYSIS_PATH = re.compile(
     r"^/api/projects/\{X\}/incremental/analyses/\{X\}/"
-    r"(scope-run|scope-progress|scope-tree|match-results|match-results/\{X\}|match-results/apply)$"
+    r"(scope-run|scope-progress|scope-tree|run-logs|match-results|match-results/\{X\}|match-results/apply)$"
 )
 
 

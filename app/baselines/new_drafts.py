@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.baselines.constants import LABEL_TYPES
+from app.baselines.constants import LABEL_TYPES, MODULE_NAME_MAX_LENGTH
 from app.baselines.service import _page
 from app.common.audit import write_audit
 from app.common.errors import (
@@ -138,6 +138,7 @@ def list_drafts(
             "name": row.name,
             "description": row.description,
             "parent_hint": row.parent_hint,
+            "parent_module_name": row.parent_module_name,
             "label_type": row.label_type,
             "confidence": row.confidence,
             "rationale": row.rationale,
@@ -193,6 +194,7 @@ def create_draft(
         name=str(payload["name"]),
         description=payload.get("description"),
         parent_hint=payload.get("parent_hint"),
+        parent_module_name=payload.get("parent_module_name"),
         label_type=label_type,
         confidence=payload.get("confidence"),
         rationale=payload.get("rationale"),
@@ -313,6 +315,66 @@ def _load_active_function(
     return function
 
 
+def _resolve_or_create_module(
+    session: Session,
+    *,
+    project_id: int,
+    actor: User,
+    module_name: str,
+) -> tuple[BaselineModule, bool]:
+    """**按名字**取模块；不存在就**新建一个同名模块**（15 期 T246）。
+
+    **为什么要有这条兜底**：功能草稿必须挂在模块下，而「所属模块」
+    只有从**基线已有模块**里选是不够的——全新模块里的新功能、
+    或模型没正确映射到已有模块时，用户**根本没法选**。
+    允许直接敲一个模块名进来，后端负责落地。
+
+    **同名怎么判**：**同项目 + 同名 + 活跃** → **复用**（不新建）。
+    这样「用户在同一个项目里第二次用同一个模块名」不会造出两个同名模块。
+
+    **已归档的同名模块**：**不复用、也不新建**——直接报错。
+    新建一个同名模块会让库里出现「两个同名模块」（一个归档一个活跃），
+    基线树上会出现两个同名节点，用户分不清哪个是真的。
+    这种情形让用户去基线管理里把归档的恢复或改名，而不是默默新建。
+
+    **新建模块的 `source_type`**：`document_derived`——
+    它就是从需求文档里推导出来的模块，与 04 期文档推导建出来的模块同源。
+
+    返回 `(模块, 是否新建)`。
+    """
+    name = " ".join(module_name.split())
+    if not name:
+        raise AdoptTargetInvalid("模块名不能为空")
+    if len(name) > MODULE_NAME_MAX_LENGTH:
+        raise AdoptTargetInvalid(
+            f"模块名过长（上限 {MODULE_NAME_MAX_LENGTH} 字符）"
+        )
+
+    existing = session.scalar(
+        select(BaselineModule).where(
+            BaselineModule.project_id == project_id,
+            BaselineModule.name == name,
+        )
+    )
+    if existing is not None:
+        if existing.status != "active":
+            raise AdoptTargetInvalid(
+                f"模块「{name}」已归档，请先在基线管理里恢复或改名"
+            )
+        return existing, False
+
+    module = BaselineModule(
+        project_id=project_id,
+        name=name,
+        description=None,
+        source_type="document_derived",
+        created_by=actor.id,
+    )
+    session.add(module)
+    session.flush()
+    return module, True
+
+
 def _trace_fields(draft: BaselineNewDraft) -> dict:
     """实体行的六列溯源字段（spec §3.8.5 / §3.10）。
 
@@ -381,10 +443,38 @@ def _adopt_function(
     draft: BaselineNewDraft,
     actor: User,
     parent_id: int | None,
-) -> BaselineFunction:
-    if parent_id is None:
+    parent_module_name: str | None = None,
+) -> tuple[BaselineFunction, BaselineModule | None, bool]:
+    """采纳一条功能草稿。
+
+    **两条路径（15 期 T246）**：
+
+    | 入参 | 行为 |
+    |---|---|
+    | `parent_id` 有值 | 挂在该模块下（**既有路径，字节级不变**） |
+    | `parent_module_name` 有值（`parent_id` 为空） | **同名模块复用，不存在就自动新建**（返回 `新建的模块`） |
+    | 两者都空 | 400 `ADOPT_TARGET_INVALID`——「所属模块」必须明确 |
+
+    返回 `(功能, 新建的模块 or None, 是否新建)`。
+    """
+    module: BaselineModule
+    created_module: BaselineModule | None = None
+    module_created = False
+
+    if parent_id is not None:
+        module = _load_active_module(
+            session, project_id=draft.project_id, module_id=parent_id
+        )
+    elif parent_module_name:
+        module, module_created = _resolve_or_create_module(
+            session,
+            project_id=draft.project_id,
+            actor=actor,
+            module_name=parent_module_name,
+        )
+        created_module = module if module_created else None
+    else:
         raise AdoptTargetInvalid("功能草稿必须指定所属模块")
-    module = _load_active_module(session, project_id=draft.project_id, module_id=parent_id)
 
     duplicated = session.scalar(
         select(BaselineFunction.id).where(
@@ -406,7 +496,7 @@ def _adopt_function(
     )
     session.add(function)
     session.flush()
-    return function
+    return function, created_module, module_created
 
 
 def _adopt_feature_point(
@@ -486,6 +576,7 @@ def adopt_draft(
     actor: User,
     draft_id: int,
     parent_id: int | None = None,
+    parent_module_name: str | None = None,
 ) -> tuple[BaselineNewDraft, object]:
     """采纳草稿，生成真实基线实体（T190）。
 
@@ -498,8 +589,15 @@ def adopt_draft(
     | `process_scenario` | `process_baselines` | 忽略 | **不写**（流程基线无标签体系） |
 
     实体行统一写六列溯源，`source_method='incremental_new'` ——
-    正好补上 04 期预留但至今无写入方的取值（`source_method` 的
+   正好补上 04 期预留但至今无写入方的取值（`source_method` 的
     `incremental_new` 分支前端来源气泡早就支持，本期零改动即可显示）。
+
+    **`parent_module_name`（15 期 T246）**：功能草稿的父级也可以**按名字**给。
+    - 同名模块已存在 → **复用**；
+    - 不存在 → **自动新建一个同名模块**再挂上去。
+
+    **这是「全新模块里的新功能」的兜底**：只让用户从已有模块里选的话，
+    这种情况**根本没法采纳**（阻断级缺陷）。
     """
     draft = _load_draft(session, project_id=project_id, draft_id=draft_id)
     _ensure_pending(draft)
@@ -514,8 +612,15 @@ def adopt_draft(
         "entity_type": draft.entity_type,
     }
 
+    created_module: BaselineModule | None = None
     if draft.entity_type == "function":
-        entity = _adopt_function(session, draft=draft, actor=actor, parent_id=parent_id)
+        entity, created_module, _created = _adopt_function(
+            session,
+            draft=draft,
+            actor=actor,
+            parent_id=parent_id,
+            parent_module_name=parent_module_name,
+        )
     elif draft.entity_type == "feature_point":
         entity = _adopt_feature_point(
             session, draft=draft, actor=actor, parent_id=parent_id
@@ -558,6 +663,16 @@ def adopt_draft(
             "entity_type": draft.entity_type,
             "entity_id": entity.id,
             "source_method": "incremental_new",
+            # 15 期 T246：**新建模块这件事要留痕**——
+            # 采纳一条草稿顺带建了个模块，审计里必须看得到，
+            # 否则「基线里怎么多了个模块」没人说得清。
+            "parent_module_id": getattr(entity, "module_id", None),
+            "created_module_id": (
+                created_module.id if created_module is not None else None
+            ),
+            "created_module_name": (
+                created_module.name if created_module is not None else None
+            ),
         },
     )
     session.commit()

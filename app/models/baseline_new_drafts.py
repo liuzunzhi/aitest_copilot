@@ -124,6 +124,11 @@ class BaselineNewDraft(Base):
         nullable=True,
         comment="归属提示（功能→所属模块 / 场景→所属流程，仅名称不存 id）",
     )
+    parent_module_name: Mapped[str | None] = mapped_column(
+        String(128),
+        nullable=True,
+        comment="功能草稿的归属模块名（15 期 T246；为空=留给用户填；采纳时同名复用，否则自动新建）",
+    )
     label_type: Mapped[str] = mapped_column(
         String(16),
         nullable=False,

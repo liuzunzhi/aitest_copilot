@@ -150,6 +150,103 @@ def test_new_forces_impact_none_even_if_model_says_high():
     assert outcome.impact_level == "none"
 
 
+# ------------------------------------------------- 目标模块名（15 期 T246）
+def test_new_keeps_target_module_name():
+    """新增类实体：模型说的**目标模块名**要**如实带出来**。
+
+    **为什么要有**：模型判「新增」时必须能表达「这个新实体属于哪个模块」——
+    否则前端只能让用户从已有模块里瞎选，或者把新实体挂到不相干的旧模块下。
+    """
+    outcome = evaluate_entity(
+        ENTITY,
+        CANDIDATES,
+        _payload(
+            match="null",
+            impact_level="none",
+            matched_target_id=None,
+            target_module_name="文件管理模块",
+        ),
+    )
+
+    assert isinstance(outcome, MatchOutcome)
+    assert outcome.category == "new"
+    assert outcome.target_module_name == "文件管理模块"
+
+
+def test_new_without_target_module_name_is_none():
+    """模型**没给**模块名 → `None`（**留给用户填**，不硬凑旧模块）。"""
+    outcome = evaluate_entity(
+        ENTITY, CANDIDATES, _payload(match="null", impact_level="none", matched_target_id=None)
+    )
+
+    assert isinstance(outcome, MatchOutcome)
+    assert outcome.target_module_name is None
+
+
+def test_new_with_null_target_module_name_is_none():
+    """模型显式给 `null` → 归一为 `None`（**空值是合法且有意义的**）。"""
+    outcome = evaluate_entity(
+        ENTITY,
+        CANDIDATES,
+        _payload(
+            match="null",
+            impact_level="none",
+            matched_target_id=None,
+            target_module_name=None,
+        ),
+    )
+
+    assert isinstance(outcome, MatchOutcome)
+    assert outcome.target_module_name is None
+
+
+def test_new_with_blank_target_module_name_is_none():
+    """模型给空串 / 纯空白 → 归一为 `None`。"""
+    outcome = evaluate_entity(
+        ENTITY,
+        CANDIDATES,
+        _payload(
+            match="null",
+            impact_level="none",
+            matched_target_id=None,
+            target_module_name="   ",
+        ),
+    )
+
+    assert isinstance(outcome, MatchOutcome)
+    assert outcome.target_module_name is None
+
+
+def test_changed_ignores_target_module_name():
+    """**变更 / 受影响类不带模块名**——归属由已匹配的基线实体决定。"""
+    outcome = evaluate_entity(
+        ENTITY,
+        CANDIDATES,
+        _payload(match="modify", target_module_name="认证模块"),
+    )
+
+    assert isinstance(outcome, MatchOutcome)
+    assert outcome.category == "changed"
+    assert outcome.target_module_name is None
+
+
+def test_target_module_name_too_long_is_dropped():
+    """模块名**超长** → 归一为 `None`（宁可留空让用户填，也不要半截名字）。"""
+    outcome = evaluate_entity(
+        ENTITY,
+        CANDIDATES,
+        _payload(
+            match="null",
+            impact_level="none",
+            matched_target_id=None,
+            target_module_name="x" * 200,
+        ),
+    )
+
+    assert isinstance(outcome, MatchOutcome)
+    assert outcome.target_module_name is None
+
+
 # ---------------------------------------------------------------- 硬丢弃
 def test_ac_375_out_of_candidates_discarded():
     """越界：模型选了一个不在候选清单里的 id。"""

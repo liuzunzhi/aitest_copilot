@@ -8,6 +8,7 @@
 - `GET  /analyses/{analysis_id}/match-results`  匹配结果列表（主表）
 - `GET  /analyses/{analysis_id}/match-results/{result_id}`  单条详情
 - `GET  /analyses/{analysis_id}/scope-tree`  章节树（类别聚合 + 扩散徽标）
+- `GET  /analyses/{analysis_id}/run-logs`    模型运行留痕（`llm_run_logs`，只读）
 - `POST /analyses/{analysis_id}/match-results/apply`  **【应用变更】**（成员可写）
 
 **既有端点零改动**：本文件是**独立路由文件**，`router.py` 的 10 个端点、
@@ -15,11 +16,15 @@
 （spec §2.2 红线）。
 
 **权限口径**：建记录与 `scope-run` 限**项目管理员**（写操作）；
-`scope-progress` / 三个读端点成员可读（含访客，读端点不含写动作）；
+`scope-progress` / 四个读端点成员可读（含访客，读端点不含写动作）；
 `match-results/apply` 成员可写（访客 403）。
 
 **为什么建记录要限管理员**：它会写一条 `incremental_analyses` 行、绑图快照、
 写审计——是写操作。旧链路的 `POST /analyses` 同样限管理员，口径一致。
+
+**`run-logs` 查的是 `llm_run_logs`（模型调用留痕），不是 `audit_logs`
+（用户操作审计）**：前者回答「这轮调了几次模型、耗时多久、有没有失败」，
+后者回答「谁在何时做了什么操作」。两者互不替代。
 """
 
 from fastapi import APIRouter, Depends, Query
@@ -39,6 +44,7 @@ from app.incremental.schemas import (
     MatchEntityOut,
     MatchProgressLogOut,
     MatchProgressOut,
+    MatchRunLogPageOut,
     MatchScopeRunIn,
     MatchScopeRunOut,
     MatchScopeTreeOut,
@@ -296,6 +302,40 @@ def get_scope_tree(
     return MatchScopeTreeOut(
         **service.get_match_scope_tree(
             session, project_id=project_id, analysis_id=analysis_id
+        )
+    )
+
+
+@router.get(
+    "/analyses/{analysis_id}/run-logs",
+    response_model=MatchRunLogPageOut,
+)
+def list_run_logs(
+    project_id: int,
+    analysis_id: int,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    session: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> MatchRunLogPageOut:
+    """本轮分析的**模型运行留痕**（**只读**，15 期 T245）。
+
+    **查的是 `llm_run_logs`（模型调用留痕）**：本轮匹配调了几次模型、
+    耗时多久、失败没有。**不是 `audit_logs`（用户操作审计）**——
+    审计记的是「谁在何时做了什么」，与本端点回答的问题不重叠。
+
+    **一条 = 一次任务**（一次匹配的全程），不是一次 HTTP 调用。
+
+    **成员可读**（含访客）——与同组读端点口径一致。
+    """
+    service.ensure_readable(session, project_id=project_id, actor=user)
+    return MatchRunLogPageOut(
+        **service.list_match_run_logs(
+            session,
+            project_id=project_id,
+            analysis_id=analysis_id,
+            page=page,
+            page_size=page_size,
         )
     )
 

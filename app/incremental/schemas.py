@@ -476,6 +476,7 @@ class NewDraftOut(BaseModel):
     name: str
     description: str | None = None
     parent_hint: str | None = None
+    parent_module_name: str | None = None
     label_type: str
     confidence: float | None = None
     rationale: str | None = None
@@ -518,9 +519,20 @@ class NewDraftAdoptIn(BaseModel):
 
     `parent_id` 是**父级 id**：功能 → 模块 id，功能点 → 功能 id。
     流程场景忽略它。缺父级 → 400 `ADOPT_TARGET_INVALID`（服务层校验）。
+
+    **`parent_module_name`（15 期 T246）**：功能草稿的父级**也可以按名字给**。
+
+    | 传法 | 行为 |
+    |---|---|
+    | `parent_id` | 挂在该模块下（既有路径，字节级不变） |
+    | `parent_module_name` | **同名模块复用；不存在就自动建一个同名新模块**再挂上去 |
+
+    **两者都空** → 400 `ADOPT_TARGET_INVALID`（「所属模块」必须明确）。
+    **两者都给** → `parent_id` 优先（它更精确）。
     """
 
     parent_id: int | None = None
+    parent_module_name: str | None = None
 
 
 class NewDraftAdoptOut(BaseModel):
@@ -786,4 +798,45 @@ class MatchScopeTreeOut(BaseModel):
     chapters: list[MatchChapterNodeOut] = []
     stats: MatchStatsOut
     low_confidence_threshold: float
+
+
+class MatchRunLogOut(BaseModel):
+    """一条**模型运行留痕**（`llm_run_logs` 的一行，15 期 T245）。
+
+    **它记的是「模型调用」，不是「用户操作」**：
+    - 模型调用留痕 = 本轮匹配调了几次模型、耗时多久、失败没有
+      （`llm_run_logs`，一条 = **一次任务**，不是一次 HTTP 调用）；
+    - 用户操作审计 = 谁在何时做了什么（`audit_logs`，另一个表）。
+
+    **表里根本没有 Prompt 正文 / 模型原文 / token 金额**——
+    不是靠代码自觉，是表结构保证（`app/models/llm.py` 没有这些列）。
+
+    `error_message` 是**已脱敏**的摘要（后端写入时就截断到 500 字符）。
+    """
+
+    id: int
+    task_type: str
+    provider_name: str
+    model: str
+    template_version: int | None = None
+    call_count: int
+    latency_ms: int
+    status: str
+    error_code: str | None = None
+    error_message: str | None = None
+    created_at: datetime
+
+
+class MatchRunLogPageOut(BaseModel):
+    """运行留痕列表的分页信封（**与 `ChangedEntityPageOut` 同款**：字段直写）。
+
+    **不继承 `Page[...]`**：`app/incremental/schemas.py` 里既有的两个分页
+    信封（`ChangedEntityPageOut` / `NewDraftPageOut`）都是**字段直写**的
+    `BaseModel`——本模块保持一致，契约脚本的字段解析也才认得。
+    """
+
+    items: list[MatchRunLogOut] = []
+    total: int
+    page: int
+    page_size: int
 

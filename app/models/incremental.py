@@ -639,6 +639,11 @@ class IncrementalMatchResult(Base):
     guard_note: Mapped[str | None] = mapped_column(
         String(500), nullable=True, comment="L2 护栏的改判 / 剔除留痕"
     )
+    target_module_name: Mapped[str | None] = mapped_column(
+        String(128),
+        nullable=True,
+        comment="新增类实体的目标模块名（模型判断；为空=基线里没有对应模块，交给用户填）",
+    )
     draft_id: Mapped[int | None] = mapped_column(
         BIGINT(unsigned=True),
         nullable=True,

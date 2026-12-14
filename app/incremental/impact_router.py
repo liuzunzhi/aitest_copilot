@@ -370,6 +370,7 @@ def update_new_draft(
         name=draft.name,
         description=draft.description,
         parent_hint=draft.parent_hint,
+        parent_module_name=draft.parent_module_name,
         label_type=draft.label_type,
         confidence=float(draft.confidence) if draft.confidence is not None else None,
         rationale=draft.rationale,
@@ -391,10 +392,15 @@ def adopt_new_draft(
     session: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> NewDraftAdoptOut:
-    """采纳草稿进基线：创建真实实体 + 写标签。
+    """采纳草稿进基线：创建真实实体 + 标签。
 
     `parent_id` 是父级 id（功能 → 模块，功能点 → 功能）；缺父级 →
     400 `ADOPT_TARGET_INVALID`。
+
+    **`parent_module_name`（15 期 T246）**：父级**也可以按名字给**——
+    **同名模块复用，不存在就自动建一个同名新模块**再挂上去。
+    这是「全新模块里的新功能」能落地的兜底（只让用户从已有模块里选
+    的话，这种情况根本没法采纳）。
     """
     service.ensure_readable(session, project_id=project_id, actor=user)
     _reject_guest(session, project_id=project_id, actor=user)
@@ -405,6 +411,7 @@ def adopt_new_draft(
         actor=user,
         draft_id=draft_id,
         parent_id=payload.parent_id,
+        parent_module_name=payload.parent_module_name,
     )
     return NewDraftAdoptOut(
         id=draft.id,
@@ -442,6 +449,7 @@ def skip_new_draft(
         name=draft.name,
         description=draft.description,
         parent_hint=draft.parent_hint,
+        parent_module_name=draft.parent_module_name,
         label_type=draft.label_type,
         confidence=float(draft.confidence) if draft.confidence is not None else None,
         rationale=draft.rationale,

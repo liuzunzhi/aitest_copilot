@@ -1,4 +1,4 @@
-import { client } from './client'
+﻿import { client } from './client'
 
 export interface Project {
   id: number
@@ -1886,6 +1886,13 @@ export interface NewDraft {
   name: string
   description: string | null
   parent_hint: string | null
+  /**
+   * 功能草稿的**归属模块名**（15 期 T246）。
+   *
+   * **可为空**——为空表示「模型在基线里找不到对应模块」，
+   * 这时「所属模块」**留空交给用户填**（而不是硬凑一个旧模块）。
+   */
+  parent_module_name: string | null
   label_type: string
   confidence: number | null
   rationale: string | null
@@ -2037,11 +2044,18 @@ export async function updateNewDraft(
  * `parentId` 是**父级 id**（功能 → 模块，功能点 → 功能）；流程场景忽略它。
  * 同名实体 → 409 `NEW_DRAFT_DUPLICATE`；已采纳再采纳 → 409
  * `NEW_DRAFT_NOT_EDITABLE`。
+ *
+ * **`parentModuleName`（15 期 T246）**：父级**也可以按名字给**——
+ * **同名模块复用，不存在就自动建一个同名新模块**再挂上去。
+ * 这是「全新模块里的新功能」能落地的兜底。
  */
 export async function adoptNewDraft(
   projectId: number,
   draftId: number,
-  body: { parent_id?: number | null },
+  body: {
+    parent_id?: number | null
+    parent_module_name?: string | null
+  },
 ): Promise<{
   id: number
   status: string
@@ -2200,6 +2214,35 @@ export interface MatchProgress {
   finished_at: string | null
 }
 
+/**
+ * 一条**模型运行留痕**（`llm_run_logs` 的一行）。
+ *
+ * **记的是「模型调用」，不是「用户操作」**——一条 = 一次任务
+ * （一次匹配的全程），不是一次 HTTP 调用。表里没有 Prompt 正文 /
+ * 模型原文 / token 金额。
+ */
+export interface MatchRunLog {
+  id: number
+  task_type: string
+  provider_name: string
+  model: string
+  template_version: number | null
+  call_count: number
+  latency_ms: number
+  status: 'succeeded' | 'failed'
+  error_code: string | null
+  error_message: string | null
+  created_at: string
+}
+
+/** 运行留痕的分页信封（**独立分页**，不复用通用 `Page<T>`）。 */
+export interface MatchRunLogPage {
+  items: MatchRunLog[]
+  total: number
+  page: number
+  page_size: number
+}
+
 const MATCH = (projectId: number) => `${INCREMENTAL(projectId)}/match-analyses`
 const MATCH_ANALYSES = (projectId: number) => `${INCREMENTAL(projectId)}/analyses`
 
@@ -2292,6 +2335,24 @@ export async function fetchScopeTree(
 ): Promise<MatchScopeTree> {
   const { data } = await client.get<MatchScopeTree>(
     `${MATCH_ANALYSES(projectId)}/${analysisId}/scope-tree`,
+  )
+  return data
+}
+
+/**
+ * 本轮分析的**模型运行留痕**（`llm_run_logs`）。
+ *
+ * **不是用户操作审计**——审计记的是「谁在何时做了什么」，这里记的是
+ * 「这轮匹配调了几次模型、耗时多久、失败没有」。一条 = 一次任务。
+ */
+export async function fetchMatchRunLogs(
+  projectId: number,
+  analysisId: number,
+  params?: { page?: number; page_size?: number },
+): Promise<MatchRunLogPage> {
+  const { data } = await client.get<MatchRunLogPage>(
+    `${MATCH_ANALYSES(projectId)}/${analysisId}/run-logs`,
+    { params },
   )
   return data
 }
