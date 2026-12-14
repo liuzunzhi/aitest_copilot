@@ -94,6 +94,35 @@ def _session() -> Session:
     return Session(_engine, expire_on_commit=False)
 
 
+def admin_user_id() -> int:
+    """e2e 库里 **admin 的真实 id**（造数写 `created_by` 用它）。
+
+    **为什么不能硬编码 `1`**：e2e 库是**长期库**，里面有手工维护的
+    admin 账号与历史数据——`users` 表的 id 空间跟开发库完全不同
+    （实测 e2e 库 admin id = 3782，`users` 表 min id 也是 3782，
+    没有 id=1 的用户）。
+
+    写死 `created_by=1` → 外键 `fk_bnewd_creator` 报 1452
+    「Cannot add or update a child row: a foreign key constraint fails」。
+    **这个坑已经让 2 条前台用例红了好几轮**（15.5 期 T247.1 收口）。
+
+    **取值走库不写死**：库里换 admin 账号或重建库都不用改脚本。
+    """
+    session = _session()
+    try:
+        row = session.execute(
+            text("SELECT id FROM users WHERE username = :name"),
+            {"name": ADMIN_USERNAME},
+        ).first()
+        if row is None:
+            raise RuntimeError(
+                f"e2e 库里没有 {ADMIN_USERNAME} 账号——先跑一次 e2e 造数或手工建号"
+            )
+        return int(row[0])
+    finally:
+        session.close()
+
+
 def cleanup_e2e_data(name_prefix: str = "e2e-") -> dict[str, int]:
     """删掉前台用例造的数据（项目名以 `e2e-` 开头，用例统一用这个前缀）。
 
@@ -413,7 +442,7 @@ def seed_chapter_links(version_id: int, links: list[dict]) -> None:
                     "source": link.get("source", "manual"),
                     "status": link.get("status", "approved"),
                     "rationale": link.get("rationale"),
-                    "created_by": link.get("created_by", 1),
+                    "created_by": link.get("created_by") or admin_user_id(),
                 },
             )
         session.commit()
@@ -427,7 +456,7 @@ def seed_impact_rows(
     conclusions: list[dict] | None = None,
     links: list[dict] | None = None,
     drafts: list[dict] | None = None,
-    created_by: int = 1,
+    created_by: int | None = None,
 ) -> dict:
     """给一次增量分析补写「变更波及分析」需要的数据（13 期 T203）。
 
@@ -468,6 +497,11 @@ def seed_impact_rows(
 
     if conclusions:
         seed_analysis_conclusions(analysis_id, conclusions)
+
+    # **`created_by` 缺省取 admin 的真实 id**（不是硬编码 1——e2e 库的
+    # `users` id 空间跟开发库不同，写死 1 会撞外键 1452）。
+    if created_by is None:
+        created_by = admin_user_id()
 
     if links:
         seed_chapter_links(
@@ -523,9 +557,15 @@ def seed_new_draft(
     parent_hint: str | None = None,
     rationale: str | None = None,
     confidence: float | None = None,
-    created_by: int = 1,
+    created_by: int | None = None,
 ) -> int:
-    """补写一条待处理新增草稿（`status='pending'`），返回 id。"""
+    """补写一条待处理新增草稿（`status='pending'`），返回 id。
+
+    **`created_by` 缺省取 admin 的真实 id**（e2e 库的 `users` id 空间
+    跟开发库不同——写死 1 会撞 `fk_bnewd_creator` 外键 1452）。
+    """
+    if created_by is None:
+        created_by = admin_user_id()
     session = _session()
     try:
         result = session.execute(
@@ -731,7 +771,7 @@ def seed_test_points(
     project_id: int,
     rows: list[dict],
     *,
-    created_by: int = 1,
+    created_by: int | None = None,
 ) -> list[int]:
     """给一次测试点生成记录补写测试点。
 
@@ -746,6 +786,10 @@ def seed_test_points(
     `rows` 每项：{name, target_type, target_id, target_name, priority?,
     precondition?, verification?, chapter_id?, chapter_title?, status?}
     """
+    # **`created_by` 缺省取 admin 的真实 id**（e2e 库的 `users` id 空间
+    # 跟开发库不同——写死 1 会撞外键 1452）。
+    if created_by is None:
+        created_by = admin_user_id()
     session = _session()
     inserted: list[int] = []
     try:
@@ -849,7 +893,7 @@ def seed_todo_counts(
     baseline_reviews: int = 0,
     test_points: int = 0,
     test_cases: int = 0,
-    created_by: int = 1,
+    created_by: int | None = None,
 ) -> None:
     """给工作台待办计数造数（T110.5 · AC-193）。
 
@@ -858,7 +902,12 @@ def seed_todo_counts(
     所以分三段 INSERT 而不是拼一条通用语句。
 
     只造数——三项的状态变更仍走真实接口。
+
+    **`created_by` 缺省取 admin 的真实 id**（e2e 库的 `users` id 空间
+    跟开发库不同——写死 1 会撞外键 1452）。
     """
+    if created_by is None:
+        created_by = admin_user_id()
     session = _session()
     try:
         for _ in range(baseline_reviews):

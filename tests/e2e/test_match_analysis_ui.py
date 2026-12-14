@@ -50,6 +50,7 @@ from tests.e2e.incremental_helpers import (
 from tests.e2e.incremental_helpers import (
     _headers,
 )
+from tests.e2e.support import admin_user_id as _admin_user_id
 from tests.e2e.support import function_source_method
 
 pytestmark = pytest.mark.e2e
@@ -258,7 +259,7 @@ def _seed_new_drafts(ctx: dict, rows: list[dict]) -> list[int]:
                     " :document_version_id, :source_chapter_id,"
                     " :source_chapter_title, :entity_type, :name, :description,"
                     " NULL, 'new', :confidence, :rationale, 'first_pass',"
-                    " 'pending', 1, NOW(3), NOW(3))"
+                    " 'pending', :created_by, NOW(3), NOW(3))"
                 ),
                 {
                     "project_id": ctx["project"]["id"],
@@ -272,6 +273,7 @@ def _seed_new_drafts(ctx: dict, rows: list[dict]) -> list[int]:
                     "description": row.get("description"),
                     "confidence": row.get("confidence", 0.86),
                     "rationale": row.get("rationale", "模型判定为本轮新增实体"),
+                    "created_by": _admin_user_id(),
                 },
             )
             inserted.append(int(result.lastrowid))
@@ -572,7 +574,16 @@ def test_progress_poll_404_stops_ui(
                         "total": 6,
                         "completed": 1,
                         "current_chapter_title": "2.1 账号密码登录",
-                        "logs": [],
+                        # **T245 起进度面板按「实体」逐行展示**（不是章节名）：
+                        # 断言要看 `logs`，否则面板只有「正在准备匹配…」。
+                        "logs": [
+                            {
+                                "index": 1,
+                                "total": 6,
+                                "title": "账号密码登录",
+                                "level": 1,
+                            }
+                        ],
                         "error_code": None,
                         "error_message": None,
                         "started_at": None,
@@ -594,7 +605,12 @@ def test_progress_poll_404_stops_ui(
         progress = wide_admin_page.get_by_test_id("match-progress")
         expect(progress).to_be_visible(timeout=30_000)
         expect(progress).to_contain_text("已完成 1/6 个实体")
-        expect(progress).to_contain_text("2.1 账号密码登录")
+        # **T245 起不再渲染 `current_chapter_title`**：实时日志面板逐行展示
+        # 「第 N/M 个实体 · 实体名」。断言改到日志行上（`match-progress-log-line-*`），
+        # 与当前 UI 口径一致——原先断言章节名是对着已下线的渲染写的。
+        expect(
+            wide_admin_page.get_by_test_id("match-progress-log-line-1")
+        ).to_contain_text("账号密码登录")
         shot(wide_admin_page, "progress-running")
 
         unavailable = wide_admin_page.get_by_test_id("match-progress-unavailable")

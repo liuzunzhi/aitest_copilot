@@ -64,6 +64,9 @@ from tests.e2e.incremental_helpers import (
     _headers,
 )
 from tests.e2e.support import (
+    admin_user_id,
+)
+from tests.e2e.support import (
     count_label_mappings,
     count_labels,
     function_source_method,
@@ -121,7 +124,7 @@ def _seed_drafts(project_id: int, analysis_id: int, rows: list[dict]) -> list[in
                     " VALUES (:project_id, :analysis_id, :document_id,"
                     " :document_version_id, :source_chapter_id, NULL, :entity_type,"
                     " :name, :description, NULL, 'new', :confidence, :rationale,"
-                    " 'first_pass', 'pending', 1, NOW(3), NOW(3))"
+                    " 'first_pass', 'pending', :created_by, NOW(3), NOW(3))"
                 ),
                 {
                     "project_id": project_id,
@@ -134,6 +137,9 @@ def _seed_drafts(project_id: int, analysis_id: int, rows: list[dict]) -> list[in
                     "description": row.get("description"),
                     "confidence": row.get("confidence", 0.86),
                     "rationale": row.get("rationale", "模型判定为本轮新增实体"),
+                    # **不能写死 1**：e2e 库的 `users` id 空间跟开发库不同
+                    # （实测 admin id 不是 1），写死会撞 `fk_bnewd_creator` 1452。
+                    "created_by": admin_user_id(),
                 },
             )
             inserted.append(int(result.lastrowid))

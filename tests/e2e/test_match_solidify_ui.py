@@ -26,6 +26,9 @@ from playwright.sync_api import Page, expect
 
 from tests.e2e.helpers import unique_name as _name
 from tests.e2e.support import (
+    admin_user_id as _admin_user_id,
+)
+from tests.e2e.support import (
     count_label_mappings,
     count_labels,
     function_source_method,
@@ -190,8 +193,8 @@ def _seed_draft(ctx: dict, name: str, chapter_id: int) -> int:
                 " source, status, created_by, created_at, updated_at)"
                 " VALUES (:project_id, :analysis_id, :document_id, :document_version_id,"
                 " :source_chapter_id, :source_chapter_title, 'function', :name, :description,"
-                " 'new', 0.86, '模型判定为本轮新增实体', 'first_pass', 'pending', 1,"
-                " NOW(3), NOW(3))"
+                " 'new', 0.86, '模型判定为本轮新增实体', 'first_pass', 'pending',"
+                " :created_by, NOW(3), NOW(3))"
             ),
             {
                 "project_id": ctx["project"]["id"],
@@ -202,6 +205,7 @@ def _seed_draft(ctx: dict, name: str, chapter_id: int) -> int:
                 "source_chapter_title": row[0] if row else None,
                 "name": name,
                 "description": "新增扫码登录方式",
+                "created_by": _admin_user_id(),
             },
         )
         session.commit()
