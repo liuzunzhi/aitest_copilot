@@ -6,6 +6,8 @@
 > **执行约定**：引用 `specs/验证约定.md`（不重复展开）。**铁律逐条遵守，尤其是 §2 DoD、§3.5 全量命令、§3.6 迁移改写、§3.8 丢弃类逻辑。**
 >
 > **修订记录**：2026-12-11 第二版。C2 架构（不新建分析表）、`llm_run_logs` CHECK 扩宽、`MockProvider` 加分支、`scope-run` 异步化、旧页面兼容补丁、契约脚本并入 S2。
+>
+> **补记（2026-12-13，收官后追加）**：T229~T244 全部完成后，用户真实文档体验又提两批修复，登记为 **T245**（运行留痕补全 + 三按钮平铺 + 异步进度做实 + 左树独立滚动）与 **T246**（新增实体「按模块名采纳」，含迁移 `0038`）。两者**合并为一个代码提交**（共用 `schemas.py` / `service.py` / `api/index.ts` / 契约脚本，拆开会产出编译不过的中间提交），文档仍按两个 Task 记录。
 
 ---
 
@@ -14,8 +16,8 @@
 | 项 | 值 |
 |---|---|
 | 迁移 head（本期开始前） | **0036** |
-| 本期目标 head | **0037** |
-| 任务号区间 | **T229 ~ T244**（14 期收尾 T228） |
+| 本期目标 head | **`0038`**（`0037` 新表 / 留痕 CHECK / 播种模板；`0038` 为 T246 的两列） |
+| 任务号区间 | **T229 ~ T246**（14 期收尾 T228；T245 / T246 收官后追加） |
 | AC 区间 | **AC-368 ~ AC-398**（14 期收尾 AC-367） |
 | 后端全量基线 | 2322 passed / 111 deselected（14 期 T228 实跑） |
 | e2e 基线 | 109 passed / 2 failed（**2 条是 14 期前的已知遗留**，不属本期） |
@@ -135,7 +137,7 @@
 
 **验证**：人工 Review。确认 §0 的编号区间、AC 清单、任务映射与本文一致。
 
-**实跑核对点**：AC 编号连续（AC-368 ~ AC-398，共 31 条）；任务号连续（T229 ~ T244，共 16 个）；红线清单 ≥ 20 条且每条有验证方式；**C2 架构在 spec §1.4 有完整论证**。
+**实跑核对点**：AC 编号连续（AC-368 ~ AC-398，共 31 条）；任务号连续（T229 ~ T246，共 18 个）；红线清单 ≥ 20 条且每条有验证方式；**C2 架构在 spec §1.4 有完整论证**。
 
 ---
 
@@ -506,7 +508,7 @@
 5. `web/src/api/index.ts`（**改**：加剩余 API 函数 + TS 接口）
 
 **实现要点**：
-- **顶部**：标题 + `《文档名》V3 ⟷ 生效基线 v1.4` + 状态 Tag + **按钮链** `【开始分析】` `【⬇ 导出 CSV】` `【⋯ 更多 ▾】`（`⋯` 内：**只放**导出 / 运行留痕 / 结清——**不放**旧轨的【触发第二遍】/【应用产出】，P1-3 裁决）；
+- **顶部**：标题 + `《文档名》V3 ⟷ 生效基线 v1.4` + 状态 Tag + **按钮链** `【开始分析】` `【⬇ 导出 CSV】` `【运行留痕】`——**三个按钮平铺**（T245 删掉了原设计的 `【⋯ 更多 ▾】` 下拉：下拉把高频动作藏进二级菜单，与「平铺」红线冲突）；**结清**不在本页面，走基线管理页既有的「增量变更结清」卡片；
 - **基线快照选择**：**必须让用户选**（§3.11）——从审核通过的快照下拉里选，**不自动取最新**；
 - **统计条**：分析根 N 章 / 扩散命中 M 章 / 实体 K 个 / 三类计数 / 低置信 d 条（**数字全部来自后端**）；
 - **提示条**：**只有一条** Alert，含**锚定基线版本 + 文档版本**（§3.12）；
@@ -767,7 +769,7 @@ cd web; npm run build; npm run lint; cd ..
 **前置**：T242 完成。
 
 **产出（逐文件）**：
-1. `scripts/check_frontend_contract.py`（**改**：`EXPECTED_ENDPOINTS` 10 → **15**；`PAIRS` 加新 schema 对）
+1. `scripts/check_frontend_contract.py`（**改**：`EXPECTED_ENDPOINTS` 10 → **16**（T245 补 `run-logs`）；`EXPECTED_PAIRS` 15 → **25**；`PAIRS` 加新 schema 对）
 2. `specs/15-incremental-analysis-refactor/收官总结.md`（**新建**）
 3. `PROGRESS.md`（**改**：§3 当前冲刺 + §4 环境与验证现状数字）
 4. `specs/15-incremental-analysis-refactor/tasks.md`（**改**：填 §5 验证记录 + §6 偏差记录）
@@ -793,7 +795,7 @@ cd web; npm run build; npm run lint; cd ..
 - e2e 全量：新链路用例全绿；**2 条已知遗留失败仍是那 2 条**（不新增）；
 - `npm run build` 零报错；`npm run lint` **不新增 warning**；
 - `check_migration.py --table incremental_match_results` **零漂移**；
-- `alembic heads` = **`0037`**；
+- `alembic heads` = **`0038`**（T243 执行时为 `0037`；T246 追加迁移 `0038` 后推进到 `0038`）；
 - **变异测试**（必做，契约脚本）：把前端某个新接口的字段删掉 → 脚本**必须报红**（§3.7 铁律三）。
 
 **🖥 前台验证（必做，§1.3 三层）**：
@@ -809,10 +811,10 @@ cd web; npm run build; npm run lint; cd ..
 | 看什么 | 判据 |
 |---|---|
 | 存量红 | e2e 全量只有**那 2 条**失败（`ac_33_34_archived` / `ac_31_lifecycle`），**不新增** |
-| 契约脚本 | `EXPECTED_ENDPOINTS` 从 10 → **15**（新链路 5 个端点进检查范围），脚本**报绿** |
+| 契约脚本 | `EXPECTED_ENDPOINTS` 从 10 → **16**（新链路分析端点 + T245 的 `run-logs` 进检查范围）、`EXPECTED_PAIRS` 15 → **25**，脚本**报绿** |
 | 契约变异测试 | 删掉前端某个新接口的字段 → 脚本**必须报红**（§3.7 铁律三） |
 | 页面 | 复跑截图确认收官时新页面**仍能打开、仍能跑通** |
-| 迁移 | `alembic heads` = 0037；`check_migration.py --table incremental_match_results` 零漂移 |
+| 迁移 | `alembic heads` = `0038`（`0037` 由 T230 建、`0038` 由 T246 建）；`check_migration.py --table incremental_match_results` 零漂移 |
 
 > **收官总结**（`specs/15-incremental-analysis-refactor/收官总结.md`）里要**附上前台核对结论**
 > ——与 `specs/前台核对记录.md` 的既有格式一致（AC 逐条 + 通过/未覆盖）。
@@ -898,7 +900,7 @@ cd web; npm run build; npm run lint; cd ..
       · 变更波及分析 → 主表传导链路（只读，抽屉④段）
       · 草稿区 → Tab ②
       · 评审回写 → 【应用变更】
-      · 结清 → ⋯ 更多 / 结清本轮变更
+      · 结清 → 基线管理页「增量变更结清」卡片（本页面不放结清入口）
   → 截图对照表（旧入口 → 新入口）
 ```
 
@@ -919,6 +921,127 @@ cd web; npm run build; npm run lint; cd ..
 **造数登记**：造完立即登记项目 ID / 用途，并告知用户「这几条是我造的，请勿同时操作」。
 
 **红线自检**：R3（解除）/ R13 / R14。
+
+---
+
+### T245 · 运行留痕补全 + 三处交互做真（收官后追加）
+
+**前置**：T244 完成（新链路已是唯一入口）。**与 T246 同一个提交**（见本 Task 末的说明）。
+
+**用户原话（归纳）**：① 【查看运行留痕】是**死按钮**——点了没反应，后端也没有读接口；② 「⋯ 更多」把高频动作藏进二级菜单，要**彻底干掉**；③ 异步进度是**假的**——跑完必须手动 F5 才看到结果；④ 左侧章节树太长，要**自己滚**，不要拖着整页滚。
+
+**产出（逐文件）**：
+
+| 文件 | 动作 | 说明 |
+|---|---|---|
+| `app/incremental/service.py` | **改** | ① 新增 `list_match_run_logs`（查 `LLMRunLog`，先 `load_analysis` 校验归属，按 id 倒序分页）；② `execute_match_run(..., finish_progress_on_success=True)` 新增该参数 |
+| `app/incremental/match_router.py` | **改** | 新增 `GET /analyses/{analysis_id}/run-logs`（`response_model=MatchRunLogPageOut`，成员可读） |
+| `app/incremental/schemas.py` | **改** | `MatchRunLogOut`（11 字段）+ `MatchRunLogPageOut`（**字段直写**，不继承 `Page[...]`） |
+| `web/src/pages/MatchAnalysisPanel.tsx` | **改** | 删 `Dropdown` / `moreItems` → **三按钮平铺**；`MatchProgressLog` 替换原进度文案；`loadAnalysisWithRetry`；404 → 「初始化中」继续轮询 |
+| `web/src/pages/MatchProgressLog.tsx` | **新建** | 实时滚动进度面板（**只滚自己**，`maxHeight: 220`） |
+| `web/src/pages/MatchRunLogDrawer.tsx` | **新建** | 运行留痕抽屉（Table：任务类型 / 模型配置 / 调用次数 / 耗时 / 状态 / 错误） |
+| `web/src/pages/MatchChapterTree.tsx` | **改** | 树容器 `maxHeight: calc(100vh - 320px)` + `overflowY: auto`（`data-testid="match-tree-scroll"`） |
+| `web/src/api/index.ts` | **改** | `MatchRunLog` / `MatchRunLogPage` / `fetchMatchRunLogs` |
+| `scripts/check_frontend_contract.py` | **改** | `EXPECTED_ENDPOINTS` 15 → **16**、`EXPECTED_PAIRS` 23 → **25**；`_MATCH_ANALYSIS_PATH` 加 `run-logs` |
+| `tests/incremental/test_match_run_logs_api.py` | **新建** | 8 条：归属过滤 / 空列表非 404 / 仅返回本分析 / 失败行带错误 / 成员可读 / 非成员 403 / 跨项目 404 / 无密钥泄露 |
+
+**「假进度 + 手动 F5」的真因与修法（本 Task 最关键的一处）**：
+
+| 环节 | 现状（缺陷） | 修法 |
+|---|---|---|
+| 进度终态 | 在**事务提交之前**写入 `succeeded` | `run_scope_match_async` 传 `finish_progress_on_success=False`，在 `session_scope` **提交之后**才 `_finish_match_progress(STATUS_SUCCEEDED)` |
+| 前端拉结果 | 一看到 `succeeded` 就拉一次，读到**上一轮旧数据** | `loadAnalysisWithRetry(analysisId, expectedEntityCount)`：按实体数比对重试（5 次 × 400ms） |
+| 轮询遇 404 | 直接停轮询 + 抛红字 | 404 → `progressInitializing=true` 且 **return 继续轮询**；连续 3 次失败才放弃（`pollFailureRef`） |
+
+**验收要点（不新增 AC，逐条可断言）**：
+
+1. 顶部**恰好三个按钮**平铺（`match-create-btn` / `match-export-btn` / `match-run-log-btn`），`match-more-btn` **零命中**；
+2. 分析运行中按钮 `disabled`；进度面板日志**逐行递增**（1 → N），文案「第 N/M 个实体 · 名称」；
+3. 轮询 404 时显示「正在初始化任务，进度稍后出现…」并**继续轮询**，**不抛红字**；
+4. 终态后结果**自动出现**（不按 F5）；`match-results` 与 `scope-tree` 都刷新到本轮数据；
+5. 进度面板**只滚自己**——页面滚动位置不变（绝不用 `scrollIntoView`）；
+6. 左树固定高度独立滚动，章节多时页面不出现长滚动条；
+7. 运行留痕抽屉：一条留痕的 `call_count` = 本轮实体数、`latency_ms` 可见；空列表显示「暂无留痕」而不是报错。
+
+**验证命令**：
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\incremental\test_match_run_logs_api.py -v
+.\.venv\Scripts\python.exe scripts\check_frontend_contract.py
+cd web; npm run build; npm run lint; cd ..
+```
+
+**实跑核对点**：
+- 契约脚本 **16 端点 / 25 对**报绿；**变异测试 4 处**全部先红后绿（删 `call_count` / 路径写错 / 后端加多余字段 / 删 `NewDraft.parent_module_name`）；
+- 真实文档端到端：PDF 基线 29 章 → 80 候选 → 14 模块 / 29 功能 / 37 功能点；目标 DOCX **71 个实体**，日志 **1 → 71** 逐行递增，**终态后未按 F5 即出结果**；运行留痕 **1 条**（71 次调用 / 184953ms）；
+- `npm run lint` **33 warnings / 0 errors**（= T244 后的基线，零新增）。
+
+**🖥 前台验证（§1.3 三层）**：① e2e 全量（新链路用例全绿、2 条存量红仍是那 2 条）；② 截图 `.screenshots/T245/`（三按钮 / 进度滚动 / 留痕抽屉 / 左树滚动）；③ 红线专项 R11 / R13 / R14 + **契约变异**。
+
+**红线自检**：R2（既有端点零改动）/ R3（不恢复旧组件）/ R10 / R13 / R14。
+
+---
+
+### T246 · 新增实体「按模块名采纳」（收官后追加）
+
+**前置**：T245 完成（同一提交）。
+
+**用户原话（归纳）**：「在【新增实体】Tab 采纳新增功能时，**所属模块下拉只能选基线里已有的模块**。如果是全新模块里的新功能，或者 AI 没有正确映射到已有模块，用户根本没法选！——允许输入全新模块名；后端采纳时要自动创建同名 `baseline_modules` 再挂载；AI 判断属于全新模块时应**留空**让用户填，**而不是硬凑旧模块**。」
+
+**产出（逐文件）**：
+
+| 文件 | 动作 | 说明 |
+|---|---|---|
+| `migrations/versions/0038_match_target_module_name.py` | **新建** | `incremental_match_results.target_module_name` + `baseline_new_drafts.parent_module_name`（均 `VARCHAR(128) NULL`，无外键，带中文注释） |
+| `app/models/incremental.py` / `app/models/baseline_new_drafts.py` | **改** | 各加一个 `Mapped[str \| None]` 列（既有列零改动） |
+| `app/baselines/constants.py` | **改** | 新增 `MODULE_NAME_MAX_LENGTH = 128`（单一出处，matcher 与 new_drafts 都从这里导） |
+| `app/incremental/matcher.py` | **改** | `MatchOutcome.target_module_name` + `_as_module_name()`（空白归一 / 超长丢弃 / 非字符串→None）；**只有 `category='new'` 才带** |
+| `app/incremental/match_prompt.py` | **改** | 输出契约加 `target_module_name`，并写明「基线里没有对应模块时**必须给 null**，不许硬凑旧模块」 |
+| `app/baselines/new_drafts.py` | **改** | 新增 `_resolve_or_create_module`（同名活跃 → 复用；无 → 自动新建 `source_type='document_derived'`；已归档 → 抛 `AdoptTargetInvalid`）；`_adopt_function(parent_module_name=...)`；`adopt_draft` / `create_draft` / `list_drafts` 全链路透传；审计加 `parent_module_id` / `created_module_id` / `created_module_name` |
+| `app/incremental/impact_router.py` | **改** | `adopt_new_draft` 透传 `parent_module_name`；两处 `NewDraftOut` 构造带上该字段 |
+| `app/incremental/service.py` | **改** | `materialize_new_drafts` 把结果行的 `target_module_name` 写进草稿的 `parent_module_name` |
+| `app/incremental/schemas.py` | **改** | `NewDraftOut` / `NewDraftAdoptIn` 各加 `parent_module_name: str \| None` |
+| `web/src/pages/MatchNewDraftPanel.tsx` | **改** | 「所属模块」`Select` 改 `showSearch` + `onSearch`，支持敲入全新名字；候选里新名字标「（将新建）」（`new:<name>` 编码，同名只列一次） |
+| `web/src/api/index.ts` | **改** | `NewDraft.parent_module_name`；`adoptNewDraft` body 加 `parent_module_name` |
+| `tests/baselines/test_new_drafts_adopt_by_name.py` | **新建** | 11 条：新模块自动创建 / 同名复用 / 空白归一 / 归档拒 / 重名冲突（并验无孤儿模块）/ 父级缺失 400 / 空白模块名 400 / 审计留痕（新建 vs 复用）/ 草稿带名 / 草稿留空 |
+| `tests/incremental/test_matcher_guards.py` | **改** | +6 条：`target_module_name` 保留 / 缺失为 None / 显式 null / 空白 / `changed` 类忽略 / 超长丢弃 |
+
+**业务规则（与 spec §5.7 逐条对齐）**：
+
+| 入参 / 状态 | 行为 |
+|---|---|
+| `parent_id` 有值 | 原逻辑（**优先**） |
+| `parent_module_name` 同名**活跃**模块存在 | **复用**，不新建 |
+| `parent_module_name` 无同名模块 | **自动新建**后挂载 |
+| 同名模块**已归档** | **400 `ADOPT_TARGET_INVALID`**（不新建，避免两个同名模块） |
+| 两者都空（function） | **400 `ADOPT_TARGET_INVALID`** |
+| 空白 / 超 128 字 | **400 `ADOPT_TARGET_INVALID`** |
+
+**验收要点（不新增 AC）**：
+
+1. 前端可敲入全新模块名，下拉出现「XXX（将新建）」项；
+2. 采纳后 `baseline_modules` 出现同名活跃模块（`source_type='document_derived'`），功能挂在其下，审计 `after_data` 含 `created_module_id`；
+3. 同名活跃模块**复用**（模块总数不增，审计只有 `parent_module_id`）；
+4. 同名**归档**模块 → 400 且**不新建**；
+5. 模型判「新增」而在基线里找不到模块时 → 结果行与草稿的模块名**都为空**，前端留空待填，**不硬凑旧模块**；
+6. 既有 `parent_id` 路径**零回归**；两个固化通道仍是独立端点（R14）。
+
+**验证命令**：
+```powershell
+.\.venv\Scripts\python.exe -m alembic upgrade head
+.\.venv\Scripts\python.exe -m pytest tests\baselines\test_new_drafts_adopt_by_name.py -v
+.\.venv\Scripts\python.exe -m pytest tests\incremental\test_matcher_guards.py -v
+.\.venv\Scripts\python.exe scripts\check_frontend_contract.py
+```
+
+**实跑核对点**：
+- 迁移 `0038` 在测试库 / 干净库都 `upgrade head`（否则报 `Unknown column 'parent_module_name'`）；
+- 按模块名采纳 **4 条路径全过**：新模块自动建（实测 id=22394）、同名复用、归档拒（400）、前端输入新建（实测 id=22395）；
+- **前端截图**：`.screenshots/T246/01-typed-new-module.png`（下拉可见「前端输入模块-xxx（将新建）」）；
+- 契约脚本仍 **16 端点 / 25 对**报绿（`NewDraftOut ↔ NewDraft` 多了 `parent_module_name`）。
+
+**红线自检**：R8（标签写入仍只走 `adopt_draft`）/ R14 / R17（400 复用 `ADOPT_TARGET_INVALID`，零新增错误码）。
+
+> **为什么 T245 与 T246 合并为一个提交**：两者共用 `app/incremental/schemas.py`、`service.py`、`web/src/api/index.ts`、`scripts/check_frontend_contract.py` 四个文件，且契约脚本的**期望数量**必须一次改到位（16 / 25）——按 Task 拆 hunk 会产出**编译不过的中间提交**（前端契约与后端字段对不上）。文档仍按两个 Task 记录，提交信息里两个都写。
 
 ---
 
@@ -949,6 +1072,10 @@ T230（迁移 0037 + 扩 CHECK + 播种模板）
                                    T243（契约脚本 + 全量 + 收官）
                                      ↓
                                    T244（旧轨退役 · 需用户单独确认）
+                                     ↓
+                                   T245（运行留痕 + 三处交互做真）
+                                     ↓
+                                   T246（新增实体按模块名采纳 · 迁移 0038）
 ```
 
 **可并行**：T231 / T232 / T233 互不依赖（都只依赖 T230 的迁移），可并行推进。
@@ -984,7 +1111,7 @@ T230（迁移 0037 + 扩 CHECK + 播种模板）
 | 21 | **新增行 `impact_level='none'` 入库且 UI 显示 `—`** | 单测断言入库值为 `none`；e2e 断言显示 `—` | T234 / T239 |
 | 22 | **实体按名去重（唯一键不含 `root_chapter_id`）** | 单测：同实体在两章出现 → 只落一行 | T230 / T234 |
 | 23 | **低置信阈值由后端下发** | 响应带 `low_confidence_threshold`；前端不硬编码 0.70 | T236 / T239 |
-| 24 | **新链路端点与 schema 进契约检查范围** | `check_frontend_contract.py` 的 `EXPECTED_ENDPOINTS` = **15**、`EXPECTED_PAIRS` = **23**，脚本报绿；**变异测试**：删前端字段 / 改前端路径 / 加后端字段 → 三种都必须报红 | T243 |
+| 24 | **新链路端点与 schema 进契约检查范围** | `check_frontend_contract.py` 的 `EXPECTED_ENDPOINTS` = **16**、`EXPECTED_PAIRS` = **25**，脚本报绿；**变异测试**：删前端字段 / 改前端路径 / 加后端字段 → 三种都必须报红 | T243 / T245 |
 | 25 | **409 提示逐字含「本批未写入任何标签」** | e2e 断言页面提示**完整逐字**匹配 spec §6.3；**变异**：改走通用报错分支 → 必须报红 | T242 |
 | 26 | **固化是整批原子（不是部分成功）** | e2e 同批勾「1 条冲突 + 1 条不冲突」→ 409 后**两条都没写进去**；**变异**：改成逐条独立提交 → 必须报红 | T242 |
 
@@ -1016,6 +1143,8 @@ T230（迁移 0037 + 扩 CHECK + 播种模板）
 | T242 | ① `scripts\run_e2e.py -k match -s`（**全链路 e2e 收口**，12 条）② 截图逐张核对 `.screenshots/T242/`（9 张）③ 变异测试 5 处 + 清场核对 | **e2e：12 passed / 110 deselected**（62.87s；T241 的 6 条 → **+6**，其中 T242.1 新建 3 条 + T242.2 新增 2 条 + T241 遗留竞态修复 1 条）。**AC-388/389**：勾选 → 【应用变更 (1)】→ 提示「已应用 1 条变更」→ `baseline_labels` 生效标签 1 条 + `incremental_labels` 映射 1 行（**成对**）。**持久化**：**刷新页面后**标签仍在（DB 计数 1 + `GET /baselines/labels` 接口 1 条 `changed`，双查）。**AC-390 整批原子**：第二批勾**2 条**（1 条已固化冲突 + 1 条同批不冲突）→ 409 → 提示**逐字**「该实体在同一基线版本下已有同类型标签，**本批未写入任何标签**，请先到基线管理清除后重试。」→ 冲突行标签数 **1 → 1**、映射数 **1 → 1**、**同批不冲突行标签数 0 → 0**（真·整批回滚，不是部分成功）；接口侧同样 **409 `DUPLICATE_LABEL`**。**AC-391**：Tab ② 选所属模块 → 勾选 → 【采纳并写入基线 (1)】→ 提示「已采纳并写入基线 1 条」→ 草稿消失 → API 直查 `status='adopted'` + `function_source_method('扫码登录')='incremental_new'` + 基线 **new** 标签 1 条。**AC-368**：左树列出**全部 6 章**、节点 testid 齐备、**初始勾选与 `root_chapter_ids` 一致（6 章）**。**AC-369**：清空 → 全选（6）→ 反选（0）→ 全选（6）→ 清空（0），三按钮 testid 独立。**AC-370**：搜索「登录」**6 → 4 章**，**可见的 4 个已勾选章节保持勾选**；清空搜索恢复 6 章。**AC-371**：类别角标点击后勾选数 **6 → 6 不变**（只读）。**AC-394**：主表类别集合**恰好 {变更, 受影响}**（角标 testid 集合逐字比对），`match-entity-category-new` **0 个**，新增行不在主表。**AC-395**：按钮文案「应用变更 (N)」；「评审回写」「评审通过」**零出现**。**三类清单非空**：`changed=2 / affected=1 / new=1`（防「mock 无 MATCH 分支」的假绿）。**截图逐张看过**（`.screenshots/T242/`，9 张）：`t242-apply-before` 主表两行已勾、按钮「应用变更 (1)」；`t242-apply-success` 固化成功提示 + 统计条；`t242-apply-409` **顶部 409 提示逐字可见**；`t242-adopt-before` 父级模块已选、按钮「采纳并写入基线 (1)」；`t242-adopt-done` 草稿队列空「还没有待处理的新实体」；`t242-legacy-filter` 旧页面记录列表空态 + 模板下拉**只有第一遍**；`t242-tree-search` 搜索框有「登录」、树**只剩 4 章**且全勾；`t242-tree-category-tag` 全树 6 章带「变更/受影响」角标、全勾；`t242-main-table-categories` 主表三类里**只有变更/受影响**两列标签、新增行不在主表。**变异测试 5 处全部先红后绿**：① `apply.py` 不写映射行 → `assert 0 == 1` 变红；② 409 走通用报错分支 → 提示变成「该对象在同一基线版本下已有同类型生效标签」（**缺「本批未写入任何标签」**）变红；③ `impact.py` 改成逐条独立提交 → 「同批不冲突的行也必须回滚」`assert 1 == 0` 变红；④ 去掉类别角标的 `stopPropagation` → 勾选数 **6 → 3** 变红；⑤ `filterTree` 搜索失效 → `assert 6 < 6` 变红；5 处恢复后 12 passed 转绿。**清场核对**：跑完全量 e2e 后 `SELECT COUNT(*) FROM incremental_match_results` = **0**（T242 前是 **59**，全是 T239 遗留的孤儿行——见偏差 #46）。**后端**：`pytest tests/incremental` **1140 passed / 0 failures**（与 T241 持平，零新增用例、零回归）。**前端**：`npm run build` 零 TS 报错；`npm run lint` **36 warnings / 0 errors = 基线**（零新增）。**红线自检**：**R11 通过**（判定理由 `scrollWidth 1262 > clientWidth 240`、单元格高 22px、主表行高 33px ≤ 40）；**R13 通过**（生产代码零「评审回写 / 评审通过」，仅 e2e 断言字面量）；**R14 通过**（`match-apply-btn` / `match-adopt-btn` 同时存在、testid 不同、两个独立端点）；**R7 通过**（生产代码零 `DELETE FROM`，清理逻辑只在 e2e 的 `support.py`）；**R3 通过**（5 个旧前端组件零 diff）；**R10 通过**（`package.json` 零 diff）；**R5 通过**（既有 e2e **零断言改动**：`test_match_analysis_ui.py` 只**追加** 2 条用例 + 修 1 处竞态（模板下拉等待，**断言内容不变**）；`support.py` 只追加清理项与造数辅助）；**R12 通过**——按偏差 #47 拆成 T242.1（5 文件）/ T242.2（1 文件）两次提交 | 2026-12-12 |
 | T243 | ① `scripts\check_frontend_contract.py` + **契约变异测试** ② 后端全量 `pytest --junitxml` ③ `scripts\run_e2e.py`（**全量**）④ `npm run build` + `npm run lint` ⑤ `alembic heads` + `check_migration.py` ⑥ 收官总结 + `PROGRESS.md` + 本表 | **契约脚本**：**`EXPECTED_ENDPOINTS` 10 → 15**（新链路 5 个分析端点进检查范围）、**`EXPECTED_PAIRS` 15 → 23**（新链路 8 对 schema），脚本报绿「前后端字段与路径全部一致」；8 对新 schema 逐对字段数一致（建记录 7 / 启动 3 / 进度 11 / 统计 13 / 主表行 18 / 详情 22 / 树节点 8 / 章节树 11）；15 个端点逐条 `[ OK ]`。**解析器两处补强**：`backend_fields` 支持**继承**（`MatchEntityDetailOut(MatchEntityOut)`）、`frontend_fields` 支持 **`extends`**（`MatchEntityDetail extends MatchEntity`）——不合并父类字段的话那对**永远报红**、脚本就废了。**契约变异测试 3 处全部先红后绿**：① 删前端 `MatchStats.graph_snapshot_missing` → 报「`MatchStatsOut ↔ MatchStats` 字段不一致」；② 前端路径写错（`scope-tree` → `scope-tree-typo`）→ 报「期望解析出 **15** 个端点，实际 **14** 个」；③ 后端加一个前端没有的字段 → 报「后端多出的字段：`['mutation_probe_field']`」；3 处恢复后脚本报绿。**后端全量**：**2609 passed / 122 deselected**（干净库 `aitest_copilot_clean`，**串行**，11m56s；`junitxml` 读出 `errors=0 skipped=0`）；**唯一 1 条失败是 09 期自动化执行的 `test_ac_185_timeout_kills_the_child_process`**（「样例没跑起来，超时测试的前提不成立」）——**已做基线对照**：把工作区 stash 掉、checkout 到**本期起点 `532ba54`**，该用例**连续 3 次同样失败** → **确认是存量红，不是本期引入的回归**；且本期对 `app/automation/` 与 `tests/automation/` **零改动**（`git diff --stat 532ba54..HEAD -- app/automation/ tests/automation/` 为空）。增量模块 **1140 passed / 0 failures**。**e2e 全量**：**120 passed / 2 failed**（7m12s）——失败的**正是那 2 条已知存量红**（`test_ac_33_34_archived_project_ui` / `test_ac_31_project_lifecycle_ui`，均为「Locator expected to contain text '已归档'」），**不新增**；**已核实归属**：两条用例的引入提交是 `f970720`（2026-11-25，`git merge-base --is-ancestor` 确认**早于本期起点 `532ba54`**），且本期对 `web/src/pages/ProjectListPage.tsx` **零改动**（`git diff --stat` 为空）。新链路单独跑 `-k match` → **12 passed / 110 deselected**。**清场**：跑完全量后 `SELECT COUNT(*) FROM incremental_match_results` = **0**。**前端**：`npm run build` **零 TS 报错**；`npm run lint` **36 warnings / 0 errors = 基线**（整期零新增）。**迁移**：`alembic heads` = **`0037`**；`check_migration.py --table incremental_match_results` → 「整表与 ORM 一致（无漂移）」；`--column incremental_analyses.root_chapter_ids` → 「列与 ORM 一致（无漂移）」。**红线自检**：**R2 通过**（既有 `router.py` / `impact_router.py` / `links_router.py` 零 diff，新链路全在独立 `match_router.py`）；**R3 通过**（5 个旧前端组件零 diff）；**R10 通过**（`package.json` 零 diff）；**R13 通过**（生产代码零「评审回写 / 评审通过」）；**R7 通过**（生产代码零 `DELETE FROM`）；**R17 通过**（`app/common/errors.py` 只加 **T235 的 2 个码**——`MATCH_INPUT_EMPTY`（400）/ `MATCH_CHAPTER_NOT_FOUND`（404），**409 复用既有 `DUPLICATE_LABEL`、零新增 409 条目**，与红线「409 不新增错误码」一致）；**R5 通过**（既有测试零改动，本期只新建 `test_match_analysis_ui.py` / `test_match_solidify_ui.py` / `test_match_discarded_stats.py`）；**R12 通过**——按偏差 #49 拆成 T243.1（契约脚本 1 文件）/ T243.2（收官总结 + `PROGRESS.md` + 本表 3 文件）两次提交 | 2026-12-12 |
 | T244 | ① `scripts\run_e2e.py`（**全量**，迁移后用例全绿）② `var/verify_t244_ui.py` → `.screenshots/T244/`（退役前后对照）③ `npm run build` + `npm run lint` + 死代码 grep + **Tab 名回归核对** | **已完成（T244.1 ~ T244.5 全部收口）**。**已落地**：① 顶层 Tab **9 → 8**（旧轨「增量分析」Tab 已从 `ProjectDetailPage` 摘除）；② 删 **10 个旧轨前端文件**（`ProjectIncrementalTab` / `ProjectIncrementalDrawer` / `IncrementalImpactPanel` / `ImpactEntityTable` / `ImpactChapterTree` / `ImpactTraceDrawer` / `IncrementalSecondPass` / `IncrementalApply` / `NewDraftPanel` / `ChapterPicker`）；③ **T244.5 顶层 Tab 名从「精准比对」回归「增量分析」**（`ProjectDetailPage` 的 `label`，**唯一一处生产代码改动**；页面内标题保留「增量分析 · 精准比对」，偏差 #57）；④ `npm run build` **零 TS 报错**（`✓ built in 2.50s`）；⑤ `npm run lint` **33 warnings / 0 errors**（36 → 33，**减 3 条**——删掉的组件自带 3 条既有 warning，**零新增**）；⑥ 契约脚本仍报绿（**15 端点 / 23 组字段**）。**e2e 全量**：**120 passed / 2 failed**（7m49s）——失败的正是那 **2 条存量红**（`test_ac_33_34_archived_project_ui` / `test_ac_31_project_lifecycle_ui`，均为 `Locator expected to contain text '已归档'`，**与 15 期无关，不新增**；单独复跑复现同样 2 条红）。新链路 `-k match` 相关用例全绿。**截图验证**：`var/verify_t244_ui.py` **13 项判据全过**（顶层 Tab=8、**「增量分析」Tab 数=1**、旧 testid 零命中、旧组件文件零残留、R13 词汇零出现）；**4 张截图逐张看过**：`01-after-retire-tabs` 顶层 8 个 Tab 第 4 个是「增量分析」、无「精准比对」；`03-after-run` 页面内标题「增量分析 · 精准比对」+ 统计条 / 提示条 / 左树 / 三 Tab / 按钮链齐全（主表空属正常——2 个实体均为「新增」，按 AC-394 只进 Tab ②）；`04-after-tab-drafts` Tab ② 面板已渲染；`05-after-settle-entry` 基线管理页「增量变更结清」卡片在位（分析 #978 · V1）。**连带改判据**：T244 原写的两条「唯一入口」断言（`test_match_analysis_ui.py` / `test_match_solidify_ui.py`）判据由「旧『增量分析』不存在」**翻转**为「『增量分析』存在且只有 1 个」。**后端零改动**：`git diff --stat app/ migrations/` 为空。**偏差**：本次改动 **13 个文件**（1 生产 + 9 e2e + 3 文档）超过 ≤5 红线，按用户明确要求「一个独立 commit」未拆分，原因见偏差 #57 | 2026-12-13 |
+| T245 | ① `pytest tests\incremental\test_match_run_logs_api.py -v` ② `scripts\check_frontend_contract.py` + **变异测试 4 处** ③ 真实文档端到端（前台） ④ `npm run build` + `npm run lint` | **留痕端点**：8 条用例（归属过滤 / 空列表非 404 / 仅返回本分析 / 失败行带错误 / 成员可读 / 非成员 403 / 跨项目 404 / 无密钥泄露），全量回归内通过。**契约脚本**：**`EXPECTED_ENDPOINTS` 15 → 16**、**`EXPECTED_PAIRS` 23 → 25**（`MatchRunLogOut ↔ MatchRunLog` 11 字段 / `MatchRunLogPageOut ↔ MatchRunLogPage`），脚本报绿；**变异 4 处全部先红后绿**：① 删前端 `call_count` → 字段不一致报红；② 前端路径写成 `run-log` → 「期望 16 个端点、实际 15 个」报红；③ 后端加多余字段 → 报红；④ 删 `NewDraft.parent_module_name` → 报红。**真实文档端到端（前台）**：基线 PDF《Matrix系统说明书_基础需求文档》29 章 → 80 候选 → 14 模块 / 29 功能 / 37 功能点；目标 DOCX《需求变更说明书V1.1》**71 个实体**，进度日志 **1 → 71 逐行递增**，进度面板**只滚自己**（页面滚动位置不变），**终态后未按 F5 即出结果**（`match-results` + `scope-tree` 自动刷新）；运行留痕 **1 条**（**71 次调用 / 184953ms**）。**三按钮**：`match-more-btn` 零命中，`match-create-btn` / `match-export-btn` / `match-run-log-btn` 平铺。**前端**：`npm run build` 零 TS 报错；`npm run lint` **33 warnings / 0 errors = 基线**（零新增）。**红线自检**：R2 / R3 / R10 / R13 / R14 通过 | 2026-12-13 |
+| T246 | ① `alembic upgrade head`（测试库 + 干净库）② `pytest tests\baselines\test_new_drafts_adopt_by_name.py -v` ③ `pytest tests\incremental\test_matcher_guards.py -v` ④ 真实文档前台 4 条路径 ⑤ 后端全量回归 | **迁移**：`0038` 两列（`incremental_match_results.target_module_name` / `baseline_new_drafts.parent_module_name`），`alembic heads` = **`0038`**；测试库未升级时首轮报 `Unknown column 'parent_module_name'`（**环境问题，非代码缺陷**），补跑后转绿。**按模块名采纳 11 条用例**：新模块自动建（`source_type='document_derived'`）/ 同名复用（模块数不增）/ 空白归一 / 归档拒 400 / 重名冲突且无孤儿模块 / 父级缺失 400 / 空白模块名 400 / 审计区分新建与复用 / 草稿带名 / 草稿留空。**护栏 +6 条**：`target_module_name` 保留 / 缺失为 None / 显式 null / 空白归一 / `changed` 类忽略 / 超长丢弃。**真实前台 4 条路径全过**：新模块自动建（**id=22394**）、同名复用、归档拒（400）、前端敲入新名新建（**id=22395**）；截图 `.screenshots/T246/01-typed-new-module.png` 可见下拉「前端输入模块-xxx（将新建）」。**既有测试连带更新 2 处**（见偏差 #59）：`test_new_drafts_migration`（23 → **24 列**）、`test_impact_api`（断言集加 `parent_module_name`）。**后端全量**：**tests=2635 failures=1 errors=0 skipped=0**——唯一失败是 09 期存量的 `test_ac_185_timeout_kills_the_child_process`（`git diff --stat -- app/automation/ tests/automation/` 为空，零改动）。**红线自检**：R8 / R14 / R17 通过 | 2026-12-13 |
 
 ---
 
@@ -1082,3 +1211,6 @@ T230（迁移 0037 + 扩 CHECK + 播种模板）
 | 55 | T244 | **旧轨「结清」入口**（`ProjectBaselineManagementTab` 的「增量变更结清」卡片）**保留不动**，但它现在会命中**新链路**的分析记录 | 结清走既有 `impact.settle_round`（**只归档 `incremental_conclusions` + 清除有 `incremental_labels` 映射的标签**）。新链路的固化**同样写 `incremental_labels` 映射**（复用 `apply.write_labels`），所以结清对**新链路固化出去的标签**同样有效——这是**期望行为**，不是 bug。但结清**不归档新链路的匹配结果行**（`incremental_match_results`），已登记为 T245 的议题（spec §9「后续期」表里「新链路的结清」是**阻塞中**项）。**本 Task 不改后端**，只在前端结清卡片的文案里说明作用范围 |
 | 56 | T244 | **`incrementalMeta.tsx` 的旧轨专用映射表随旧组件一并清理**（`TEMPLATE_LABEL` / `GRANULARITY_LABEL` / `STATUS_META` / `SECOND_PASS_STATUS_META` / `CONFLICT_*` / `DISCARD_LABELS` / `IMPACT_*` / `STRENGTH_META` / `NEW_DRAFT_*` 等） | tasks §T244「迁移内容」已写明「旧轨专用的映射表：随旧组件一起清理（**仍在用的保留**）」。保留的是**仍在用的**：`LINK_TYPE_META` / `LINK_SOURCE_META` / `LINK_STATUS_META` / `LINK_AUDIT_ACTION_META` / `linkTypeTag` / `linkSourceTag` / `linkStatusTag`（**12.5 期章节引用图在用**，三个消费方：`ChapterLinkTable` / `ChapterLinkDetailModal`）。**旧组件独有的**映射表零消费方 → 一并删除，避免留下「看起来还在用、实际没人用」的死映射 |
 | 57 | T244 | **顶层 Tab 名从「精准比对」回归「增量分析」**（页面内标题保留「增量分析 · 精准比对」） | **「精准比对」是 T239.3 实现时自己起的名字，规格里从来没定过**（起因是 spec 反复用「基线精准比对」这个术语）。双轨制（旧「增量分析」Tab + 新「精准比对」Tab 并存）只是**过渡期的技术手段**——让旧 e2e 不破、能回滚。过渡期结束、旧轨退役（T244）后，新链路成为**唯一入口**，此时入口名**必须回归「增量分析」**：用户找的入口名字不该因为一次重构就变了。故改 `ProjectDetailPage.tsx` 的 `label`（**唯一一处生产代码改动**）。**页面内标题保留「增量分析 · 精准比对」**——既说明「入口没变」，又点明现在的核心能力（行级比对 / 图扩散 / 防呆匹配）。「精准比对」作为**特性词**继续保留（CSV 文件名 `精准比对-分析{id}.csv`、`api/index.ts` 与 `matchMeta.ts` 的代码注释、spec 的能力描述）。**连带改判据**：T244 写的两条「唯一入口」断言原本断言「旧『增量分析』Tab **不存在**」，改名后**语义反了**——「增量分析」现在是唯一入口，应**存在且只有 1 个**，两条断言的判据与文案一并翻转（`test_match_analysis_ui.py` / `test_match_solidify_ui.py`）。**7 个 e2e 文件**的 Tab 名清单 / 定位器同步从「精准比对」改回「增量分析」（`test_tabs_ui` / `test_t116_closing_ui` / `test_t123_closing_ui` / `incremental_helpers.open_match_panel` / `test_incremental_legacy_migrated_ui`（3 处）/ `test_process_baseline_ui` 与 `test_automation_ui` 的**注释**）。**后端零改动**。**⚠ 改动文件数 13 > 5 红线**：1 个生产文件（`ProjectDetailPage.tsx`）+ 9 个 e2e 文件（`test_tabs_ui` / `test_t116_closing_ui` / `test_t123_closing_ui` / `incremental_helpers` / `test_incremental_legacy_migrated_ui` / `test_match_analysis_ui` / `test_match_solidify_ui` / `test_process_baseline_ui` / `test_automation_ui`）+ 3 个文档（`tasks.md` / `PROGRESS.md` / `README.md`）。**按用户明确要求「一个独立 commit」未拆分**——这是一次**单一语义的改名传播**（1 处生产常量 + 其下游断言/文档），拆开反而会让「e2e 断言指向旧名 → 测试变红」的中间提交存在 |
+| 58 | T245 / T246 | **两个 Task 合并为一个代码提交**，改动 **23 个文件**（+1922 / −92），**超 R12 的 ≤5 红线** | 两者共用 `app/incremental/schemas.py` / `service.py` / `web/src/api/index.ts` / `scripts/check_frontend_contract.py`，且契约脚本的**期望数量（16 端点 / 25 对）必须一次改到位**——按 Task 拆 hunk 会产出「前端引用了后端还没有的字段」「契约脚本期望数与实际数对不上」的中间提交（编译/脚本必红）。经用户确认走**一个独立提交**，文档仍按 T245 / T246 分别记录 |
+| 59 | T246 | **既有测试连带改动 2 处**（R5「既有测试零改动」的例外）：`tests/baselines/test_new_drafts_migration.py`（`EXPECTED_COLUMNS` 加 `parent_module_name`，**23 → 24 列**，测试名同步改）、`tests/incremental/test_impact_api.py`（草稿列表断言集加 `parent_module_name`） | 加列必然改变「列集合严格相等」与「响应字段集」两类断言——**这两条转红正是想要的效果**（提醒同步 spec §4.1）。改法是**跟着事实更新期望值**，不是放宽断言：`test_new_drafts_migration` 仍保持**严格集合相等**，没有退化成子集口径 |
+| 60 | T246 | **模型给的超长模块名在 `matcher._as_module_name` 里丢弃（→ `None`）**，不截断到 128 字；**用户手输的超长模块名在采纳时直接 400** | 两种处理语义不同：模型侧**宁可留空**（截断会产生「名字对不上」的模块，如两个不同长名被截成同一串），用户侧**必须报错**（他明确输入了东西，静默丢字符等于骗人）。上限统一取 `baselines/constants.MODULE_NAME_MAX_LENGTH = 128`，与 `baseline_modules.name VARCHAR(128)` 对齐 |

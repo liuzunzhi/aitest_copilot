@@ -4,7 +4,7 @@
 > 整体方案（V2.0，含终局 UI 线框图）：`.trae/documents/15-incremental-analysis-refactor.md`。
 > 执行期铁律见 `specs/验证约定.md`（不重复展开）。
 >
-> 当前迁移 head：**0036**；本期迁移号：**0037**；任务号：**T229 ~ T244**；AC：**AC-368 ~ AC-398**。
+> 当前迁移 head：**`0038`**（本期两个迁移：`0037` / `0038`）；任务号：**T229 ~ T246**（T245 / T246 收官后追加）；AC：**AC-368 ~ AC-398**（T245 / T246 不新增 AC）。
 >
 > **修订记录**：2026-12-11 第二版。依据评审意见修订——C2 架构（不新建分析表）、`llm_run_logs` CHECK 扩宽、`MockProvider` 加分支、`scope-run` 异步化、旧页面兼容补丁、契约脚本并入本期。
 
@@ -17,7 +17,7 @@
 | # | 用户的问题 | 正面回答 |
 |---|---|---|
 | 1 | 「只是 2 个 tab 拼在一起」 | 是的，而且**拼完更糟**：14 期 D3 把双 Tab 拍平成单 Tab，于是"一屏看全"变成"一屏看八件事"。本期**不修旧的布局**，而是**建一条新链路 + 一个新页面**（双轨制），旧页面原样保留到 T244 单独退役。 |
-| 2 | 「解决页面臃肿」 | 新页面只有**三层**：顶部按钮链（全局观感）+ 左侧可勾选章节树（输入范围）+ 右侧三大 Tab（结果区）。8 块平铺 → 1 主表 + 2 个辅助 Tab；5 处提示 → **1 条**；第二遍 / 产出从正文平铺 → 收进 `⋯ 更多`。 |
+| 2 | 「解决页面臃肿」 | 新页面只有**三层**：顶部按钮链（全局观感）+ 左侧可勾选章节树（输入范围）+ 右侧三大 Tab（结果区）。8 块平铺 → 1 主表 + 2 个辅助 Tab；5 处提示 → **1 条**；第二遍 / 产出**不进新页面**（旧轨能力只留在旧页面，T244 后随旧轨一起下线）。**`⋯ 更多` 下拉在 T245 已删除**——导出 / 运行留痕改成顶部三按钮平铺。 |
 | 3 | 「基线精准比对」 | 旧链路的 diff 只回答"这章变没变"（**hash 级**）。新链路做**行级 hunks**：用基线实体自带的 `source_version_id` + `source_chapter_id` 定位"基线侧旧章节正文"，与目标侧正文做**行级比对**，结果进详情抽屉②「变更前后对比」。**超 2000 字降级为段落截取比对**（见 §5.2）。 |
 | 4 | 「图扩散」 | 旧链路只有**向下游**（`from → to`）。新链路加**上游**（反向）：根章被谁引用 → 谁需要回归。上游**硬限 1~2 跳**（默认 1 跳）+ **四道防爆炸闸**（见 §5.1）。 |
 | 5 | 「防呆匹配」 | 旧链路的防呆是**通用兜底**（`relation=none` / 否定式理由 / 引文对不上）。新链路加**业务匹配规则**：L1 模型语义（「测试基线匹配助手」规范）+ L2 代码护栏（9 条确定性规则，判定顺序固定）。 |
@@ -213,7 +213,7 @@ def build_reverse_adjacency(edges, config) -> dict[int, list[WalkEdge]]:
 |---|---|---|
 | **后端** | **零改动**。`GET /analyses` 不加过滤参数、不改查询、不改响应 | 零 |
 | **前端旧组件** | `ProjectIncrementalTab.tsx` 拉列表后**过滤掉** `template_name === '增量分析·匹配助手·防呆'` 的记录 | **1 行** |
-| **契约脚本** | `EXPECTED_ENDPOINTS` / `EXPECTED_PAIRS` 要扩（T243）——因为前端新增了 5 个匹配相关 API 调用 | 脚本改动 |
+| **契约脚本** | `EXPECTED_ENDPOINTS` / `EXPECTED_PAIRS` 要扩（T243 / T245）——因为前端新增了匹配相关 API 调用（T245 又加了 `run-logs`） | 脚本改动 |
 
 **为什么按 `template_name` 而不是 `template_id`**：`AnalysisOut.template_name` 是**名称**（[schemas.py](file:///d:/aitest_copilot/app/incremental/schemas.py#L70-L71)），id 是自增的、迁移播种顺序一变就错。**名称是稳定契约**。
 
@@ -283,7 +283,7 @@ MATCH_DEFAULT_RESPONSE = json.dumps(
 
 ## 3. 文件清单与改动量
 
-### 3.1 后端（9 新建 + 6 改）
+### 3.1 后端（10 新建 + 10 改）
 
 | 文件 | 动作 | 说明 |
 |---|---|---|
@@ -291,6 +291,7 @@ MATCH_DEFAULT_RESPONSE = json.dumps(
 | `app/models/llm.py` | **改** | `RUN_LOG_TASK_TYPES` **只加** `incremental_match`（既有 6 个值不动） |
 | `app/llm/mock.py` | **改** | **只加** `[MATCH_SYSTEM]` 分支（既有 6 个分支不动） |
 | `migrations/versions/0037_incremental_match_results.py` | **新建** | 1 张新表 + `incremental_analyses.root_chapter_ids` + **扩 `llm_run_logs` CHECK** + 播种匹配模板 |
+| `migrations/versions/0038_match_target_module_name.py` | **新建**（T246） | `incremental_match_results.target_module_name` + `baseline_new_drafts.parent_module_name`（两列，可空，无外键） |
 | `app/incremental/anchor.py` | **新建** | 锚定生效基线：基线实体集合 + 其旧章节正文定位 |
 | `app/incremental/text_diff.py` | **新建** | 行级 hunks + 2000 字降级 |
 | `app/incremental/match_config.py` | **新建** | 3 个新配置键 + 读侧兜底 + `_clamp_upstream_hops` |
@@ -298,11 +299,11 @@ MATCH_DEFAULT_RESPONSE = json.dumps(
 | `app/incremental/match_prompt.py` | **新建** | Prompt 装配（固定顺序）+ L2 词表 |
 | `app/incremental/match_context.py` | **新建** | 需求侧实体抽取 + 候选基线清单装配 |
 | `app/incremental/matcher.py` | **新建** | 候选装配 + 逐实体调用 + 解析 + L2 护栏 + 三分类 |
-| `app/incremental/match_router.py` | **新建** | 7 个新端点 |
+| `app/incremental/match_router.py` | **新建** | 8 个新端点（T245 增至 8：多一个 `run-logs`） |
 | `app/incremental/service.py` | **改** | 加 `create_match_analysis` + `run_scope_match`（既有函数零改动） |
 | `app/incremental/schemas.py` | **改** | 加新 Pydantic 模型（既有模型零改动） |
 
-### 3.2 前端（7 新建 + 3 改）
+### 3.2 前端（9 新建 + 3 改）
 
 | 文件 | 动作 | 说明 |
 |---|---|---|
@@ -312,12 +313,14 @@ MATCH_DEFAULT_RESPONSE = json.dumps(
 | `web/src/pages/MatchNewDraftPanel.tsx` | **新建** | Tab ② |
 | `web/src/pages/MatchDiscardedPanel.tsx` | **新建** | Tab ③ |
 | `web/src/pages/MatchTraceDrawer.tsx` | **新建** | 详情抽屉四段 |
+| `web/src/pages/MatchProgressLog.tsx` | **新建**（T245） | 实时滚动进度面板（只滚自己，不抢页面滚动） |
+| `web/src/pages/MatchRunLogDrawer.tsx` | **新建**（T245） | 运行留痕抽屉（读 `run-logs`） |
 | `web/src/pages/matchMeta.ts` | **新建** | 纯函数（标签映射 / 理由折叠 / CSV / 树聚合） |
-| `web/src/api/index.ts` | **改** | 加 5 个新 API 函数 + 新 TS 接口（**既有接口与函数零改动**；Tab ② 的草稿相关函数**已存在**，直接复用） |
+| `web/src/api/index.ts` | **改** | 加 6 个新 API 函数（含 T245 的 `fetchMatchRunLogs`）+ 新 TS 接口（**既有接口与函数零改动**；Tab ② 的草稿相关函数**已存在**，直接复用） |
 | `web/src/pages/ProjectDetailPage.tsx` | **改** | 并列新增一个 Tab（既有 Tab 零改动） |
 | `web/src/pages/ProjectIncrementalTab.tsx` | **改** | **兼容补丁：过滤新链路记录（1 行）**（§2.8） |
 
-### 3.3 测试（8 新建 + 1 改）
+### 3.3 测试（10 新建 + 3 改）
 
 | 文件 | 覆盖 |
 |---|---|
@@ -329,7 +332,9 @@ MATCH_DEFAULT_RESPONSE = json.dumps(
 | `tests/incremental/test_match_api.py` | AC-374 / AC-388 / AC-389 / AC-390 / AC-392 / AC-393 |
 | `tests/e2e/test_match_analysis_ui.py` | AC-368 ~ AC-371 / AC-394 ~ AC-397 |
 | `tests/e2e/test_match_solidify_ui.py` | 固化的 UI 全链路 + 409 冲突 |
-| `scripts/check_frontend_contract.py` | **改**：`EXPECTED_ENDPOINTS`（10 → **15**，新增链路的 5 个分析端点；建记录端点与草稿端点不在前端跟踪范围内）+ `PAIRS` 加新 schema（T243） |
+| `tests/incremental/test_match_run_logs_api.py` | **T245**：`run-logs` 端点（归属过滤 / 空列表 200 / 分页 / 权限 / 无密钥泄露） |
+| `tests/baselines/test_new_drafts_adopt_by_name.py` | **T246**：按模块名采纳（新建 / 同名复用 / 归档拒 / 空白归一 / 审计留痕） |
+| `scripts/check_frontend_contract.py` | **改**：`EXPECTED_ENDPOINTS`（10 → **16**）+ `EXPECTED_PAIRS`（15 → **25**）+ `PAIRS` 加新 schema（T243 / T245） |
 
 ---
 

@@ -5,7 +5,7 @@
 > 上游：05 增量分析 → 12.10 匹配修复 → 13 波及分析 → 13.5 波及 UX → 14 章节引用图与扩散统一重构。
 > 本文是**待 review 的规格**，**未写任何业务代码**。评审通过后才拆任务落地。
 >
-> **配套**：`plan.md`（技术裁决 + 降级方案）、`tasks.md`（T229 ~ T244）。
+> **配套**：`plan.md`（技术裁决 + 降级方案）、`tasks.md`（T229 ~ T246）。
 >
 > **修订记录**：2026-12-11 第二版。依据评审意见修订了 4 个阻断级缺口与 14 个应修级问题——
 > ① **C2 架构**（新链路仍用 `incremental_analyses`，不新建表，保住「零新建写路径」）；
@@ -14,6 +14,8 @@
 > ④ `scope-run` 改**异步 + 进度轮询**（复用 12.9 期 `app/common/progress.py`）；
 > ⑤ 主表只含 `changed`/`affected`；⑥ 409 整批回滚；⑦ 唯一键去掉 `root_chapter_id`；
 > ⑧ 访客整块不渲染；⑨ stats 加 `match_` 前缀；⑩ 配置键独立成 `match_config.py`；等等。
+>
+> **补记（2026-12-13，收官后追加）**：T229~T244 收官后，用户真实文档体验又提两批修复，登记为 **T245**（运行留痕补全 + 三按钮平铺 + 异步进度做实 + 左树独立滚动）与 **T246**（新增实体「按模块名采纳」）。本文同步补齐：迁移 `0038`（§4.1 / §4.5）、`run-logs` 端点口径（§5.6）、「按模块名采纳」业务规则（§5.7）、按钮链与契约数字（§6.3 / §7.1）。**AC 编号不新增**（验收并入 T245 / T246 的验收要点）。
 
 ---
 
@@ -24,8 +26,8 @@
 | **本期做什么** | 建一条**全新的增量分析链路**：用户勾选章节 → 锚定生效基线做**行级文本 Diff** → 以勾选章节为根做**图谱双向扩散** → 调大模型做**防呆匹配** → 产出「新增 / 变更 / 受影响」三类 → 用户**确认后固化到基线**；配套一个**三层布局**的新页面（顶部按钮链 + 左侧可勾选章节树 + 右侧三大 Tab） |
 | **病根** | ① 页面**臃肿**：一个抽屉里纵向平铺 8 块互不相干的内容；② 结果**没有统一主表**：变更/受影响在实体表、新增在草稿面板、局部结论在第三张表；③ 判定**不可信**：只有模型一句话，没有"基线原文 vs 文档新文"的可比对证据；④ **只读不写**：分析完还要跑第二遍裁决 + 点应用产出，链路长且概念多 |
 | **架构裁决（C2）** | 新链路**仍用既有 `incremental_analyses` 表**（**不新建表**）。新增端点 `POST /match-analyses` **只建记录、不跑第一遍**，`template_id` 指向专属模板。**理由**：`incremental_labels.analysis_id` 与 `baseline_new_drafts.analysis_id` 都有外键指向 `incremental_analyses.id`——另建表会让 `apply.write_labels` / `adopt_draft` 全部撞外键，**"零新建写路径"与"表隔离"不可兼得**（详见 §1.4） |
-| **后端接口改不改** | **改（纯新增）**：**新增 7 个端点**（1 建记录 + 5 分析 + 1 固化），另**复用 1 个既有端点**（草稿采纳）→ 前端共接 8 个。既有 22 个增量端点**零改动** |
-| **表结构改不改** | **改**：新增 `0037` 迁移——① 建 1 张新表 `incremental_match_results`；② `incremental_analyses` 加 1 列 `root_chapter_ids`；③ **扩 `llm_run_logs.task_type` 的 CHECK**（加 `incremental_match`）；④ 播种匹配模板 |
+| **后端接口改不改** | **改（纯新增）**：**新增 8 个端点**（1 建记录 + 5 分析 + 1 固化 + 1 运行留痕），另**复用 1 个既有端点**（草稿采纳）→ 前端共接 9 个。既有 22 个增量端点**零改动** |
+| **表结构改不改** | **改**：两个迁移——`0037`：① 建 1 张新表 `incremental_match_results`；② `incremental_analyses` 加 1 列 `root_chapter_ids`；③ **扩 `llm_run_logs.task_type` 的 CHECK**（加 `incremental_match`）；④ 播种匹配模板。`0038`：① `incremental_match_results` 加 `target_module_name`；② `baseline_new_drafts` 加 `parent_module_name`（均为 T246 的「按模块名采纳」） |
 | **既有代码动不动** | 既有 4 张增量结果表**零改动**；旧前端组件**仅一处兼容补丁**（过滤新链路记录，见 §5.4）；`graph_walk` 既有向下遍历语义**零改动**；`app/llm/mock.py` 与 `app/models/llm.py` **只加不改**（见 §2.2 第 16、17 条） |
 | **写路径动不动** | **零新建写路径**：主表【应用变更】复用 `apply.write_labels`；Tab ②【采纳并写入基线】复用 `new_drafts.adopt_draft`。**既有 `errors.py` 零改动**（409 复用 `DuplicateLabel`） |
 | **同步还是异步** | **异步**：`scope-run` 立即返回 `task_id`，后台线程跑匹配，前端轮询进度（复用 12.9 期 `app/common/progress.py`，**零新增基础设施**） |
@@ -33,8 +35,8 @@
 | **两个固化按钮** | **绝对不合并**：一个改已有实体状态、一个建全新实体，底层逻辑完全不同（§3.4） |
 | **核心防御机制** | ① **上游扩散硬限 1~2 跳**（默认 1 跳）+ 四道防爆炸闸；② **Diff 超 2000 字降级为段落截取比对**（严禁强算字符级差异） |
 | **AC 编号** | **AC-368 ~ AC-398**（14 期最后一号 AC-367） |
-| **任务号** | **T229 ~ T244**（14 期收尾是 T228） |
-| **迁移号** | **0037**（当前 head `0036`） |
+| **任务号** | **T229 ~ T246**（14 期收尾是 T228；T245 / T246 为收官后追加） |
+| **迁移号** | **`0037` + `0038`**（本期开始前 head `0036`，收官后 head **`0038`**） |
 | **裁决状态** | **九项已由用户于 2026-12-11 拍板定稿**（见 §3.0）。执行期不得再征询 |
 
 ---
@@ -160,6 +162,9 @@
 | 19 | 详情抽屉四段 | 同上 | 判定摘要 / 证据（diff）/ 上下文 / 传导链路 |
 | 20 | 「未命中与丢弃」Tab | 同上 | 可解释性 |
 | 21 | **旧页面兼容补丁** | `web/src/pages/ProjectIncrementalTab.tsx` | 过滤新链路记录（§5.4） |
+| 22 | **运行留痕读端点 + 抽屉**（T245） | `app/incremental/match_router.py` / `service.py` / `schemas.py` + 新建 `web/src/pages/MatchRunLogDrawer.tsx` | `GET /analyses/{id}/run-logs`：查 `llm_run_logs`（**模型调用留痕**，不是用户审计），成员只读分页（§5.6） |
+| 23 | **实时进度面板 + 三按钮平铺 + 左树独立滚动**（T245） | 新建 `web/src/pages/MatchProgressLog.tsx` + 改 `MatchAnalysisPanel.tsx` / `MatchChapterTree.tsx` | 进度终态**延后到事务提交之后**写入；结果自动重试拉取（不按 F5）；`⋯ 更多` 下拉删除（§6.3） |
+| 24 | **新增实体「按模块名采纳」**（T246） | 迁移 `0038` + `app/incremental/matcher.py` / `match_prompt.py` / `app/baselines/new_drafts.py` / `impact_router.py` + `web/src/pages/MatchNewDraftPanel.tsx` | 模型可给 `target_module_name`；采纳时**同名复用 / 不存在自动新建 / 已归档拒 400**（§5.7） |
 
 ### 2.2 本期不做（红线，违反即返工）
 
@@ -197,7 +202,7 @@
 | 04 期草稿体系 | `baseline_new_drafts` 表结构与 `adopt_draft` **零改动**；新链路只往既有表写草稿行 |
 | 04 期引用解析器 | `app/baselines/references.py` **零改动**——它探测 `incremental_analyses` 表存在才查，新链路记录**自动被识别为"分析引用"**（这是期望行为：基线快照被新链路引用时不能删） |
 | 既有 testid | 旧组件的 testid **一个都不删**（旧轨仍在用）；新组件**另起** testid 命名空间 |
-| 契约脚本 | `scripts/check_frontend_contract.py` 的 `EXPECTED_ENDPOINTS`（10）与 `EXPECTED_PAIRS`（15）**本期要扩**（T243）——新链路端点必须进检查范围，否则前后端字段不一致不会被发现 |
+| 契约脚本 | `scripts/check_frontend_contract.py` 的 `EXPECTED_ENDPOINTS`（10 → **16**）与 `EXPECTED_PAIRS`（15 → **25**）**本期要扩**（T243 / T245）——新链路端点必须进检查范围，否则前后端字段不一致不会被发现 |
 
 ---
 
@@ -429,6 +434,7 @@ entity_type       VARCHAR(16)   function | feature_point
 entity_name       VARCHAR(255)  需求侧实体名（新增行即新实体名）
 matched_target_type VARCHAR(16)  NULL（新增时为空）
 matched_target_id BIGINT        NULL
+target_module_name VARCHAR(128) NULL（T246 · 迁移 0038）新增类应归属的模块名；**模型在基线里找不到对应模块时留空**，交给用户填，不许硬凑旧模块
 category          VARCHAR(16)   new | changed | affected
 impact_level      VARCHAR(16)   none | low | medium | high
 confidence        DECIMAL(3,2)
@@ -461,6 +467,8 @@ created_at        DATETIME(3)
 
 **`draft_id` 不建外键**（与 `baseline_new_drafts` 里三个溯源列的既有做法一致——它们只是溯源快照，建外键会让「删文档版本」被草稿行挡住）。
 
+**`target_module_name` 是「建议」不是「约束」**（T246）：它只对 `category='new'` 的行有意义（`changed` / `affected` 恒为 `NULL`）。它表达的是「模型认为这条新功能应该挂到哪个模块」，**可能是一个基线里根本不存在的模块名**——那正是要采集的信息。真正落到 `baseline_modules` 的动作发生在**采纳时**（§5.7），且**必须由用户确认**（前端下拉里标「将新建」）。
+
 **迁移必须显式给中文注释**（`specs/验证约定.md` §3.6 铁律一）。
 
 ### 4.2 `incremental_analyses` 新增列
@@ -485,13 +493,30 @@ created_at        DATETIME(3)
 
 ### 4.4 既有表零改动
 
-`incremental_conclusions` / `incremental_decisions` / `incremental_conflicts` / `incremental_labels` / `baseline_new_drafts` / `baseline_labels` / `baseline_functions` / `baseline_feature_points` / `llm_run_logs`（**除 CHECK 扩宽外**）**全部零改动**。
+`incremental_conclusions` / `incremental_decisions` / `incremental_conflicts` / `incremental_labels` / `baseline_new_drafts`（**T246 例外：加 `parent_module_name` 一列**，见 §4.5）/ `baseline_labels` / `baseline_functions` / `baseline_feature_points` / `llm_run_logs`（**除 CHECK 扩宽外**）**全部零改动**。
+
+### 4.5 迁移 `0038`：T246 的两列
+
+```
+incremental_match_results.target_module_name VARCHAR(128) NULL
+baseline_new_drafts.parent_module_name        VARCHAR(128) NULL
+```
+
+| 列 | 谁写 | 用途 |
+|---|---|---|
+| `incremental_match_results.target_module_name` | 匹配引擎（`matcher.evaluate_entity`） | 新增类结果的「应归属模块名」建议；`changed` / `affected` 恒空 |
+| `baseline_new_drafts.parent_module_name` | `materialize_new_drafts`（结果行 → 草稿） | 把上述建议带进草稿，供 Tab ② 的「所属模块」下拉预置（用户可改、可清空） |
+
+- 两列都是 **NULL 可空**，长度上限 `128` 与 `baseline_modules.name VARCHAR(128)` 对齐（单一出处 `app/baselines/constants.py: MODULE_NAME_MAX_LENGTH`）。
+- **不建外键**：`target_module_name` 可能是基线里尚不存在的模块名，建外键会让「采集建议」这件事物理不可能；`parent_module_name` 同理（草稿阶段只是待确认的建议）。
+- downgrade 删两列（MySQL 直接 `DROP COLUMN`，无 CHECK / 索引牵连）。
+- 中文注释必写（`验证约定` §3.6 铁律一）。
 
 ---
 
 ## 5. 后端接口
 
-**新增 7 个端点，既有 22 个零改动。** 全部挂在新文件 `app/incremental/match_router.py`（前缀 `/api/projects/{project_id}/incremental`）。
+**新增 8 个端点，既有 22 个零改动。** 全部挂在新文件 `app/incremental/match_router.py`（前缀 `/api/projects/{project_id}/incremental`）。
 
 | # | 端点 | 方法 | 权限 | 改什么 |
 |---|---|---|---|---|
@@ -502,9 +527,10 @@ created_at        DATETIME(3)
 | 5 | `/analyses/{analysis_id}/match-results/{result_id}` | GET | 成员 | 单条详情（含完整 `reasons` / `diff_excerpt` / `graph_path`） |
 | 6 | `/analyses/{analysis_id}/scope-tree` | GET | 成员 | 章节树 + 每章的类别聚合 + 扩散徽标；响应带 `low_confidence_threshold` |
 | 7 | `/analyses/{analysis_id}/match-results/apply` | POST | 成员 | **【应用变更】**：对勾选行写 `changed` / `affected` 标签（复用 `write_labels`） |
-| 8 | `/new-drafts/{draft_id}/adopt`（**既有端点复用**，非新增） | POST | 成员 | **【采纳并写入基线】**（复用 `adopt_draft`） |
+| 8 | `/analyses/{analysis_id}/run-logs` | GET | 成员 | **运行留痕**（T245）：查 `llm_run_logs`（`task_type='incremental_match'`），按 id 倒序分页；响应 `MatchRunLogPageOut`（§5.6） |
+| 9 | `/new-drafts/{draft_id}/adopt`（**既有端点复用**，非新增） | POST | 成员 | **【采纳并写入基线】**（复用 `adopt_draft`；T246 起可传 `parent_module_name`，见 §5.7） |
 
-> **端点 8 是复用既有端点**（[impact_router.py](file:///d:/aitest_copilot/app/incremental/impact_router.py#L386-L417) 已有），**不新建**。因此**真正新增的是 7 个端点**，加上复用的 1 个 = 前端共接 8 个。
+> **端点 9 是复用既有端点**（[impact_router.py](file:///d:/aitest_copilot/app/incremental/impact_router.py#L386-L417) 已有），**不新建**。因此**真正新增的是 8 个端点**（含 T245 的 `run-logs`），加上复用的 1 个 = 前端共接 9 个。
 >
 > **Tab ② 的草稿列表也复用既有端点** `GET /analyses/{id}/new-drafts?status=pending`（P1-2 裁决）——它**本来就支持 `analysis_id` 过滤**（[new_drafts.py](file:///d:/aitest_copilot/app/baselines/new_drafts.py#L107-L115)），**零新增**；前端 `fetchNewDrafts` / `adoptNewDraft` / `updateNewDraft` 也**已存在**（[api/index.ts](file:///d:/aitest_copilot/web/src/api/index.ts#L1999-L2062)），直接复用。
 
@@ -597,6 +623,42 @@ created_at        DATETIME(3)
 | `match_graph_snapshot_missing` | 图快照是否缺失 |
 | `match_roots` | 分析根章节 id 列表 |
 
+### 5.6 端点 8（`run-logs`）的口径（T245）
+
+| 项 | 口径 |
+|---|---|
+| 数据源 | **`llm_run_logs`**（`task_type='incremental_match'`）——**不是 `audit_logs`** |
+| 回答的问题 | 「这轮匹配**调了几次模型**、耗时多久、有没有失败」；`audit_logs` 回答的是「谁在何时做了什么操作」，两者互不替代 |
+| 一条 = | **一次匹配任务**（不是一次 HTTP 调用）；`call_count` 是任务内的模型调用次数（如 71 个实体 → `call_count=71`） |
+| 字段 | `id` / `task_type` / `provider_name` / `model` / `template_version` / `call_count` / `latency_ms` / `status` / `error_code` / `error_message` / `created_at` |
+| 排序 / 分页 | 按 `id` **倒序**；`page ≥ 1`、`page_size` 1~100（默认 20）；信封 `{items, total, page, page_size}` |
+| 归属校验 | 先 `load_analysis` 校验分析归属本项目 → 跨项目 **404** |
+| 空列表 | **200 + 空 `items`**（不是 404） |
+| 权限 | 成员只读（`ensure_readable`）；非成员 403 |
+| **不返回** | Prompt 正文 / 模型原文 / token 金额——`llm_run_logs` 表里没有，也不该有（`audit_logs` 才有「谁做了什么」） |
+
+> **为什么不做成「实时日志流」**：实时进度由 `scope-progress`（端点 3）承担，`run-logs` 是**事后留痕**。两者数据源不同、生命周期不同，**不合并**。
+
+### 5.7 端点 9（采纳）的 `parent_module_name` 口径（T246）
+
+**背景（阻断级缺陷）**：Tab ② 的「所属模块」原来只能从**基线已有模块**里选——全新模块里的新功能、或模型没映射到已有模块时，**用户根本没法选**，采纳被硬卡住。
+
+**请求体新增字段**（`NewDraftAdoptIn`）：`parent_module_name: str | None = None`，与既有 `parent_id` 并存，**`parent_id` 优先**。
+
+| 入参 / 状态 | 后端行为（`new_drafts._resolve_or_create_module`） |
+|---|---|
+| `parent_id` 有值 | 走原逻辑（父级存在 + 类型匹配），**零改动** |
+| `parent_id` 空、`parent_module_name` 有值 → **同名活跃**模块存在 | **复用**该模块（不新建） |
+| `parent_id` 空、`parent_module_name` 有值 → **无同名**模块 | **自动新建** `baseline_modules`（`source_type='document_derived'`）后再挂载 |
+| 同名模块**已归档** | **400 `ADOPT_TARGET_INVALID`**——不新建，避免出现两个同名模块 |
+| 两者都空（`entity_type='function'`） | **400 `ADOPT_TARGET_INVALID`**（原逻辑不变） |
+| 模块名空白 / 超过 128 字 | **400 `ADOPT_TARGET_INVALID`**（上限与 `baseline_modules.name VARCHAR(128)` 对齐） |
+
+- **归一化**：连续空白压成单空格、首尾去空白（`" ".join(name.split())`）。
+- **审计可区分「复用」与「新建」**：`after_data` 带 `parent_module_id` / `created_module_id` / `created_module_name`。
+- **模型侧的初始判断**：新增类结果多一个 `target_module_name`；**模型在基线里找不到对应模块时必须给 `null`**，草稿的「所属模块」留空交给用户填，**不许硬凑旧模块**。
+- **前端**：下拉支持直接敲入模块名，候选里把「不存在于基线的名字」标成「（将新建）」，同名只列一次（已有模块优先）。
+
 ---
 
 ## 6. 前端
@@ -611,6 +673,8 @@ created_at        DATETIME(3)
 | `MatchNewDraftPanel` | **新建** `web/src/pages/MatchNewDraftPanel.tsx` | Tab ② 新增实体队列（【采纳并写入基线 (N)】） |
 | `MatchDiscardedPanel` | **新建** `web/src/pages/MatchDiscardedPanel.tsx` | Tab ③ 未命中与丢弃明细 |
 | `MatchTraceDrawer` | **新建** `web/src/pages/MatchTraceDrawer.tsx` | 详情抽屉四段（摘要 / 证据 / 上下文 / 链路） |
+| `MatchProgressLog` | **新建** `web/src/pages/MatchProgressLog.tsx`（T245） | 实时滚动进度面板：第 N/M 个实体 + 逐行日志，**只滚自己**（绝不 `scrollIntoView` 抢页面滚动）；`initializing` 时显示「正在初始化任务，进度稍后出现…」 |
+| `MatchRunLogDrawer` | **新建** `web/src/pages/MatchRunLogDrawer.tsx`（T245） | 运行留痕抽屉（读端点 8）：任务类型 / 模型配置 / 调用次数 / 耗时 / 状态 / 错误 |
 | 纯函数 | **新建** `web/src/pages/matchMeta.ts` | 标签映射、理由折叠、CSV 导出、章节树聚合 |
 | **兼容补丁** | **改** `web/src/pages/ProjectIncrementalTab.tsx` | **只加一行过滤**（§5.4） |
 
@@ -651,7 +715,7 @@ created_at        DATETIME(3)
 | 顶部提示条 | "本次锚定基线 **v1.4** · 文档 **V3**。实体的**新增 / 变更 / 受影响**由大模型按「防呆匹配规则」判定；置信度 < {threshold} 的行标为待人工确认，不会自动写入基线标签。" |
 | 树旁说明 | "章节上的类别是**派生展示**（来自该章节下的基线实体），不能直接改；要改请到基线管理打标，或在结果表勾选后点【应用变更】。" |
 | 409 报错提示 | "该实体在同一基线版本下已有同类型标签，本批未写入任何标签，请先到基线管理清除后重试。" |
-| `⋯ 更多` | **只放**：导出 CSV / 查看运行留痕 / 结清本轮变更（**不放**旧轨的【触发第二遍】/【应用产出】——P1-3 裁决，它们对新链路记录不适用） |
+| 顶部按钮链 | **三个按钮平铺**：【开始分析】/【⬇ 导出 CSV】/【运行留痕】。~~`⋯ 更多` 下拉~~ **已删除**（T245）——下拉把高频动作（导出 / 留痕）藏进二级菜单，属于对「平铺」红线的破坏。**结清**不在本页面：它走基线管理页既有的「增量变更结清」卡片 |
 
 ---
 
@@ -662,7 +726,7 @@ created_at        DATETIME(3)
 | # | 文件 | 改什么 | 为什么必改 |
 |---|---|---|---|
 | 1 | `tests/e2e/test_incremental_ui.py` 等 5 个 e2e 文件 | **零改动**（前端过滤是**渲染层**过滤，接口返回不变，断言不受影响） | — |
-| 2 | `scripts/check_frontend_contract.py` | `EXPECTED_ENDPOINTS`（10 → **15**）+ `PAIRS` 加新 schema 对 | 新端点必须进检查范围（裁决 ⑨） |
+| 2 | `scripts/check_frontend_contract.py` | `EXPECTED_ENDPOINTS`（10 → **16**）+ `EXPECTED_PAIRS`（15 → **25**，含 T245 的 `MatchRunLogOut` / `MatchRunLogPageOut` 两对、`NewDraftOut` 加 `parent_module_name`）+ `PAIRS` 加新 schema 对 | 新端点必须进检查范围（裁决 ⑨） |
 
 > **本期对既有测试的改动只有契约脚本一处**。既有 e2e 全部不破。
 
@@ -789,9 +853,11 @@ created_at        DATETIME(3)
 | 层 | 新建 | 改 | 说明 |
 |---|---|---|---|
 | **后端** | **8** | **5** | 新建：`models/incremental.py` 的新模型、`migrations/0037`、`anchor.py`、`text_diff.py`、`match_prompt.py`、`match_context.py`、`matcher.py`、`match_config.py`、`match_router.py`（**9 项**）；改：`models/incremental.py`、`models/llm.py`、`graph_walk.py`、`service.py`、`schemas.py`、`app/llm/mock.py`（**6 项**） |
-| **前端** | **7** | **3** | 新建 6 个组件 + `matchMeta.ts`；改：`api/index.ts`、`ProjectDetailPage.tsx`、`ProjectIncrementalTab.tsx`（**兼容补丁，1 行过滤**） |
-| **测试** | **8 新建** | **0** | 全部新建，既有测试零改动（契约脚本除外） |
-| **迁移** | **1**（`0037`） | — | 建 1 表 + 加 1 列 + 扩 1 个 CHECK + 播种 1 模板 |
+| **前端** | **9** | **3** | 新建 8 个组件（含 T245 的 `MatchProgressLog` / `MatchRunLogDrawer`）+ `matchMeta.ts`；改：`api/index.ts`、`ProjectDetailPage.tsx`、`ProjectIncrementalTab.tsx`（**兼容补丁，1 行过滤**） |
+| **测试** | **10 新建** | **3 改** | 新建：`test_anchor` / `test_text_diff` / `test_graph_reverse` / `test_match_prompt` / `test_matcher_guards` / `test_match_api` / `test_match_run_logs_api`（T245）/ `test_new_drafts_adopt_by_name`（T246）/ 2 个 e2e；改：`test_impact_api`、`test_new_drafts_migration`、`test_matcher_guards`（追加 6 条护栏用例） |
+| **迁移** | **2**（`0037` / `0038`） | — | `0037`：建 1 表 + 加 1 列 + 扩 1 个 CHECK + 播种 1 模板；`0038`：`incremental_match_results.target_module_name` + `baseline_new_drafts.parent_module_name`（§4.5） |
+
+> **T245 / T246 的追加改动（收官后补记）**：后端 `matcher.py` / `match_prompt.py` / `new_drafts.py` / `impact_router.py` / `service.py` / `schemas.py` / `match_router.py` / `baselines/constants.py` + 两个模型文件；迁移 `0038`；前端 `MatchNewDraftPanel.tsx`（下拉可输入）+ 3 个页面组件（面板 / 进度 / 左树）；契约脚本 16 端点 / 25 对。
 
 > **口径说明**：后端"新建"含 `app/models/incremental.py` 里的新模型类（与该文件的既有 4 个模型零改动并存），"改"含该文件本身——**同一文件在两列都出现**是因为它既要加新模型，又要保证既有模型不动。
 
