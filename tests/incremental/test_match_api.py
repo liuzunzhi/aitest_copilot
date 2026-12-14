@@ -2,7 +2,7 @@
 
 | 断言 | 要点 |
 |---|---|
-| 建记录**不产生任何结论** | `status='succeeded'` 且没跑第一遍 → `incremental_conclusions` 零行 |
+| 建记录**不产生任何结论** | `status='pending'` 且没跑第一遍 → `incremental_conclusions` 零行 |
 | `root_chapter_ids` 存下分析根 | 按用户勾选顺序 |
 | 图快照已绑定 | `target_graph_snapshot_id` 非空（上游 / 下游扩散靠它可复现） |
 | 校验顺序 | 项目 404 → 归档 409 → 角色 403 → 章节 404 → 空章节 400 → 基线快照 400 |
@@ -10,6 +10,9 @@
 
 **校验顺序必须逐条钉住**：顺序错了用户会收到**指不到真因**的错误码
 （比如项目已归档却先报「你不是管理员」）。
+
+**15.5 期 T248 · D6 状态机**：`status` 由「创建即 succeeded」改为 **`pending`**
+（建记录 = 已建、未跑）。只改了 **2 条**断言（见 spec §7.1 #1 / #2）。
 """
 
 import json
@@ -67,7 +70,9 @@ def test_create_match_analysis_succeeds(client: TestClient, db: Session):
 
     assert response.status_code == 201, response.text
     payload = response.json()
-    assert payload["status"] == "succeeded"
+    # **15.5 期 T248 · D6 状态机**：建记录 = **已建、未跑** → `pending`。
+    # 15 期的「创建即 succeeded」被修订（见 spec §2.3 / §7.1 #1）。
+    assert payload["status"] == "pending"
     assert payload["analysis_id"] > 0
     assert payload["baseline_revision_id"] == chain["revision"].id
     assert payload["root_chapter_ids"] == [c.id for c in chain["chapters"]]
@@ -103,7 +108,8 @@ def test_create_match_analysis_binds_graph_snapshot(client: TestClient, db: Sess
     analysis = db.get(IncrementalAnalysis, response.json()["analysis_id"])
     assert analysis is not None
     assert analysis.target_graph_snapshot_id is not None
-    assert analysis.status == "succeeded"
+    # **15.5 期 T248 · D6 状态机**：同 §7.1 #1，建记录 = `pending`。
+    assert analysis.status == "pending"
     assert analysis.root_chapter_ids == [c.id for c in chain["chapters"]]
 
 
