@@ -595,7 +595,7 @@ T258（收尾）依赖以上全部
 | 任务 | 命令 | 真实数字 | 前台截图 / 核对结论 |
 |---|---|---|---|
 | T247 | `npm run build` / `npm run lint` / `pytest tests/e2e/test_match_batch_view_ui.py tests/e2e/test_match_poll_timeout.py -m e2e` / `pytest tests/incremental` / `scripts/check_frontend_contract.py` | build 零报错；lint **33 warnings / 0 errors**（零新增）；新增 e2e **6 passed**；后端 `tests/incremental` **1154 passed / 0 failures**；契约脚本通过（16 / 25 未动） | 截图落 `.screenshots/T247/`（6 张，文件名含 AC 编号）。逐张看了 4 处：① 失败后主表仍 2 行、统计条「实体 2 / 变更 1 / 受影响 1」未归零；② 顶部按钮链末尾出现【刷新结果】，未挤压其他按钮；③ 进度区红条「进度不可用（后台匹配仍在继续…）」在放弃时出现、**刷新成功后消失**；④ 刷新后主表切到本轮新批次（统计条变「新增 3」）。**变异测试三连全红**：改回 180_000 → 常量用例红（实测 180_000 = 3.0 分钟）；去掉 failed 保护 → AC-400 红（实测 10 次多余 scope-tree/match-results）；恢复自动 loadAnalysis → AC-401 红（实测 2 次）。**既有 e2e 3 条红为存量红**（stash 本次改动后同样红）。 |
-| T248 | | | |
+| T248 | `pytest tests/incremental/test_match_batches_api.py` / `pytest tests/incremental` / `pytest`（全量串行）/ `scripts/check_frontend_contract.py` | 新增 12 条全绿；`tests/incremental` **1166 passed / 0 failures**；后端全量 **2647 passed / 1 failed**（唯一红 = `tests/automation/test_runner.py::test_ac_185_timeout_kills_the_child_process`，**单跑即绿**，时间敏感的存量 flaky，与本期无关）；契约脚本通过（端点 16 / 字段组 25 **未动**——前端还没调新端点，锚点在 T258 改 19 / 31） | **拆两个提交**（评审 P2-3）：`8c2b07a` T248.1 只改 2 条既有断言（**刻意置红**，让「为什么改」在历史里独立可见）+ `65537cb` T248.2 状态机 + 端点 + 新用例。**变异测试四连全红**：改回 `succeeded` → AC-404 红（3 条）；去掉 `running` 置位 → AC-405 红（实测 pending）；终态挪到提交**之前** → AC-406 红（事件序 `['status_write','commit',...]`）；去掉模板过滤 → AC-408 红（`total=3`，legacy 批次泄漏）。前端未改动，无需前台验证。 |
 | T249 | | | |
 | T250 | | | |
 | T251 | | | |
@@ -623,3 +623,15 @@ T258（收尾）依赖以上全部
 | 4 | e2e 用例用 `tr.ant-table-row` 数主表行数，**不用 `tbody tr`** | antd 的 `tbody` 里还有测量行（`ant-table-measure-row`）与占位行，统计它们会把行数算错（首次调试时数到 4 行，实际数据行只有 1 行）。 |
 | 5 | e2e 用例**必须等主表数据行渲染完**才能取前置状态（`_wait_main_table_rows`），不能只等 `match-stats` | 统计条来自 `scope-tree`（先落 state）、主表来自 `match-results`（后落 state）——**不是同一批请求**。只等统计条就数行会数到 0 行（假红）。 |
 | 6 | AC-400 的统计条断言比对的是**整条快照**（`{指标名: 数值}` 全量），不是逐个指标 | 逐个指标比对容易写成「碰巧相等」的假断言；整条快照一起比，任何一个数字被清零都会被抓到。且前置状态断言了「实体数 > 0」，避免「前后都 0」的恒真假绿。 |
+
+### T248（后端状态机 + 批次列表）
+
+| # | 偏差 | 为什么 |
+|---|---|---|
+| 1 | **AC-405 / AC-406 的验证方式**由「另一连接读」改为**提交探针 + 事件探针** | AC 字面写的是「另一连接可读到」。但夹具的 `db` 挂在**未提交的外层事务**上，跨连接**看不到**夹具造的数据；用 `session_scope()` 真提交会把数据永久留在库里，造成跨轮脏数据（既有教训：全量回归出现无业务原因的断言失败）。改用探针：① `db.commit` 打桩记录「提交发生过」；② `session_scope` 替换成「复用夹具会话」（`test_match_api.py` 同款）；③ **事件序探针**记录 `['status_write','commit',...]` 的先后——**顺序才是 AC-405/406 的真正判据**（先提交再起线程 / 先提交再写终态），比「另一连接读到」更直接。 |
+| 2 | 新增 `ensure_document_version_in_project` / `ensure_revision_in_project` 两个服务函数，**不复用** `_load_version` / `_load_revision` | `_load_version` 额外要求版本是**生效版本**（非生效 → 400 `NO_ACTIVE_DOCUMENT_VERSION`）；`_load_revision` 额外要求快照**已审核通过**。批次列表查的是**历史批次**——历史批次的版本早就归档、快照可能已被替换成新的 approved。用既有函数会把「查历史」误判成「参数不合法」。**错误码仍按 spec §5 通用口径**：`document_version_id` → 404 `DOCUMENT_NOT_FOUND`；`baseline_revision_id` → 400 `BASELINE_REVISION_REQUIRED`。 |
+| 3 | `_reject_guest` 在 `match_router.py` **另写一份**，不抽到公共模块 | 抽公共函数会动 `app/common/permissions.py`——本期红线 R5 / R6 禁改。与 13 期 `impact_router._reject_guest` 同款（两个模块各一份）。 |
+| 4 | 批次列表的 `active_count` 用**一条 `GROUP BY` 聚合**（按 `analysis_id` 分组），不是逐批次查 | spec §8 性能约束「聚合查询走单条 SQL，不 N+1」。批次数一多，逐批次查会变成 N+1。 |
+| 5 | `prepare_scope_run` 置 `running` 时**清掉**上一轮的 `error_code` / `error_message` | 重跑成功后批次列表里还挂着旧的失败原因，用户会以为「这一轮又挂了」。 |
+| 6 | `_write_match_terminal_status` **写状态失败只记日志**，不抛 | 这一轮的结果已经落库了，不能因为「状态没写上」就把整轮判定为失败（后台线程也不能把异常抛给解释器）。代价：极小概率出现「结果是 succeeded 但状态还停在 running」——已知代价，spec §3.2 已登记（「永久 running」是进程被杀导致的同类代价）。 |
+| 7 | T248.1 与 T248.2 **拆两个提交**，T248.1 刻意置红 | 评审 P2-3：避免「业务没写完先改测试」的审查口实。T248.1 单独提交让「为什么改这条断言」在 git 历史里独立可见。 |
