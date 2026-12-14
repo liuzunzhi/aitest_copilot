@@ -69,6 +69,7 @@ from tests.e2e.support import (
 from tests.e2e.support import (
     count_label_mappings,
     count_labels,
+    mark_analysis_succeeded,
     function_source_method,
     label_source_analysis,
     seed_match_results,
@@ -449,7 +450,13 @@ def test_ac_286_289_incident_scenario_ui(
 
 
 def _seed_changed_row(api, ctx: dict, target_id: int) -> int:
-    """补一条「变更」结果行（主表只收 changed / affected，不补写就点不到固化）。"""
+    """补一条「变更」结果行（主表只收 changed / affected，不补写就点不到固化）。
+
+    **补完结果行必须把分析标成 `succeeded`**（T248 D6 状态机）：结果行是
+    直接 SQL 写的、没跑过 `scope-run`，状态会停在 `pending`。真实世界
+    里结果行只可能来自跑完的轮次——不置终态，「增量变更结清」卡片
+    （只认 `succeeded` / `partial`）会整块不渲染，结清入口点不到。
+    """
     by_title = ctx["by_title"]
     chapter = by_title.get("2.1 账号密码登录") or int(ctx["chapters"][0]["id"])
     row_ids = seed_match_results(
@@ -469,6 +476,7 @@ def _seed_changed_row(api, ctx: dict, target_id: int) -> int:
             }
         ],
     )
+    mark_analysis_succeeded(ctx["analysis_id"])
     return row_ids[0]
 
 

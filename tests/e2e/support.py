@@ -707,6 +707,33 @@ def count_match_results() -> int:
         session.close()
 
 
+def mark_analysis_succeeded(analysis_id: int) -> None:
+    """把一条分析记录标成**跑完了**（`succeeded` + `finished_at`）。
+
+    **为什么造数需要它**：15.5 期 T248 起，建记录是 `pending`（D6 状态机），
+    只有真正跑完 `scope-run` 才会变 `succeeded`。而 e2e 里的结果行是
+    **直接 SQL 补写**的（不跑模型），状态会一直是 `pending`——
+    这跟「有结果行但没跑过」是同一个不真实状态。
+
+    真实世界里**结果行只可能来自跑完的轮次**，所以补完结果行就把状态
+    一起置为 `succeeded`，让造数贴近真实。否则「增量变更结清」卡片
+    （只认 `succeeded` / `partial`）会以为没什么可结清而整块不渲染。
+    """
+    session = _session()
+    try:
+        session.execute(
+            text(
+                "UPDATE incremental_analyses SET status = 'succeeded',"
+                " finished_at = NOW(3), error_code = NULL, error_message = NULL"
+                " WHERE id = :id"
+            ),
+            {"id": analysis_id},
+        )
+        session.commit()
+    finally:
+        session.close()
+
+
 def count_labels(project_id: int, target_type: str, target_id: int) -> int:
     """某实体上的**生效**标签数（固化后应为 1，重复固化仍是 1）。"""
     session = _session()
