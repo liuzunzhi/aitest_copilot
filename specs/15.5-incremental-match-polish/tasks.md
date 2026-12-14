@@ -1,0 +1,625 @@
+# 15.5 期 · 增量分析「精准比对」体验补全 · 任务拆分（tasks）
+
+> 配套 `spec.md`（范围与 AC-399 ~ AC-432）、`plan.md`（技术方案）。
+> **执行约定**：引用 `specs/验证约定.md`（不重复展开）。铁律逐条遵守，尤其 §2 DoD、§3.5 全量命令、§3.6 迁移改写、§3.7 / §3.8 校验与丢弃类逻辑、§4 Playwright 约定。
+
+---
+
+## 0. 前置条件与基线
+
+| 项 | 值 |
+|---|---|
+| 迁移 head（本期开始前） | **0038** |
+| 本期目标 head | **`0040`**（`0039` 两列；`0040` Prompt 升版） |
+| 任务号区间 | **T247 ~ T258**（15 期收尾 T246） |
+| AC 区间 | **AC-399 ~ AC-432**（15 期收尾 AC-398；AC-430~432 为评审追加） |
+| 后端全量基线 | **2609 passed / 122 deselected**（15 期 T243 实跑）+ T245/T246 追加用例；**执行前用 `--junitxml` 实测并写入 §5** |
+| e2e 基线 | **120 passed / 2 failed**（2 条为已知存量红：`ac_31_lifecycle` / `ac_33_34_archived`） |
+| 前端基线 | `npm run build` 零报错；`npm run lint` **33 warnings / 0 errors**（T244 后），本期**零新增** |
+| 契约脚本基线 | `EXPECTED_ENDPOINTS = 16`、`EXPECTED_PAIRS = 25`（本期改为 **19 / 31**：PAIRS +4、PAGE_PAIRS +2） |
+| 轮询上限 | **60 分钟 = 3_600_000ms**（算式见 spec §8；T247 用单测锁死该值） |
+| 干净库 | `aitest_copilot_clean`（全量回归必须用它） |
+| e2e 库 | `aitest_copilot_e2e`（`scripts/run_e2e.py` 自动处理） |
+
+### 0.1 本期总红线（每个 Task 都要守）
+
+| # | 红线 | 怎么验 |
+|---|---|---|
+| R1 | 旧链路 3 个路由文件零改动 | `git diff --stat app/incremental/{router,impact_router,links_router}.py` 为空 |
+| R2 | 4 张旧结果表零改动 | `git diff app/models/incremental.py` 只含 `context_text` |
+| R3 | `matcher.py` **L2 词表与判定顺序**零改动（**允许** `run_match` 去掉 5 个留痕参数这一处签名改动，P0-3） | `git diff -U0 app/incremental/matcher.py`：改动行只落在 `run_match` 形参与 `record_run` 调用段；`evaluate_entity` / 三张词表的 diff 为空 |
+| R4 | 写路径零改动（`apply.py` / `new_drafts.py`） | `git diff` 为空 |
+| R5 | 错误码零新增 | `git diff app/common/errors.py` 为空 |
+| R6 | 进度模块零改动 | `git diff app/common/progress.py` 为空 |
+| R7 | 旧前端组件零改动 | `git diff --stat web/src/pages/ProjectIncremental*.tsx` 为空 |
+| R8 | 既有 testid 不改名 | `git diff web/src/pages/Match*.tsx` 里无 `data-testid` 重命名 |
+| R9 | `GET /analyses` 后端零改动 | `git diff app/incremental/service.py` 中 `list_analyses` 函数体无改动 |
+| R10 | 不物理删除行 | 全量 diff 无 `DELETE FROM` |
+| R11 | 零新增 npm 依赖 | `git diff web/package.json` 为空 |
+| R12 | 单任务改动文件数 ≤ 5 | 逐提交 `git diff --stat` 核对 |
+| R13 | 累加视图只读 | e2e 断言行复选框 disabled + 【应用变更】disabled |
+| R14 | 清洗不删行（`lines` 只读） | 单测断言「被清洗行的上下文仍出现在邻行实体的 `raw_context`」 |
+| R15 | Prompt 前缀 `[MATCH_SYSTEM]` 逐字不变 | parity 用例 + `git diff migrations/versions/0040*` 里前缀字面量可见 |
+| R16 | **Tab ② 不接入聚合逻辑**（N11） | `git diff web/src/pages/MatchNewDraftPanel.tsx` 无 `aggregate` 字样，只含详情按钮 / 描述回显 / 提示条 |
+| R17 | `GET /scope-tree` 响应零字段新增 | `git diff -U0 app/incremental/schemas.py` 中 `MatchScopeTreeOut` / `MatchScopeStatsOut` 无改动 |
+
+---
+
+## 1. 执行约定
+
+引用 `specs/验证约定.md`。**三条最常踩的**：
+
+1. 后端全量**必须串行**（`-n auto` → Deadlock / SAVEPOINT 不存在）；
+2. 全量命令**不加 `-q`**（`addopts` 已含 `-q`，重复会吞统计行）；
+3. 改迁移必跑 `scripts/check_migrations.py`（静态）+ `scripts/check_migration.py`（结构）+ 往返。
+
+### 1.1 交付节奏（细颗粒度红线）
+
+**每个 Task 完成后停下汇报并等待确认**，禁止一次性做完。每个 Task = 一个提交。
+
+### 1.2 提交范围纪律
+
+只提交**本次 Task 改动的文件**；工作区里属于其他任务或用户手写的未提交文件（`PROGRESS.md` 除外——T258 专管）一律留在工作区。
+
+### 1.3 前台验证约定（本期沿用 15 期口径）
+
+**三层验证，缺一不可**：
+
+| 层 | 做什么 | 落在哪 |
+|---|---|---|
+| ① e2e 用例 | 断言写进 `tests/e2e/test_match_batch_view_ui.py` | 随 T247 / T250 / T252 / T257 逐步长出来 |
+| ② 一次性截图核对 | 起环境跑完整链路，**逐张看截图** | `.screenshots/<任务号>/`，文件名含 AC 编号 |
+| ③ 红线专项 | R13 只读、R8 testid、行高 ≤ 40px | 每个前端 Task 的「实跑核对点」 |
+
+**② 的执行方式**：
+
+```powershell
+.\.venv\Scripts\python.exe scripts\run_e2e.py --keep -k "match_batch_view"
+# 端点：后端 8001 / 前端 5174；先过 dev_check.py --expect-db e2e
+```
+
+**e2e 专用的轮询上限注入（P0-5，机制唯一，禁止两套）**：生产代码只读 **URL 参数 `?pollTimeoutMs=`**，且仅 e2e / DEV 环境生效（缺省走常量 `3_600_000`）。用例里 `page.goto(url + "?pollTimeoutMs=60000")`。**不使用 `window.__MATCH_POLL_TIMEOUT__` 之类全局变量**。
+
+**默认上限必须被单测锁死**：断言常量字面量 `3_600_000`（读源码或用例内导出值），否则「把 180s 改成 60min」这件事没有任何断言保护。
+
+**造数登记**：会写库的验证先造隔离数据，**立即登记**「项目 ID / 批次 ID / 用途」并告知用户。
+**收尾清场**：`incremental_match_results` / `baseline_new_drafts` 已在 `cleanup_e2e_data` 清单里，新增列不改变清理方式。
+
+---
+
+## 2. 任务拆分
+
+### T247 · 前端：轮询 60 分钟 + 失败/超时不清空 + 【刷新结果】
+
+**前置**：无（纯前端，可最先做）。
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `web/src/pages/MatchAnalysisPanel.tsx` | 改：`PROGRESS_POLL_TIMEOUT` 180_000 → **3_600_000**；`finishRun` 失败分支**不调** `loadAnalysis`；轮询放弃分支删掉 `loadAnalysis`；新增 `refreshResults()` + 【刷新结果】按钮（`data-testid="match-refresh-btn"`）；轮询上限只支持 **URL 参数 `?pollTimeoutMs=`**（仅 e2e/DEV 生效）；`loadAnalysisWithRetry` 的 `expectedEntityCount` 由 `snapshot.completed` 改 `snapshot.total`（P2-1，且等值不等时**只做有限兜底、不报错**） |
+| `tests/e2e/test_match_batch_view_ui.py` | **新建**：AC-399 / AC-400 / AC-401 |
+| `tests/e2e/test_match_poll_timeout.py` | **新建**：断言默认常量字面量 `3_600_000`（读 `MatchAnalysisPanel.tsx` 源码或导出的常量） |
+
+**验证命令**
+
+```powershell
+cd web; npm run build; npm run lint; cd ..
+.\.venv\Scripts\python.exe scripts\run_e2e.py -k "ac_399 or ac_400 or ac_401"
+```
+
+**实跑核对点**
+
+| 项 | 判据 |
+|---|---|
+| 失败不覆盖 | route 拦截 `scope-progress` 返回 `failed` → 主表行数不变、**零** `scope-tree` / `match-results` 请求 |
+| 放弃不覆盖 | 拦截 progress 连续 500 → 3 次后停止轮询、【刷新结果】可见且点击后只发 1 次结果请求 |
+| 默认上限被锁死 | 常量单测断言 `3_600_000`（改回 180_000 / 1_800_000 必红） |
+| 注入未到点 | `?pollTimeoutMs=60000` + 挂起 progress **30s** → 仍在轮询、**无**「进度不可用」红条 |
+| 注入到点 | `?pollTimeoutMs=3000` + 挂起 progress **5s** → 出现「进度不可用」+【刷新结果】，且**不重载**结果 |
+
+**🖥 前台验证**
+
+| 项 | 内容 |
+|---|---|
+| 前台路径 | 登录 `admin` → 项目 → 增量分析（精准比对）→ 勾章节 → 【开始分析】→ 横幅进度 → 失败场景（route 注入）→ 看主表 |
+| 截图 | `.screenshots/T247/`（`ac399-*.png` / `ac400-*.png` / `ac401-*.png`） |
+| 断言哪几处 | ① 失败后主表行数与失败前一致 ② 统计条数字未归零 ③ 【刷新结果】按钮出现在按钮链中且不挤压其他按钮 ④ 进度区不残留红条 |
+
+---
+
+### T248 · 后端：运行状态落库 + 批次列表端点
+
+**前置**：无（纯后端）。
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `app/incremental/service.py` | 改：`create_match_analysis` → `status='pending'`；`prepare_scope_run` → `status='running'`；`run_scope_match_async._job` 提交后写 `succeeded/failed` + `finished_at` + `error_*`（新 session）；新增 `list_match_batches` |
+| `app/incremental/match_router.py` | 改：新增 `GET /match-batches`（`document_version_id` / `baseline_revision_id` **可选**；信封 `{items,total,page,page_size}`） |
+| `app/incremental/schemas.py` | 改：`MatchBatchOut`（字段 `active_count`，非 `entity_count`）/ `MatchBatchPageOut` |
+| `tests/incremental/test_match_batches_api.py` | 新建：AC-404 ~ AC-408、AC-431（访客 403）、AC-432（跨项目 404 + 参数全不传正常返回） |
+| `tests/incremental/test_match_api.py` | 改：2 条断言（spec §7.1 #1/#2，**改前先在汇报中说明**） |
+
+> **提交拆分（评审 P2-3）**：本任务拆成 **T248.1**（只改上面 2 条既有断言，独立提交、独立说明）与 **T248.2**（状态机 + 端点 + 新用例）。避免「业务没写完先改测试」的审查口实，同时保持单任务 ≤5 文件。
+
+**验证命令**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/incremental/test_match_batches_api.py tests/incremental/test_match_api.py -k "ac_404 or ac_405 or ac_406 or ac_407 or ac_408 or create_match_analysis"
+```
+
+**实跑核对点**
+
+| 项 | 判据 |
+|---|---|
+| 状态机 | 另一连接读到 `running`（证明请求线程已提交） |
+| 失败落库 | 抛异常后 `status='failed'` + `error_message` 非空 + 该批次结果行 0 |
+| 批次列表 | 只含匹配模板批次；`active_count` 与结果行数一致；信封含 `total/page/page_size` |
+| 参数可选 | 不传 `document_version_id` / `baseline_revision_id` → 200 且返回该项目全部匹配批次（不报错） |
+| 权限 | 访客 403 `GUEST_NOT_ALLOWED`；跨项目 `document_version_id` → 404 `DOCUMENT_NOT_FOUND` |
+| MOCK 无网络 | 本任务全部用例走 `MockProvider`（补全在 T256 才接入） |
+
+---
+
+### T249 · 后端：累加视图端点
+
+**前置**：T248（要批次状态与模板解析）。
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `app/incremental/aggregate.py` | **新建**：`list_aggregate` / `aggregate_stats` / `resolve_match_template_id`；SQL 必须按 plan §2.2 的**三层**（范围不过滤 category → 排名 → 展示过滤） |
+| `app/incremental/match_router.py` | 改：新增 `GET /match-aggregate`（信封 `{items,total,page,page_size}`） |
+| `app/incremental/schemas.py` | 改：`MatchAggregateRowOut` / `MatchAggregateOut` / `MatchBatchTraceOut`（含 `source_document_version_id` / `source_document_version_label`） |
+| `tests/incremental/test_match_aggregate_api.py` | 新建：AC-409 ~ AC-412、AC-415、AC-431 / AC-432 |
+
+**验证命令**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/incremental/test_match_aggregate_api.py --junitxml=var/pytest-agg.xml
+```
+
+**实跑核对点**
+
+| 项 | 判据 |
+|---|---|
+| 去重取最新 | B1/B2 各一条 → 返回 1 行且字段=B2 |
+| **最新是 new 时不出现在 items**（P0-1 关键） | B1=changed、B2=new → `items` 无该实体；`batches` 轨迹仍能看到 `B2 new`；`deduped_from` 含 B2 那一行 |
+| 分页在展示过滤后 | 3 批 15 行（含 new）→ 代表行 `changed/affected` 的实体 7 个 → `total=7`、第 2 页 2 行 |
+| 轨迹 | `batches` 升序、含 `analysis_id` / `category`，**含 new** |
+| 统计一致 | `stats.deduped_count == total`；`deduped_from == scoped 原始行数` |
+| 只读 | 查询前后结果行数与 `status` 不变 |
+| 来源版本 | 每行带 `source_document_version_label`（`V{n}`），与批次所属版本一致 |
+| 性能 | 单条窗口 SQL（断言无 N+1：可用 `session` 事件计数或直接审 SQL） |
+
+---
+
+### T250 · 前端：批次下拉 + 累加视图 + 两列 + 只读策略
+
+**前置**：T248（批次列表）、T249（聚合）。
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `web/src/pages/MatchAnalysisPanel.tsx` | 改：批次下拉 `match-batch-select`（**默认选最新 succeeded**，AC-430）、视图切换 `match-view-switch`、聚合范围标签、Tab ② 提示条 `match-aggregate-tip`、状态标签读 `batch.status`、抽屉 `analysis_id` 改用行自带值 |
+| `web/src/pages/MatchEntityTable.tsx` | 改：新增【来源批次】【**来源版本**】两列 + `match-row-batch-{id}` / `match-row-version-{id}` / `match-go-batch-{id}`；只读态禁用复选框 |
+| `web/src/api/index.ts` | 改：`fetchMatchBatches` / `fetchMatchAggregate` + `MatchBatch` / `MatchAggregateRow` 类型（含 `source_document_version_label`） |
+| `tests/e2e/test_match_batch_view_ui.py` | 改：AC-402 / AC-403 / **AC-430** / AC-413 / AC-414 |
+
+**验证命令**
+
+```powershell
+cd web; npm run build; npm run lint; cd ..
+.\.venv\Scripts\python.exe scripts\check_frontend_contract.py   # 本任务先按旧锚点跑通，T258 再改锚点
+.\.venv\Scripts\python.exe scripts\run_e2e.py -k "ac_402 or ac_403 or ac_413 or ac_414"
+```
+
+**实跑核对点**
+
+| 项 | 判据 |
+|---|---|
+| 只读 | 累加视图行复选框 disabled；【应用变更】disabled + Tooltip 文案 |
+| 默认批次 | 存在「最新 failed + 较早 succeeded」时，挂载选中 **succeeded** 那条并出数据（AC-430） |
+| Tab ② 提示 | 累加视图下 `match-aggregate-tip` 可见，文案含「按批次」（N11） |
+| 来源版本列 | 值形如 `V1.0`（来自 `document_versions.version_no`），不是文档名（D8） |
+| 表头不折行 | 两列加入后表头仍单行（`scrollWidth > clientWidth` 允许横向滚动） |
+| 行高 | ≤ 40px |
+| 切批次 | 切回旧批次主表恢复旧行数 |
+
+**🖥 前台验证**
+
+| 项 | 内容 |
+|---|---|
+| 前台路径 | 登录 `admin` → 精准比对 → 造 2 个批次（3.1 / 3.2）→ 顶部切【累加视图】→ 看两列与统计 → 点「前往该批次」→ 切回【批次视图】 |
+| 截图 | `.screenshots/T250/`（`ac402-*` / `ac403-*` / `ac413-*` / `ac414-*`） |
+| 断言哪几处 | ① 两列内容可读（批次号 + `V{n}`）且 Tooltip 出轨迹（含 new） ② 累加视图【应用变更】置灰 ③ 切视图后左侧树不丢失勾选 ④ 未跑批次标签不是「已完成」 ⑤ Tab ② 顶部有「按批次」提示 |
+
+---
+
+### T251 · 后端：已分析章节端点
+
+**前置**：T248（口径 B 依赖 `status`）。
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `app/incremental/aggregate.py` | 改：`list_analyzed_chapters` |
+| `app/incremental/match_router.py` | 改：新增 `GET /match-analyzed-chapters`（`document_version_id` **可选**；信封 `{items,total,page,page_size}`） |
+| `app/incremental/schemas.py` | 改：`MatchAnalyzedChapterOut` / `MatchAnalyzedChapterPageOut` |
+| `tests/incremental/test_match_analyzed_chapters_api.py` | 新建：AC-416 / AC-417 / AC-431（访客 403） |
+
+**验证命令**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/incremental/test_match_analyzed_chapters_api.py -k "ac_416 or ac_417"
+```
+
+**实跑核对点**
+
+| 项 | 判据 |
+|---|---|
+| 口径 B | 失败批次的根章节**不返回** |
+| 计数 | 同章 2 个成功批次 → `batch_count=2`、`last_analyzed_at` 取较晚 |
+| 空态 | 无批次 → 200 + 空 items + `total=0` |
+| 参数可选 | 不传 `document_version_id` → 200（不报错） |
+| 信封 | 响应带 `total/page/page_size`（`page_size=len(items)`） |
+
+---
+
+### T252 · 前端：章节树「已分析」角标
+
+**前置**：T251。
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `web/src/pages/MatchChapterTree.tsx` | 改：节点角标 `match-analyzed-badge-{chapterId}` + 标题轻微置灰；勾选框不受影响 |
+| `web/src/pages/MatchAnalysisPanel.tsx` | 改：拉 `analyzed-chapters` 并透传；批次切换后刷新角标 |
+| `tests/e2e/test_match_batch_view_ui.py` | 改：AC-418 |
+
+**验证命令**
+
+```powershell
+cd web; npm run build; npm run lint; cd ..
+.\.venv\Scripts\python.exe scripts\run_e2e.py -k "ac_418"
+```
+
+**实跑核对点**
+
+| 项 | 判据 |
+|---|---|
+| 勾选不被角标劫持 | 点角标不改勾选（rc-tree 冒泡坑，15 期 T239 踩过） |
+| 置灰不等于禁用 | 置灰节点勾选框可点且能发起分析 |
+| 角标不挤压标题 | 长标题仍省略号截断、单行不折 |
+
+**🖥 前台验证**
+
+| 项 | 内容 |
+|---|---|
+| 前台路径 | 登录 `admin` → 精准比对 → 先跑 3.1 → 看左树 3.1 章节点角标 → 重新勾 3.1 → 再跑 → 角标变 ×2 |
+| 截图 | `.screenshots/T252/`（`ac418-1x.png` / `ac418-2x.png`） |
+| 断言哪几处 | ① 角标文案「已分析 ×N」 ② 标题置灰但可读 ③ 点角标勾选不变 ④ 扩散命中的章节**无**角标 |
+
+---
+
+### T253 · 迁移 `0039`：两列
+
+**前置**：无（纯迁移，只加两列；真正写 `context_text` 的是 T254）。
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `migrations/versions/0039_match_context_text.py` | **新建**：`incremental_match_results.context_text`（`MEDIUMTEXT` NULL，中文注释）；`baseline_new_drafts.source_match_result_id`（`BIGINT UNSIGNED` NULL，正文注明**不建外键**） |
+| `app/models/incremental.py` | 改：`context_text` 列 |
+| `app/models/baseline_new_drafts.py` | 改：`source_match_result_id` 列 |
+
+**验证命令**
+
+```powershell
+.\.venv\Scripts\python.exe scripts\check_migrations.py
+.\.venv\Scripts\alembic.exe upgrade head
+.\.venv\Scripts\alembic.exe downgrade 0038
+.\.venv\Scripts\alembic.exe upgrade head
+.\.venv\Scripts\python.exe scripts\check_migration.py --column incremental_match_results.context_text
+.\.venv\Scripts\python.exe scripts\check_migration.py --column baseline_new_drafts.source_match_result_id
+```
+
+**实跑核对点**
+
+| 项 | 判据 |
+|---|---|
+| 往返干净 | `upgrade → downgrade → upgrade` 无报错，head 回到 0039 |
+| 注释在 | `SHOW CREATE TABLE` 两列都有中文注释 |
+| 零漂移 | `check_migration.py` 两条都通过 |
+| 不建外键 | `SHOW CREATE TABLE baseline_new_drafts` 无新 `CONSTRAINT` |
+
+---
+
+### T254 · 后端：清洗规则 + context 采集 + 落库
+
+**前置**：T253。
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `app/incremental/match_context.py` | 改：`NOISE_RULE_CODES` + 6 组常量 + `classify_noise(lines, index)` + `build_context` + 整章保守回退 + 命中计数 |
+| `app/incremental/match_prompt.py` | 改：`RequirementEntity` 加 `context: str = ""`（默认值放末尾，向后兼容） |
+| `app/incremental/service.py` | 改：`execute_match_run` 落 `context_text`（JSON 信封，**仅 `category='new'` 的行**）+ `stats.match_cleaned_count`；`materialize_new_drafts` 写 `source_match_result_id` |
+| `tests/incremental/test_match_noise_and_context.py` | 新建：AC-419 ~ AC-424 |
+
+**验证命令**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/incremental/test_match_noise_and_context.py -k "ac_419 or ac_420 or ac_421 or ac_422 or ac_423 or ac_424"
+```
+
+**实跑核对点**
+
+| 项 | 判据 |
+|---|---|
+| 6 条规则各 3 变体 | 参数化用例全绿 |
+| `清单2如下：` | 返回 `CAPTION_NUMBERED`（规则 1 先判） |
+| 反例不误杀 | `回收站列表`、无代码块的 `示例：`、隔 3 行的图注、长表头行 **都不清洗** |
+| 保守回退 | 整章元信息 → 回退未清洗结果 + `WARNING` |
+| 不删行（R14） | 被清洗行的文本仍出现在邻行实体的 `raw_context` |
+| 表头补全 | 表格行的 `raw_context` 以 `【表头】` 开头 |
+| 只写 new 行 | `changed/affected` 行的 `context_text` 为 `NULL`（P2-7） |
+| 图注防误杀 | 邻接图片占位符但**不含图类关键词**的 `回收站列表` 不被清洗（AC-420 反例 ②） |
+
+---
+
+### T255 · 迁移 `0040`：Prompt 升版 + 对齐单测
+
+**前置**：T254（规则码已定稿）。
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `migrations/versions/0040_match_prompt_extract_rules.py` | **新建**：`UPDATE` 模板 `system_prompt`（追加【实体抽取口径】）+ `version_no 1→2`，更新后**断言**版本号；`downgrade` **先查当前 `version_no`，不是 2 就拒绝降级**（防止覆盖人工改过的 Prompt），再还原原文 + 断言 |
+| `tests/incremental/test_match_prompt_alignment.py` | 新建：AC-425（**双向包含**）+ AC-429（迁移后正文与版本号） |
+
+**验证命令**
+
+> **本任务的完成判据 = AC-425 与 AC-429 同时绿**（两条缺一不算完成，汇报时必须贴出两条命令的输出）。
+
+```powershell
+.\.venv\Scripts\python.exe scripts\check_migrations.py
+.\.venv\Scripts\alembic.exe upgrade head
+.\.venv\Scripts\alembic.exe downgrade 0039
+.\.venv\Scripts\alembic.exe upgrade head
+
+# AC-425：对齐单测（NOISE_RULE_CODES ↔ Prompt 关键词 双向包含）
+.\.venv\Scripts\python.exe -m pytest tests/incremental/test_match_prompt_alignment.py -k "ac_425"
+
+# AC-429：迁移升版（version_no 1→2 + system_prompt 含【实体抽取口径】）
+.\.venv\Scripts\python.exe -m pytest tests/incremental/test_match_prompt_alignment.py -k "ac_429"
+
+# 既有 Prompt 用例零回归（前缀 parity / 三段标题）
+.\.venv\Scripts\python.exe -m pytest tests/incremental/test_match_prompt.py
+```
+
+**实跑核对点**
+
+| 项 | 判据 |
+|---|---|
+| 版本号断言 | 迁移内 `assert` 生效（变异：注释掉断言后重跑应能发现「静默不更新」） |
+| 双向包含 | 删任一规则码 / 任一关键词 → 用例红；恢复 → 绿 |
+| 前缀不变 | `system_prompt.startswith("[MATCH_SYSTEM]")` |
+| Mock parity | 既有 parity 用例仍绿 |
+| 降级保护 | 手工把 `version_no` 改成 3 后跑 `downgrade` → **报错拒绝**，不覆盖正文（P2-8） |
+
+---
+
+### T256 · 后端：留痕上移 + AI 语义补全
+
+**前置**：T253（`context_text` 列）、T255（Prompt 已升版）。
+**产出（拆两个提交，单提交文件数 ≤5）**
+
+**T256.1 · 留痕上移（P0-3）**
+
+| 文件 | 动作 |
+|---|---|
+| `app/incremental/matcher.py` | 改：`run_match` **去掉** `session/project_id/analysis_id/template_id/template_version` 五个参数，**不再**调 `record_run`；`MATCH_RUN_LOG_TASK_TYPE` 常量保留 |
+| `app/incremental/service.py` | 改：`execute_match_run` 在补全之后**写一次** `record_run`，`calls` 用 `call_count` 前后差值 |
+| `tests/incremental/test_matcher_guards.py` | 改：`test_run_match_writes_run_log` 拆两条（spec §7.1 #3） |
+
+**T256.2 · 语义补全**
+
+| 文件 | 动作 |
+|---|---|
+| `app/incremental/match_semantic.py` | **新建**：`SemanticItem` / `complete_descriptions`（批量 1 次 + 全护栏 + 不抛出） |
+| `app/incremental/service.py` | 改：`execute_match_run` 在落库前调补全，写 `ai_description` / `ai_status`，草稿 `description` 取该值 |
+| `app/llm/mock.py` | 改：新增 `[MATCH_SEMANTIC]` 分支（既有分支零改动） |
+| `tests/incremental/test_match_semantic.py` | 新建：AC-426 / AC-427 + `test_execute_match_run_writes_run_log` |
+
+**验证命令**
+
+```powershell
+# T256.1：留痕上移（含改写的既有用例）
+.\.venv\Scripts\python.exe -m pytest tests/incremental/test_matcher_guards.py -k "run_log or run_match"
+
+# T256.2：补全 + 留痕合计
+.\.venv\Scripts\python.exe -m pytest tests/incremental/test_match_semantic.py -k "ac_426 or ac_427 or run_log"
+.\.venv\Scripts\python.exe -m pytest tests/incremental -k "match" --junitxml=var/pytest-match.xml
+```
+
+**实跑核对点**
+
+| 项 | 判据 |
+|---|---|
+| 只调 1 次 | 用计数 provider 断言补全调用次数 = **1**（整批） |
+| **留痕含补全**（P0-3 的验收点） | `llm_run_logs` 该轮 `call_count` = **匹配调用数 + 1**；且全库该分析只有**一条** `incremental_match` 留痕 |
+| `run_match` 不再写留痕 | 只调 `run_match`（不传 session）后，库里**无**新增 `incremental_match` 行 |
+| 失败兜底 | provider 抛错 → `ai_status='unavailable'` + 固定文案 + 结果行数不变 |
+| 护栏 | `index` 越界 / 非数组 / 空描述 → 对应条 `None` |
+| 无真实网络 | 全部 `httpx.MockTransport` |
+
+---
+
+### T257 · 前端：Tab ② 详情抽屉 + 草稿描述回显
+
+**前置**：T256（`context_text` 与 `ai_description` 有值）。
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `web/src/pages/MatchDraftDetailDrawer.tsx` | **新建**：三段（`match-draft-detail-raw` / `-ai` / `-judge`） |
+| `web/src/pages/MatchNewDraftPanel.tsx` | 改：操作列加【详情】`match-draft-detail-{id}`；描述列回显 AI 描述（灰字 + 「AI 推导」标签）；无 `source_match_result_id` 时禁用 + Tooltip |
+| `web/src/api/index.ts` | 改：`MatchEntityDetail` 加 `raw_context` / `ai_description` / `ai_status`；`NewDraft` 加 `source_match_result_id` |
+| `tests/e2e/test_match_batch_view_ui.py` | 改：AC-428 |
+
+**验证命令**
+
+```powershell
+cd web; npm run build; npm run lint; cd ..
+.\.venv\Scripts\python.exe scripts\run_e2e.py -k "ac_428"
+```
+
+**实跑核对点**
+
+| 项 | 判据 |
+|---|---|
+| 三段可见 | 三个 testid 逐个可见，空态有占位文案 |
+| 兜底样式 | `ai_status=unavailable` 时 AI 段是橙色 Alert，不是空白 |
+| 长文本 | 抽屉内滚动，不撑破页面；原文保留换行与 `|` |
+| 存量草稿 | 无关联 id → 【详情】禁用 + Tooltip |
+
+**🖥 前台验证**
+
+| 项 | 内容 |
+|---|---|
+| 前台路径 | 登录 `admin` → 精准比对 → 跑 3.2 → Tab【新增实体】→ 点某条【详情】→ 看三段 → 对比 AI 描述与接口名是否讲得通 |
+| 截图 | `.screenshots/T257/`（`ac428-*.png`，至少 2 条不同实体） |
+| 断言哪几处 | ① 原文上下文含表头/换行 ② AI 描述不是空、不是「原文照抄」 ③ 判定理由与批次章节对得上 ④ 关闭抽屉后表格滚动位置不变 |
+
+---
+
+### T258 · 收尾：契约脚本 + 全量回归 + 真实文档重跑 + PROGRESS 登记（含议题 4）
+
+**前置**：T247 ~ T257 全部完成。
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `scripts/check_frontend_contract.py` | 改：`EXPECTED_ENDPOINTS` 16→**19**、`EXPECTED_PAIRS` 25→**31**（`PAIRS` +4、`PAGE_PAIRS` +2；只加 4 会算成 29 → 假红）；`PAIRS` 里 `NewDraftOut` 补 `source_match_result_id`、`MatchEntityDetailOut` 补 `raw_context` / `ai_description` / `ai_status` |
+| `PROGRESS.md` | 改：15.5 期状态 + 16 期登记 3 项（测试点聚合 / Tab ② 跨批次聚合 / 跨版本聚合） |
+| `tests/e2e/test_match_batch_view_ui.py` | 改：补收尾断言（如页面整体无红条残留） |
+
+**验证命令**
+
+```powershell
+# 契约脚本（含变异测试：删一个端点 → 必须红）
+.\.venv\Scripts\python.exe scripts\check_frontend_contract.py
+
+# 后端全量（串行、干净库）
+$env:DB_DSN="mysql+pymysql://aitest:aitestpass123@127.0.0.1:3306/aitest_copilot_clean?charset=utf8mb4"
+.\.venv\Scripts\python.exe -m pytest --junitxml=var/pytest-full.xml
+$x=[xml](Get-Content var\pytest-full.xml -Raw); "tests="+$x.testsuites.testsuite.tests+" failures="+$x.testsuites.testsuite.failures
+
+# 前端三件套 + e2e 全量
+cd web; npm run build; npm run lint; cd ..
+.\.venv\Scripts\python.exe scripts\run_e2e.py
+```
+
+**真实文档重跑（AC-419 ~ AC-428 的**人工 + 量化**验收，口径见 spec §7.3）**
+
+1. 用 **PDF 推导基线**、**DOCX 跑增量**（真实文档，不用 Mock）；
+2. 复查：`表X / 图X / 插图X / 示意图X / 流程图X / 代码块X / 清单X`、表头行、分隔行**不再产生实体**；表格内部业务功能**被抽出来**；
+3. **量化对比（必须数字对得上）**：以 3.2 章为基准，**清洗前 15 条实体**（其中 `表6 CB-02接口变更` / 接口名表头行 / 表格分隔行 / 整段正文 共 **4 条垃圾**）→ **清洗后 ≤ 11 条**，且**至少 1 条**接口的 `ai_description` 非空且人工可读；
+4. **逐条点开**新增实体详情抽屉：语义补全是否讲得通、表格标题是否滤干净、原文上下文是否对得上；
+5. 截图落 `.screenshots/T258/`，**逐张看**后再提交。
+
+**实跑核对点**
+
+| 项 | 判据 |
+|---|---|
+| 契约脚本 | 19 端点 / **31** 组（PAIRS +4 / PAGE_PAIRS +2）；变异（删 1 端点）必须报红 |
+| 全量 | failures 只允许那 2 条已知存量 e2e 红（后端全量应 0 新增红） |
+| lint | warnings **零新增**（与 §0 基线对比） |
+| **真实文档实体数** | 3.2 章：**清洗前 15 → 清洗后 ≤ 11**（垃圾 4 条全部消失）；差值 ≥ 4 |
+| **语义补全有值** | 至少 **1 条**接口实体的 `ai_description` 非空且人工可读（不是原文照抄、不是兜底文案） |
+| 真实文档 | 清洗后实体清单里**没有任何**标题行 / 表头行 / 分隔行 |
+
+---
+
+## 3. 任务依赖
+
+```
+T247（前端轮询，独立）
+T248.1（先改 2 条既有断言）→ T248.2（状态 + 批次列表）
+  ├── T249（聚合）── T250（前端批次/累加）
+  └── T251（已分析）── T252（前端角标）
+
+T253（0039，无前置）
+  └── T254（清洗 + context）
+        └── T255（0040 Prompt + 对齐）
+              └── T256.1（留痕上移）→ T256.2（语义补全）
+                    └── T257（前端抽屉）
+
+T258（收尾）依赖以上全部
+```
+
+- **可并行**：`T247` 与 `T248` 互不依赖；`T248→T250` 链与 `T253→T257` 链**互不依赖**，可交错推进。
+- **不可并行**：`T253 → T254 → T255 → T256.1 → T256.2` 是链式（列 → 采集 → Prompt → 留痕 → 补全）。
+
+---
+
+## 4. 红线自检清单
+
+| # | 红线 | 怎么验 |
+|---|---|---|
+| 1 | 旧路由零改动 | `git diff --stat app/incremental/{router,impact_router,links_router}.py` 为空 |
+| 2 | 旧结果表零改动 | `git diff app/models/incremental.py` 只含 `context_text` |
+| 3 | `matcher.py` L2 词表/判定顺序零改动（**允许** `run_match` 去参这一处，见 R3） | `git diff -U0 app/incremental/matcher.py` 改动只在 `run_match` 形参与 `record_run` 段 |
+| 4 | 写路径零改动 | `git diff app/incremental/apply.py app/baselines/new_drafts.py` 为空 |
+| 5 | 错误码零新增 | `git diff app/common/errors.py` 为空 |
+| 6 | `progress.py` 零改动 | `git diff` 为空 |
+| 7 | 旧前端组件零改动 | `git diff --stat web/src/pages/ProjectIncremental*.tsx` 为空 |
+| 8 | 既有 testid 不改名 | `git diff -U0 web/src/pages/Match*.tsx \| Select-String "data-testid"` 只应出现新增行 |
+| 9 | 累加视图只读 | e2e 断言行复选框 + 应用按钮 `disabled` |
+| 10 | 清洗不删行 | 单测：被清洗行文本仍出现在邻行实体 `raw_context` |
+| 11 | Prompt 前缀不变 | `system_prompt.startswith("[MATCH_SYSTEM]")` + parity 用例 |
+| 12 | 迁移往返 + 结构零漂移 | `check_migrations.py` + `check_migration.py --column ...` 两次 |
+| 13 | 契约锚点同步 | 19 / **31**（PAIRS +4 / PAGE_PAIRS +2）+ 变异测试报红 |
+| 14 | 单任务（含子任务）文件数 ≤ 5 | 逐提交 `git diff --stat` |
+| 15 | 既有测试仅 **3** 条改动 | `git diff tests/` 只含 spec §7.1 的三处（test_match_api 2 行 + test_matcher_guards 1 用例） |
+| 16 | Tab ② 不接入聚合（N11） | `git diff web/src/pages/MatchNewDraftPanel.tsx` 无 `aggregate` 字样 |
+| 17 | `scope-tree` 响应零字段新增 | `MatchScopeTreeOut` / `MatchScopeStatsOut` 的 diff 为空 |
+
+---
+
+## 5. 验证记录
+
+> 每完成一个 Task 填一行；**前台部分必须写清「截图落哪、看了哪几处、看到了什么」**——只写「e2e 通过」不算。
+
+| 任务 | 命令 | 真实数字 | 前台截图 / 核对结论 |
+|---|---|---|---|
+| T247 | `npm run build` / `npm run lint` / `pytest tests/e2e/test_match_batch_view_ui.py tests/e2e/test_match_poll_timeout.py -m e2e` / `pytest tests/incremental` / `scripts/check_frontend_contract.py` | build 零报错；lint **33 warnings / 0 errors**（零新增）；新增 e2e **6 passed**；后端 `tests/incremental` **1154 passed / 0 failures**；契约脚本通过（16 / 25 未动） | 截图落 `.screenshots/T247/`（6 张，文件名含 AC 编号）。逐张看了 4 处：① 失败后主表仍 2 行、统计条「实体 2 / 变更 1 / 受影响 1」未归零；② 顶部按钮链末尾出现【刷新结果】，未挤压其他按钮；③ 进度区红条「进度不可用（后台匹配仍在继续…）」在放弃时出现、**刷新成功后消失**；④ 刷新后主表切到本轮新批次（统计条变「新增 3」）。**变异测试三连全红**：改回 180_000 → 常量用例红（实测 180_000 = 3.0 分钟）；去掉 failed 保护 → AC-400 红（实测 10 次多余 scope-tree/match-results）；恢复自动 loadAnalysis → AC-401 红（实测 2 次）。**既有 e2e 3 条红为存量红**（stash 本次改动后同样红）。 |
+| T248 | | | |
+| T249 | | | |
+| T250 | | | |
+| T251 | | | |
+| T252 | | | |
+| T253 | | | |
+| T254 | | | |
+| T255 | | | |
+| T256 | | | |
+| T257 | | | |
+| T258 | | | |
+
+---
+
+## 6. 实施中调整的地方
+
+> 与计划的偏差写在这里（收官总结素材）。
+
+### T247（前端轮询）
+
+| # | 偏差 | 为什么 |
+|---|---|---|
+| 1 | 【刷新结果】按钮的可见条件**不复用 `progressUnavailable`**，而是新增独立的 `refreshAvailable` state（`progressUnavailable` 只管进度红条） | 「匹配失败」也会出现【刷新结果】，但那时**没有**进度红条（进度接口正常返回了 failed 终态）。若复用同一个 state，失败场景下按钮不会出现——用户就没有补救手段了。两者语义不同：一个是「进度看不到」，一个是「这一轮结束得不明不白」。 |
+| 2 | `refreshResults` 拉的是 **`runningAnalysisIdRef`（本轮正在跑的批次）**，回落到 `tree.analysis_id` | 原实现里「放弃轮询后自动 `loadAnalysis(analysisId)`」拉的就是这一批，本改动只是把它从**自动**改成**用户手动触发**，语义零变化。批次下拉与默认批次是 T250 的活，本期不动。 |
+| 3 | 刷新**成功后**清掉 `progressUnavailable` | 刚拿到结果，「进度不可用」已是过期状态，留着会让进度区残留一条红字（T247 前台核对第 4 处断言）。 |
+| 4 | e2e 用例用 `tr.ant-table-row` 数主表行数，**不用 `tbody tr`** | antd 的 `tbody` 里还有测量行（`ant-table-measure-row`）与占位行，统计它们会把行数算错（首次调试时数到 4 行，实际数据行只有 1 行）。 |
+| 5 | e2e 用例**必须等主表数据行渲染完**才能取前置状态（`_wait_main_table_rows`），不能只等 `match-stats` | 统计条来自 `scope-tree`（先落 state）、主表来自 `match-results`（后落 state）——**不是同一批请求**。只等统计条就数行会数到 0 行（假红）。 |
+| 6 | AC-400 的统计条断言比对的是**整条快照**（`{指标名: 数值}` 全量），不是逐个指标 | 逐个指标比对容易写成「碰巧相等」的假断言；整条快照一起比，任何一个数字被清零都会被抓到。且前置状态断言了「实体数 > 0」，避免「前后都 0」的恒真假绿。 |
