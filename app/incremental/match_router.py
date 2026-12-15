@@ -3,6 +3,8 @@
 前缀 `/api/projects/{project_id}/incremental`（与 `router.py` / `impact_router.py` 同）：
 
 - `POST /match-analyses`  建分析记录（**只建记录，不跑第一遍**）
+- `GET  /match-batches`    批次列表（15.5 期 T248）
+- `GET  /match-aggregate`  跨批次累加视图（15.5 期 T249 · **只读**）
 - `POST /analyses/{analysis_id}/scope-run`  异步跑匹配（**立即返回**）
 - `GET  /analyses/{analysis_id}/scope-progress`  进度查询
 - `GET  /analyses/{analysis_id}/match-results`  匹配结果列表（主表）
@@ -34,10 +36,13 @@ from app.common import progress as progress_store
 from app.common.db import get_db
 from app.common.deps import current_user
 from app.common.errors import GuestNotAllowed, IncrementalAnalysisNotFound
-from app.incremental import service
+from app.incremental import aggregate, service
 from app.incremental.schemas import (
     ImpactReviewIn,
     ImpactReviewOut,
+    MatchAggregateOut,
+    MatchAggregateRowOut,
+    MatchAggregateStatsOut,
     MatchAnalysisCreate,
     MatchAnalysisOut,
     MatchBatchPageOut,
@@ -155,6 +160,71 @@ def list_match_batches(
         page_size=page_size,
     )
     return MatchBatchPageOut(**page_data)
+
+
+@router.get("/match-aggregate", response_model=MatchAggregateOut)
+def list_match_aggregate(
+    project_id: int,
+    document_version_id: int | None = Query(default=None),
+    baseline_revision_id: int | None = Query(default=None),
+    category: str | None = Query(default=None),
+    impact_level: str | None = Query(default=None),
+    keyword: str | None = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
+    session: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> MatchAggregateOut:
+    """**累加视图**（15.5 期 T249 · spec §5.2 · AC-409 ~ AC-412）。
+
+    **跨批次去重聚合**：同一实体在多个批次里的判定取**最新那次**，
+    主表一行顶多行。
+
+    **只读**（AC-415）：本端点**一条写语句都没有**——累加视图
+    **不允许**勾选固化（D2），固化仍只走 `POST /match-results/apply`。
+
+    **两个查询参数都可选**（评审 P0-6）：不传 → 聚合该项目**全部**
+    匹配批次的结果，不做该维度过滤、**不报错**。
+
+    **跨项目校验**（AC-432）：
+    - `document_version_id` 不属于本项目 → 404 `DOCUMENT_NOT_FOUND`；
+    - `baseline_revision_id` 不属于本项目 → 400 `BASELINE_REVISION_REQUIRED`。
+
+    **权限**：成员可读；**访客 403 `GUEST_NOT_ALLOWED`**（AC-431）。
+    顺序是「先判成员、再判访客」——反了会让非成员收到访客错误码，
+    泄露「这项目有访客角色」。
+    """
+    service.ensure_readable(session, project_id=project_id, actor=user)
+    _reject_guest(session, project_id=project_id, actor=user)
+
+    if document_version_id is not None:
+        service.ensure_document_version_in_project(
+            session, project_id=project_id, document_version_id=document_version_id
+        )
+    if baseline_revision_id is not None:
+        service.ensure_revision_in_project(
+            session, project_id=project_id, revision_id=baseline_revision_id
+        )
+
+    payload = aggregate.list_aggregate(
+        session,
+        project_id=project_id,
+        document_version_id=document_version_id,
+        baseline_revision_id=baseline_revision_id,
+        category=category,
+        impact_level=impact_level,
+        keyword=keyword,
+        page=page,
+        page_size=page_size,
+    )
+    return MatchAggregateOut(
+        items=[MatchAggregateRowOut(**item) for item in payload["items"]],
+        stats=MatchAggregateStatsOut(**payload["stats"]),
+        low_confidence_threshold=payload["low_confidence_threshold"],
+        total=payload["total"],
+        page=payload["page"],
+        page_size=payload["page_size"],
+    )
 
 
 @router.post(

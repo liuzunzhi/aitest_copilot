@@ -71,6 +71,7 @@ from app.common.graph_snapshot import (
     load_active_edges,
 )
 from app.incremental import (
+    aggregate,
     anchor as anchor_engine,
     apply as apply_engine,
     chapter_diff,
@@ -2242,7 +2243,7 @@ __all__ = [
 # 核心前提。这里只**追加**新链路需要的东西。
 
 
-MATCH_TEMPLATE_NAME = "增量分析·匹配助手·防呆"
+MATCH_TEMPLATE_NAME = aggregate.MATCH_TEMPLATE_NAME
 
 
 def _load_match_template(session: Session) -> PromptTemplate:
@@ -3158,28 +3159,22 @@ def list_match_batches(
 
     **`active_count`** = 该批次 `status='active'` 的结果行数（**含 `new`**），
     用一条 `GROUP BY` 聚合查，**不 N+1**。
+
+    **15.5 期 T249**：范围与编号口径改为复用 `aggregate.list_batch_scope`
+    / `aggregate.batch_no_map`——累加视图的「来源批次」列与这里的
+    `batch_no` 必须指向同一个号（**同一个函数，不存在两套口径**）。
     """
     template = _load_match_template(session)
-    query = select(IncrementalAnalysis).where(
-        IncrementalAnalysis.project_id == project_id,
-        IncrementalAnalysis.template_id == template.id,
+    scoped = aggregate.list_batch_scope(
+        session,
+        project_id=project_id,
+        template_id=template.id,
+        document_version_id=document_version_id,
+        baseline_revision_id=baseline_revision_id,
     )
-    if document_version_id is not None:
-        query = query.where(
-            IncrementalAnalysis.document_version_id == document_version_id
-        )
-    if baseline_revision_id is not None:
-        query = query.where(
-            IncrementalAnalysis.baseline_revision_id == baseline_revision_id
-        )
-    rows = session.scalars(query.order_by(IncrementalAnalysis.id.desc())).all()
-
-    # **`batch_no` 按同范围 `analysis_id` 升序编号**：先把范围内的 id
-    # 升序排一遍，取「这个 id 在第几位」，倒序输出时 B1 是最早那个。
-    ordered_ids = sorted(row.id for row in rows)
-    batch_no_by_id = {
-        analysis_id: index + 1 for index, analysis_id in enumerate(ordered_ids)
-    }
+    # **倒序输出**（最新在前），编号仍是按 `analysis_id` 升序编的。
+    rows = sorted(scoped, key=lambda row: row.id, reverse=True)
+    batch_no_by_id = aggregate.batch_no_map(scoped)
 
     # **`active_count` 一条 SQL 聚合**（不 N+1）：按 `analysis_id` 分组计数。
     counts: dict[int, int] = {}

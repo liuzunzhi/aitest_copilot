@@ -40,6 +40,10 @@ __all__ = [
     "ImpactStatsOut",
     "MatchAnalysisCreate",
     "MatchAnalysisOut",
+    "MatchAggregateOut",
+    "MatchAggregateRowOut",
+    "MatchAggregateStatsOut",
+    "MatchBatchTraceOut",
     "MatchChapterNodeOut",
     "MatchEntityDetailOut",
     "MatchEntityOut",
@@ -876,6 +880,105 @@ class MatchBatchPageOut(BaseModel):
     """批次列表的分页信封（**字段直写**，与 `MatchRunLogPageOut` 同款）。"""
 
     items: list[MatchBatchOut] = []
+    total: int
+    page: int
+    page_size: int
+
+
+class MatchBatchTraceOut(BaseModel):
+    """累加视图里一个实体在**历史各批次**的轨迹（spec §5.2）。
+
+    | 字段 | 口径 |
+    |---|---|
+    | `analysis_id` | 批次 id |
+    | `batch_no` | 批次号（B1、B2…，**后端编号**，与 `/match-batches` 同一口径） |
+    | `category` | 该批次对它的判定（**含 `new`**） |
+    | `created_at` | 该批次结果行的落库时间 |
+
+    **轨迹含 `new` 是 AC-412 的前提**：「B1 变更 → B2 新增 → B3 变更」
+    是用户判断「这个实体到底怎么了」的唯一依据。
+    """
+
+    analysis_id: int
+    batch_no: int
+    category: str
+    created_at: datetime
+
+
+class MatchAggregateRowOut(BaseModel):
+    """累加视图的一行（**跨批次去重后的代表实体**）。
+
+    **代表行 = 该实体在范围内 `analysis_id` 最大（最新）的那一次判定**：
+    类别 / 影响等级 / 置信度 / 匹配目标 / 理由全部取代表行。
+
+    | 字段 | 口径 |
+    |---|---|
+    | `latest_result_id` / `latest_analysis_id` | 代表行的结果 id / 批次 id（详情抽屉按后者查） |
+    | `batch_count` | 该实体在范围内出现过的批次数 |
+    | `batches` | 历史轨迹（**含 `new`**） |
+    | `source_document_version_label` | **【来源版本】**（D8）：`V{version_no}` |
+    | `source_document_name` | 文档名（前端 Tooltip 用，**列本身展示版本**） |
+    | `source_chapter_title` | 章节标题（章节改名不影响历史，现查） |
+
+    **只读**：累加视图**不允许**勾选固化（D2）——行复选框与
+    【应用变更】在前端一并禁用。
+    """
+
+    entity_type: str
+    entity_name: str
+    latest_result_id: int
+    latest_analysis_id: int
+    category: str
+    impact_level: str
+    confidence: float
+    low_confidence: bool = False
+    matched_target_type: str | None = None
+    matched_target_id: int | None = None
+    matched_target_name: str | None = None
+    reasons: list[str] = []
+    guard_note: str | None = None
+    graph_path: list[int] | None = None
+    source_document_id: int
+    source_document_name: str | None = None
+    source_document_version_id: int
+    source_document_version_label: str | None = None
+    source_chapter_id: int
+    source_chapter_title: str | None = None
+    batch_count: int = 0
+    batches: list[MatchBatchTraceOut] = []
+
+
+class MatchAggregateStatsOut(BaseModel):
+    """累加视图的统计（**新键**，不写回 `analysis.stats`）。
+
+    | 字段 | 口径 |
+    |---|---|
+    | `deduped_count` | 去重后（③ 展示过滤）的实体数（**必须等于 `total`**） |
+    | `changed_count` / `affected_count` | 代表行的类别分布 |
+    | `low_confidence_count` | 代表行里置信度低于阈值的行数 |
+    | `batch_count` | 范围内的批次数 |
+    | `deduped_from` | ① 范围内**去重前**的原始行数（**含 `new`**） |
+    """
+
+    deduped_count: int
+    changed_count: int
+    affected_count: int
+    low_confidence_count: int
+    batch_count: int
+    deduped_from: int
+
+
+class MatchAggregateOut(BaseModel):
+    """累加视图响应（`GET /match-aggregate`）。
+
+    **信封口径与另两个新端点一致**：`items` / `total` / `page` / `page_size`；
+    `stats` 与 `low_confidence_threshold` 是**加在信封上的**两个键
+    （阈值由后端下发，前端不硬编码 0.70）。
+    """
+
+    items: list[MatchAggregateRowOut] = []
+    stats: MatchAggregateStatsOut
+    low_confidence_threshold: float
     total: int
     page: int
     page_size: int
