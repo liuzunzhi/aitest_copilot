@@ -22,6 +22,19 @@ interface Props {
   /** 搜索关键词（父级持有——搜索时**保持勾选状态**）。 */
   keyword: string
   onKeywordChange: (value: string) => void
+  /**
+   * **已分析章节**的角标数据（15.5 期 T252 · AC-418）。
+   *
+   * `chapter_id → 分析次数`（口径 B：只统计 `succeeded` 的批次）。
+   *
+   * **只标分析根**（该章在**某个成功批次**里被选为分析根）——
+   * 扩散命中的章节**不标**（那不是「分析过的章节」，是「被影响到的章节」）。
+   *
+   * **判定不看 `is_root`**：`is_root` 是**当前批次**的分析根，
+   * 而角标是**跨批次**的事实——某章上一批跑过、这一批没勾，
+   * 它仍然「已分析 ×1」。所以按角标数据本身判定。
+   */
+  analyzedCounts?: Record<number, number>
 }
 
 /**
@@ -33,6 +46,10 @@ interface Props {
  * 把复选框切掉。这直接违反 AC-371「类别角标**只读**，点击不改变勾选状态」。
  *
  * **只挡角标，不挡标题**：点标题 = 单选（另一个手势），那是设计要的。
+ *
+ * **15 期 T239 踩过这个坑**（15.5 期 T252 沿用同一个 `stopTreeToggle`）：
+ * 「已分析」角标也必须挡——否则点一下角标就把勾选切了，
+ * 用户会发现「我只是看了眼角标，范围却变了」。
  */
 function stopTreeToggle(event: MouseEvent) {
   event.stopPropagation()
@@ -46,9 +63,15 @@ function stopTreeToggle(event: MouseEvent) {
  * 不导出其他组件——`react/only-export-components` 才不会报 warning
  * （12.8 期 `baselineTreeNodes.tsx` 踩过这个坑）。
  */
-function nodeTitle(node: MatchChapterNode) {
+function nodeTitle(node: MatchChapterNode, analyzedCount: number | undefined) {
   const badge = diffusionBadge(node.is_root, node.direction, node.hops)
   const categories = sortCategories(node.categories)
+  // **已分析过 → 标题轻微置灰**（spec §3.4）。
+  //
+  // **置灰 ≠ 禁用**：勾选框**仍可点**（重复勾选 = 新批次，AC-418）。
+  // 置灰只是「这章跑过了」的视觉提示——不置灰的话用户会重复跑同一批章，
+  // 白等一轮。
+  const analyzed = Boolean(analyzedCount)
   return (
     // **不用 antd `Space wrap`**：它会把每个子元素拆成独立的 flex 项，
     // 窄容器里「标题 / 徽标 / 角标」会各占一行。改成 `inline-flex` +
@@ -66,7 +89,8 @@ function nodeTitle(node: MatchChapterNode) {
     >
       <Typography.Text
         ellipsis={{ tooltip: node.title }}
-        style={{ maxWidth: 200, flexShrink: 0 }}
+        style={{ maxWidth: 200, flexShrink: 0, opacity: analyzed ? 0.55 : 1 }}
+        data-testid={`match-tree-title-${node.id}`}
       >
         {node.title}
       </Typography.Text>
@@ -81,6 +105,30 @@ function nodeTitle(node: MatchChapterNode) {
         >
           {badge}
         </Tag>
+      ) : null}
+
+      {/*
+        **已分析角标**（15.5 期 T252 · AC-418）：
+        「已分析 ×N」——N = 该章被几个**成功批次**选为分析根。
+
+        **只标分析根**（`is_root`）：扩散命中的章节**不标**——
+        那不是「分析过的章节」，是「被影响到的章节」。
+
+        **点它不改勾选**（`stopTreeToggle`）：角标是只读展示。
+      */}
+      {analyzedCount ? (
+        <Tooltip
+          title={`该章节已成功分析 ${analyzedCount} 次；可以再次勾选发起新的一批`}
+        >
+          <Tag
+            color="default"
+            style={{ marginInlineEnd: 0 }}
+            data-testid={`match-analyzed-badge-${node.id}`}
+            onClick={stopTreeToggle}
+          >
+            {`已分析 ×${analyzedCount}`}
+          </Tag>
+        </Tooltip>
       ) : null}
 
       {/* 类别角标：**派生展示，只读**（AC-371）——点它不改变勾选状态 */}
@@ -134,13 +182,26 @@ function filterTree(
  * treeData 节点上的 `data-*` 属性透传到渲染出来的 `.ant-tree-treenode` 根节点上，
  * 而**勾选状态只体现在那个根节点的 `aria-checked` 上**——
  * 没有这个 testid 就只能靠爬 DOM 找树节点，红线不允许。
+ *
+ * **已分析角标直接按 `analyzedCounts` 判定，不看 `node.is_root`**：
+ *
+ * - `is_root` 是**当前批次**的分析根，而角标是**跨批次**的事实——
+ *   某章上一批跑过、这一批没勾，它仍然「已分析 ×1」；
+ * - 「只标分析根、不标扩散命中」这个约束由**后端数据源**保证：
+ *   `GET /match-analyzed-chapters` 只返回**成功批次的 `root_chapter_ids`**，
+ *   扩散命中的章节根本不在里面。前端不需要（也不该）再用 `is_root` 二次过滤。
  */
-function toTreeData(nodes: MatchChapterNode[]): DataNode[] {
+function toTreeData(
+  nodes: MatchChapterNode[],
+  analyzedCounts: Record<number, number>,
+): DataNode[] {
   return nodes.map((node) => ({
     key: node.id,
-    title: nodeTitle(node),
+    title: nodeTitle(node, analyzedCounts[node.id]),
     'data-testid': `match-tree-item-${node.id}`,
-    children: node.children.length ? toTreeData(node.children) : undefined,
+    children: node.children.length
+      ? toTreeData(node.children, analyzedCounts)
+      : undefined,
   }))
 }
 
@@ -166,9 +227,13 @@ export default function MatchChapterTree({
   onSelectOnly,
   keyword,
   onKeywordChange,
+  analyzedCounts = {},
 }: Props) {
   const visible = useMemo(() => filterTree(chapters, keyword), [chapters, keyword])
-  const treeData = useMemo(() => toTreeData(visible), [visible])
+  const treeData = useMemo(
+    () => toTreeData(visible, analyzedCounts),
+    [visible, analyzedCounts],
+  )
 
   // 树里**当前可见**的章节 id（搜索时只对可见的做全选 / 反选 / 清空）
   const visibleIds = useMemo(() => {

@@ -2447,6 +2447,28 @@ export async function fetchScopeTree(
 }
 
 /**
+ * 一个**已分析章节**（15.5 期 T251 · spec §5.3）。
+ *
+ * **只统计 `status='succeeded'` 的批次**（口径 B）：失败批次的**结果行是
+ * 0 行**（整批回滚）——标「已分析」却拿不出结果，用户只会以为数据丢了。
+ */
+export interface MatchAnalyzedChapter {
+  chapter_id: number
+  /** 该章被几个**成功批次**选为分析根。 */
+  batch_count: number
+  /** 那些批次里**最晚**的时间。 */
+  last_analyzed_at: string
+}
+
+/** 已分析章节的分页信封（本端点不分页，`page=1`、`page_size=len(items)`）。 */
+export interface MatchAnalyzedChapterPage {
+  items: MatchAnalyzedChapter[]
+  total: number
+  page: number
+  page_size: number
+}
+
+/**
  * 本轮分析的**模型运行留痕**（`llm_run_logs`）。
  *
  * **不是用户操作审计**——审计记的是「谁在何时做了什么」，这里记的是
@@ -2510,6 +2532,24 @@ export async function fetchMatchAggregate(
 ): Promise<MatchAggregatePage> {
   const { data } = await client.get<MatchAggregatePage>(
     `${INCREMENTAL(projectId)}/match-aggregate`,
+    { params },
+  )
+  return data
+}
+
+/**
+ * **已分析章节**（15.5 期 T251 · AC-416 / AC-417）。
+ *
+ * 左树角标「已分析 ×N」的数据源：**只统计 `succeeded` 的批次**（口径 B）。
+ *
+ * **`document_version_id` 可选**：不传 → 返回该项目全部版本的已分析章节。
+ */
+export async function fetchAnalyzedChapters(
+  projectId: number,
+  params?: { document_version_id?: number },
+): Promise<MatchAnalyzedChapterPage> {
+  const { data } = await client.get<MatchAnalyzedChapterPage>(
+    `${INCREMENTAL(projectId)}/match-analyzed-chapters`,
     { params },
   )
   return data

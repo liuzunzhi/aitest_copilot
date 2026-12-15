@@ -18,6 +18,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   applyMatchResults,
   createMatchAnalysis,
+  fetchAnalyzedChapters,
   fetchMatchAggregate,
   fetchMatchBatches,
   fetchMatchResults,
@@ -183,6 +184,15 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
   /** 累加视图的加载态（**与批次视图的 `loading` 分开**）。 */
   const [aggregateLoading, setAggregateLoading] = useState(false)
   /**
+   * **已分析章节**的角标数据（15.5 期 T252 · AC-418）。
+   *
+   * `chapter_id → 分析次数`（口径 B：只统计 `succeeded` 的批次）。
+   *
+   * **单独一个 state**（不塞进 `tree`）：角标是**跨批次**的
+   * （「这一章一共跑过几次」），而 `tree` 是**当前批次**的。
+   */
+  const [analyzedCounts, setAnalyzedCounts] = useState<Record<number, number>>({})
+  /**
    * **左树**勾选的章节 id（= 本次分析根）。
    *
    * **与主表的勾选状态必须分开**（T242 偏差 #45）：两者 id 空间不同
@@ -332,6 +342,34 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
   )
 
   /**
+   * 载入**已分析章节**的角标数据（15.5 期 T252 · AC-418）。
+   *
+   * **失败不打断页面**：角标只是提示，取不到就当「都没分析过」——
+   * 用户仍然能正常发起分析。**绝不因为角标失败而让整页白屏**。
+   *
+   * **范围**：按**当前批次的文档版本**过滤——「已分析」说的是
+   * 「这一版文档里这章跑过几次」，跨版本混在一起没有意义
+   * （换了文档版本，正文都变了，之前那次不算数）。
+   */
+  const loadAnalyzedChapters = useCallback(
+    async (versionId: number | null) => {
+      try {
+        const page = await fetchAnalyzedChapters(
+          projectId,
+          versionId == null ? undefined : { document_version_id: versionId },
+        )
+        const counts: Record<number, number> = {}
+        for (const item of page.items) counts[item.chapter_id] = item.batch_count
+        setAnalyzedCounts(counts)
+      } catch {
+        // **角标取不到就当「没分析过」**——不打断页面。
+        setAnalyzedCounts({})
+      }
+    },
+    [projectId],
+  )
+
+  /**
    * **默认批次** = **最新的 `succeeded` 批次**（15.5 期 T250 · AC-430）。
    *
    * **为什么不能取「最新那条」**：最新那条可能是 `failed`（结果行 0 行）
@@ -454,6 +492,10 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
           expectedEntityCount,
         )
         message.success(`分析完成，产出 ${scopeTree.stats.entity_count} 个实体`)
+        // **刷新已分析角标**（15.5 期 T252 · AC-418）：
+        // 这一轮跑完了 → 左树角标要从「已分析 ×1」变成「×2」。
+        // **只在成功后刷**：失败轮**不计入**口径 B，刷了也是白刷。
+        void loadAnalyzedChapters(scopeTree.document_version_id)
       } catch (error) {
         message.error(errorMessage(error))
       } finally {
@@ -461,7 +503,7 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
         setLoading(false)
       }
     },
-    [loadAnalysisWithRetry, message],
+    [loadAnalysisWithRetry, message, loadAnalyzedChapters],
   )
 
   /**
@@ -598,6 +640,9 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
             ...collectRoots(node.children),
           ])
         setCheckedChapterIds(collectRoots(scopeTree.chapters))
+        // **已分析角标**（15.5 期 T252）：按当前批次的文档版本拉。
+        // **放在最后**：它只是提示，取不到也不该影响前面的结果展示。
+        void loadAnalyzedChapters(scopeTree.document_version_id)
       } catch {
         // 没有历史批次是正常状态（第一次用）——静默降级为空页面
       }
@@ -605,7 +650,7 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
     return () => {
       cancelled = true
     }
-  }, [projectId, loadAnalysis, pickDefaultBatch])
+  }, [projectId, loadAnalysis, pickDefaultBatch, loadAnalyzedChapters])
 
   const revisionOptions = useMemo(
     () =>
@@ -664,14 +709,17 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
       setSelectedBatchId(analysisId)
       setLoading(true)
       try {
-        await loadAnalysis(analysisId)
+        const scopeTree = await loadAnalysis(analysisId)
+        // **批次切换后刷新角标**（15.5 期 T252）：不同批次可能锚在
+        // **不同的文档版本**上——换了版本，「已分析」的章节集合也不同。
+        void loadAnalyzedChapters(scopeTree.document_version_id)
       } catch (error) {
         message.error(errorMessage(error))
       } finally {
         setLoading(false)
       }
     },
-    [loadAnalysis, message],
+    [loadAnalysis, message, loadAnalyzedChapters],
   )
 
   /**
@@ -1124,6 +1172,7 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
             onCheckedChange={setCheckedChapterIds}
             keyword={keyword}
             onKeywordChange={setKeyword}
+            analyzedCounts={analyzedCounts}
           />
         </Card>
 
