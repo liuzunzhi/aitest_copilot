@@ -559,6 +559,19 @@ cd web; npm run build; npm run lint; cd ..
 **收尾时的 failures 清单 = 上述 3 条**（2 条 e2e 存量红 + 1 条后端稳定红）。
 出现任何**第 4 条** = 本期引入，必须修。
 
+**第 4 条的「偶发 SAVEPOINT 错误」判据（2026-12-15 T251 实测补充）**：
+
+> 全量回归偶尔会出现 `tests/automation/test_assets.py::test_ac_190_archive_check_precedes_role_check`
+> 报 `SAVEPOINT sa_savepoint_1 does not exist`。**它不是稳定红，是偶发污染**：
+> ① 单跑即绿（`1 passed`）；② `tests/automation/` 整目录跑即绿（`140 passed`）；
+> ③ `tests/incremental` + `tests/automation` 连跑也绿（`1333 passed`）；
+> ④ **收集顺序决定性**：`tests/automation/` 排在 `tests/incremental/` **之前**——
+> 该用例执行时 T251 的用例**还不存在**，物理上不可能受其影响。
+>
+> **成因**：既有教训（项目记忆已登记）——跨连接残留数据会让全量回归出现
+> 无业务原因的断言失败。**判定口径**：若再次出现，**stash 复核 + 连跑复核**，
+> 两次都绿即判「非本期引入」，登记但不修。
+
 ---
 
 ## 3. 任务依赖
@@ -619,7 +632,7 @@ T258（收尾）依赖以上全部
 
 | T249 | `pytest tests/incremental/test_match_aggregate_api.py` / `pytest tests/incremental` / `pytest`（全量串行）/ `scripts/check_frontend_contract.py` | 新增 **16 条全绿**；`tests/incremental` **1182 passed / 0 failures**（T248 的 1166 + 16）；后端全量 **2662 passed / 1 failed**（唯一红 = `tests/automation/test_runner.py::test_ac_185_timeout_kills_the_child_process`，**stash 掉本期改动后同样红** → 确认为存量 flaky，与本期无关）；契约脚本通过（端点 16 / 字段组 25 **未动**——前端还没调新端点，锚点在 T258 改 19 / 31）；迁移 head 仍 **0038**（T249 不加迁移） | **变异测试五连全红**：① 范围层过滤 `category` → 5 条红（AC-412 的 `total` 变 1）；② 展示过滤提前到排名前 → 2 条红（AC-412「最新=new 不进 items」挂）；③ `total` 从 `scoped` 取（与 `stats` 不同源）→ 7 条红（`total=15` vs 期望 7）；④ 轨迹查询去掉 `new` → AC-412 轨迹用例红（轨迹少 `new` 那一项）；⑤ 目标名查询改 N+1 → N+1 用例红（增量 10 条 SQL）。**恢复后全绿**。前端未改动，无需前台验证。 |
 | T250 | `npm run build` / `npm run lint` / `scripts/run_e2e.py -k "test_match_aggregate_view_ui"`（**串行**）/ `scripts/run_e2e.py -k "match_batch_view or match_poll_timeout"` / `scripts/run_e2e.py -k "match_analysis_ui or match_solidify_ui or incremental_match_fix_ui"` / `pytest tests/incremental` / `scripts/check_frontend_contract.py` | 新增 e2e **9 passed**（AC-402/403/413×4/414/430 + 布局用例）；**T247 存量 6 passed**（零回归）+ **其余 match 相关 11 passed**（零回归）；build 零报错；lint **33 warnings / 0 errors**（零新增）；`tests/incremental` **1182 passed / 0 failures**；契约脚本通过（端点 16 / 字段组 25 **未动**——锚点在 T258 改 19 / 31） | 截图落 `.screenshots/T250/`（9 张，文件名含 AC 编号）。逐张看了 5 处：① 顶部出现**批次下拉**（`B2 · 已完成 · 1 个`）+ **视图切换 Segmented**（批次视图 / 累加视图）；② 累加视图**只读**——行复选框、表头全选框、【应用变更】全部置灰，Tooltip 显示「累加视图是只读的…请切到批次视图」；③ **两列可读**：【来源批次】`B2`（+「前往」链接，Tooltip 出轨迹「B1 变更 → B2 受影响」）+【来源版本】`V1`；④ Tab ② 顶部出现「新增实体按批次查看，不做跨批次聚合」提示条，顶部有**聚合范围**标签；⑤ AC-430 现场：最新批次标 `failed` + 较早批次 `succeeded` → 挂载后**默认选 B1 · 已完成**、主表 2 行、状态标签「已完成」（**不是**「失败」）。**布局核对**：行高 33px ≤ 40px、表头单行、【判定理由】列未被压缩（260px）。**统计条口径自查**：初版两条统计条并排（批次「实体 1 个」vs 聚合「去重后实体 2 个」）自相矛盾 → 已改为**按视图二选一显示**。 |
-| T251 | | | |
+| T251 | `pytest tests/incremental/test_match_analyzed_chapters_api.py` / `pytest tests/incremental` / `pytest`（全量串行）/ `scripts/check_frontend_contract.py` | 新增 **11 条全绿**；`tests/incremental` **1193 passed / 0 failures**（T250 的 1182 + 11）；后端全量 **2674 passed / 1 failed**（唯一红 = 已登记的 `test_ac_185_timeout_kills_the_child_process`，**stash 复核仍红** → 非本期引入）；契约脚本通过（端点 16 / 字段组 25 **未动**，锚点在 T258 改 19 / 31）；迁移 head 仍 **0038**（T251 不加迁移） | **变异测试四连全红**：① 去掉 `status='succeeded'` 过滤 → 2 条红（AC-417：failed / pending / running 批次的章泄漏）；② 去掉模板过滤 → 1 条红（旧链路批次泄漏）；③ `last_analyzed_at` 取**较早** → AC-416 红（实测取到 `07:34:50.672` 而非 `07:34:50.973`）；④ `batch_count` 恒为 1 → AC-416 红。**恢复后全绿**。前端未改动，无需前台验证。**全量回归首次跑出现的第 2 条红**（`test_assets.py::test_ac_190_archive_check_precedes_role_check` 报 `SAVEPOINT does not exist`）经四条证据判定为**偶发污染、非本期引入**（单跑绿 / 整目录绿 / 连跑绿 / **收集顺序上 `tests/automation/` 排在 `tests/incremental/` 之前**），复跑全量确认不复现——判据已写进 T258 清单。 |
 | T252 | | | |
 | T253 | | | |
 | T254 | | | |
@@ -713,5 +726,16 @@ AC 文本**未做任何改动**。
 | 9 | 累加视图的「批次数」用**范围内批次数**（`stats.batch_count`），**不排除** `failed` 批次 | 累加视图回答的是「这一版文档 × 这一版基线下，**一共**跑过几轮」——失败批次也是跑过（只是没结果）。排除它会让「批次」这个数字与 `/match-batches` 的条数对不上。 |
 | 10 | 【应用变更】的 Tooltip 挂在**外层 `span`** 上，不挂按钮 | antd 的 `disabled` 按钮**不派发鼠标事件**——Tooltip 直接挂按钮会永远不弹。必须用 `span` 包一层接鼠标事件（antd 官方推荐写法）。 |
 | 11 | 累加视图的**行内入口文案用「前往」**，不是「前往该批次」 | 【来源批次】列宽只有 100px，「前往该批次」五字会把列撑宽 / 折行（行高 ≤ 40px 的红线）。testid 是 `match-go-batch-{id}`（spec §6.2 钉死的锚点），文案由前端自定；完整语义在 Tooltip 里。 |
+
+### T251（后端已分析章节端点）
+
+| # | 偏差 | 为什么 |
+|---|---|---|
+| 1 | `root_chapter_ids` 的 JSON **在 Python 里展开**，不用 `JSON_TABLE` | plan §2.3 已定：「SQL 直接展开需要 `JSON_TABLE`（MySQL 8.0.4+ 才有）」。**批次数很少**（几十个），一次查询取出后在 Python 里展开更简单，也天然处理了「同一章在多个批次里被选中」的去重。 |
+| 2 | 章节按 **`chapter_id` 升序**输出（spec 未规定顺序） | **确定性输出**——同一份数据每次返回顺序一致，前端渲染不会跳动、e2e 断言也不依赖收集顺序。 |
+| 3 | 端点**不分页**，但信封仍按统一口径给（`page=1`、`page_size=len(items)`） | spec §5.3 明确：「不分页，但信封与其他两个端点一致」。章节树要**一次性**标出所有角标，分页反而要前端自己拼。 |
+| 4 | 跨项目 `document_version_id` → **404 `DOCUMENT_NOT_FOUND`** | spec §5 的通用口径（`/match-batches` 与 `/match-aggregate` 同款）。复用 `service.ensure_document_version_in_project`——**不复用 `_load_version`**（那个额外要求「生效版本」，会把「查历史版本」误判成参数不合法）。 |
+| 5 | 「旧链路批次不计入」**由模板过滤保证**，并单独立了一条用例钉住 | 旧链路的分析记录（第一遍模板）**也有** `root_chapter_ids`（T217 起有），把它们算进来会让左树标出一堆「已分析」但点进去没有结果。`resolve_match_template_id` 把范围锁死到匹配模板——**变异测试已验证**（去掉过滤 → 该用例红）。 |
+| 6 | `list_analyzed_chapters` 返回 **`list[dict]`** 而不是分页 dict | 分页信封由**路由层**组装（`total=len(items)`、`page=1`、`page_size=len(items)`）——与另两个端点一致（`service.list_match_batches` 返回分页 dict、`list_aggregate` 返回完整 dict；本函数只管「算出哪些章节」这一件事）。 |
 
 
