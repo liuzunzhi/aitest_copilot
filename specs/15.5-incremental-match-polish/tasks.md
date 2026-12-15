@@ -636,7 +636,7 @@ T258（收尾）依赖以上全部
 | T250 | `npm run build` / `npm run lint` / `scripts/run_e2e.py -k "test_match_aggregate_view_ui"`（**串行**）/ `scripts/run_e2e.py -k "match_batch_view or match_poll_timeout"` / `scripts/run_e2e.py -k "match_analysis_ui or match_solidify_ui or incremental_match_fix_ui"` / `pytest tests/incremental` / `scripts/check_frontend_contract.py` | 新增 e2e **9 passed**（AC-402/403/413×4/414/430 + 布局用例）；**T247 存量 6 passed**（零回归）+ **其余 match 相关 11 passed**（零回归）；build 零报错；lint **33 warnings / 0 errors**（零新增）；`tests/incremental` **1182 passed / 0 failures**；契约脚本通过（端点 16 / 字段组 25 **未动**——锚点在 T258 改 19 / 31） | 截图落 `.screenshots/T250/`（9 张，文件名含 AC 编号）。逐张看了 5 处：① 顶部出现**批次下拉**（`B2 · 已完成 · 1 个`）+ **视图切换 Segmented**（批次视图 / 累加视图）；② 累加视图**只读**——行复选框、表头全选框、【应用变更】全部置灰，Tooltip 显示「累加视图是只读的…请切到批次视图」；③ **两列可读**：【来源批次】`B2`（+「前往」链接，Tooltip 出轨迹「B1 变更 → B2 受影响」）+【来源版本】`V1`；④ Tab ② 顶部出现「新增实体按批次查看，不做跨批次聚合」提示条，顶部有**聚合范围**标签；⑤ AC-430 现场：最新批次标 `failed` + 较早批次 `succeeded` → 挂载后**默认选 B1 · 已完成**、主表 2 行、状态标签「已完成」（**不是**「失败」）。**布局核对**：行高 33px ≤ 40px、表头单行、【判定理由】列未被压缩（260px）。**统计条口径自查**：初版两条统计条并排（批次「实体 1 个」vs 聚合「去重后实体 2 个」）自相矛盾 → 已改为**按视图二选一显示**。 |
 | T251 | `pytest tests/incremental/test_match_analyzed_chapters_api.py` / `pytest tests/incremental` / `pytest`（全量串行）/ `scripts/check_frontend_contract.py` | 新增 **11 条全绿**；`tests/incremental` **1193 passed / 0 failures**（T250 的 1182 + 11）；后端全量 **2674 passed / 1 failed**（唯一红 = 已登记的 `test_ac_185_timeout_kills_the_child_process`，**stash 复核仍红** → 非本期引入）；契约脚本通过（端点 16 / 字段组 25 **未动**，锚点在 T258 改 19 / 31）；迁移 head 仍 **0038**（T251 不加迁移） | **变异测试四连全红**：① 去掉 `status='succeeded'` 过滤 → 2 条红（AC-417：failed / pending / running 批次的章泄漏）；② 去掉模板过滤 → 1 条红（旧链路批次泄漏）；③ `last_analyzed_at` 取**较早** → AC-416 红（实测取到 `07:34:50.672` 而非 `07:34:50.973`）；④ `batch_count` 恒为 1 → AC-416 红。**恢复后全绿**。前端未改动，无需前台验证。**全量回归首次跑出现的第 2 条红**（`test_assets.py::test_ac_190_archive_check_precedes_role_check` 报 `SAVEPOINT does not exist`）经四条证据判定为**偶发污染、非本期引入**（单跑绿 / 整目录绿 / 连跑绿 / **收集顺序上 `tests/automation/` 排在 `tests/incremental/` 之前**），复跑全量确认不复现——判据已写进 T258 清单。 |
 | T252 | `npm run build` / `npm run lint` / `scripts/run_e2e.py -k "ac_418"` / `scripts/run_e2e.py -k "match"`（**串行**）/ `scripts/check_frontend_contract.py` | 新增 e2e **2 passed**（AC-418 前半 + 后半 ×1→×2）；**全部 match 相关 e2e 28 passed / 0 failed**（零回归，含 T247 的 6 条 / T250 的 9 条 / T242 树用例）；build 零报错；lint **33 warnings / 0 errors**（零新增）；契约脚本通过（端点 16 / 字段组 25 **未动**）；后端 `app/` **零改动**（纯前端） | 截图落 `.screenshots/T252/`（2 张）。逐张看了 4 处：① 角标文案「已分析 ×1」（Tooltip「该章已成功分析 1 次；可以再次勾选发起新的一批」）；② 标题**轻微置灰但可读**（实测 `opacity=0.55`），勾选框仍可点；③ **点角标勾选状态不变**（先清空再点角标，`[] → []`）；④ 非分析根的章节（1 概述 / 2 登录模块 / 2.2 / 3 支付模块）**全部无角标**；⑤ ×2 态截图确认新批次建好后角标变「已分析 ×2」。**变异三连全红**：① 去掉角标的 `stopTreeToggle` → 勾选被切（`[] → [12449]`，rc-tree 冒泡坑复现）；② 标题不置灰（`opacity: 1`）→ 红；③ 角标永不渲染 → 2 条红。 |
-| T253 | | | |
+| T253 | `scripts/check_migrations.py` / `alembic upgrade head` → `downgrade 0038` → `upgrade head`（往返）/ `check_migration.py --column incremental_match_results.context_text` / `check_migration.py --column baseline_new_drafts.source_match_result_id`（**串行**）/ `pytest tests/incremental` / `pytest tests/baselines/test_new_drafts_migration.py tests/common` / `pytest`（全量，干净库 `aitest_copilot_clean`，串行） | `check_migrations.py` **0 ERROR / 17 WARN**（全是 0016 / 0028 存量，0039 零新增）；往返干净（`downgrade 0039→0038` 后两列消失 `context_text=0 source_match_result_id=0`，再 `upgrade` 两列回来 `=1` `=1`）；`check_migration.py --column` 两条**均「[ OK ] 与 ORM 一致（无漂移）」**；结构核对 —— `context_text` = `mediumtext` / 可空 `YES` / 有中文注释；`source_match_result_id` = `bigint unsigned` / 可空 `YES` / 有中文注释；`baseline_new_drafts` 的外键只有 `fk_bnewd_project` / `fk_bnewd_analysis` / `fk_bnewd_creator` 三条（**无指向 `incremental_match_results` 的新外键**）；`tests/incremental` **1193 passed / 0 failures**（与 T251/T252 持平，零变化）；`tests/baselines/test_new_drafts_migration.py` + `tests/common` **127 passed**；后端全量 **2674 passed / 1 failed / 0 errors**（唯一红 = 已登记的 `test_ac_185_timeout_kills_the_child_process`，与 T251 基线**同一条**，零新增红；耗时 12m06s） | 无前台改动（纯迁移），无需前台验证。**结构核对结论**：① `context_text` 类型 `mediumtext`、可空、中文注释在；② `source_match_result_id` 类型 `bigint unsigned`、可空、中文注释在；③ 草稿表外键清单**未新增** → 「不建外键」这条硬要求达成；④ 五库 head 全部为 `0039`（`local-clean` / `local-v2` / `local-e2e` / `remote-v2` / `remote-test`，远程 `aitest_copilot_test` 此前停在 0038，本次一并升到 0039）。**两个实跑踩坑登记**：① 两条 `check_migration.py --column` **并行执行会撞 DDL**（报 `Duplicate column name 'context_text'`）——它们各自会跑 `alembic upgrade head`，必须**串行**；② `check_migration.py` / `alembic` **未显式设 `$env:DB_DSN` 时会读 `.env` 指向远程 `192.168.31.91`**，曾把远程库误升 —— 全量回归**必须显式设 `$env:DB_DSN` 指向干净库**。 |
 | T254 | | | |
 | T255 | | | |
 | T256 | | | |
@@ -742,14 +742,45 @@ AC 文本**未做任何改动**。
 
 ### T252（前端已分析角标）
 
+#### 规格澄清（**不是偏差**，2026-12-15 用户确认）
+
+> **角标判定不看 `node.is_root`，直接按 `analyzedCounts` 查。**
+>
+> **这是对规格的正确修正，不是偏离**——两个维度不该混用：
+>
+> | 概念 | 维度 | 含义 |
+> |---|---|---|
+> | `node.is_root` | **单批次** | 这一批用户勾了哪些章（当前批次的输入范围） |
+> | 「已分析 ×N」角标 | **跨批次** | 这一章历史上被成功分析过几次（跨批次的事实） |
+>
+> 两件事不是一个维度，**用 `is_root` 过滤就是拿单批次的输入范围去裁剪跨批次的历史事实**：
+> 某章上一批跑过、这一批没勾 → 角标会消失（明明是「跑过 1 次」）。
+>
+> **「只标分析根、不标扩散命中」这个约束由后端数据源保证**：
+> `GET /match-analyzed-chapters` 只返回成功批次的 `root_chapter_ids`，
+> 扩散命中的章节根本不在里面——前端不需要（也不该）再用 `is_root` 二次过滤。
+
+#### 实施偏差
+
 | # | 偏差 | 为什么 |
 |---|---|---|
-| 1 | 角标判定**不看 `node.is_root`**，直接按 `analyzedCounts` 查 | `is_root` 是**当前批次**的分析根，而角标是**跨批次**的事实——某章上一批跑过、这一批没勾，它仍该显示「已分析 ×1」。**「只标分析根、不标扩散命中」由后端数据源保证**：`GET /match-analyzed-chapters` 只返回成功批次的 `root_chapter_ids`，扩散命中的章节根本不在里面。前端若再用 `is_root` 过滤，反而会漏标（切到没勾该章的批次时角标消失）。 |
-| 2 | 置灰用 **`opacity: 0.55`**（内联 style），不用 antd 的 `disabled` / `type="secondary"` | `Typography.Text type="secondary"` 在深色主题下会变成浅灰但**对比度不足**，且语义是「次要信息」而不是「跑过了」。`opacity` 是纯视觉，**不影响任何交互**——勾选框、点击、拖拽全部照常（AC-418 要求「勾选可点、无禁用」）。 |
-| 3 | 新增 testid `match-tree-title-{id}` 挂在标题上 | e2e 要断言「标题置灰」只能量 `opacity`，而 `match-tree-node-{id}` 是**整行容器**（含角标、Tag），量它的 opacity 会被子元素继承干扰。单独挂一个标题 testid，量的就是那一行文字。**既有 testid 零改名**（R8）。 |
-| 4 | 角标刷新时机 = **挂载 + 批次切换 + 分析成功后**（失败不刷） | ① 挂载：进页面要看得到历史；② 批次切换：不同批次可能锚**不同文档版本**，「已分析」的集合不同；③ 分析成功后：×1 → ×2（AC-418 后半）。**失败轮不刷**：口径 B 不计入 failed 批次，刷了也不会变，白跑一次请求。 |
-| 5 | 角标取数失败 **静默降级为「都没分析过」**，不弹错、不白屏 | 角标是**提示性**信息——取不到不该阻断用户发起分析。`loadAnalyzedChapters` 的 `catch` 里只 `setAnalyzedCounts({})`，与 `listChapters` 失败时的降级口径一致。 |
-| 6 | e2e **新建文件** `test_match_analyzed_badge_ui.py`，不并入 `test_match_batch_view_ui.py` | 与 T250 同一个理由：后者是 T247 的 AC-399/400/401 **回归防线**，混文件会让「哪期引入的」无从追溯。 |
-| 7 | e2e 断言勾选框「可点」用 **`aria-disabled != "true"`**，不用 `to_be_enabled()` | rc-tree 的复选框是 **`<span role="checkbox">`**（`@rc-component/tree` 的 `TreeNode.js`），**没有 `<input>`** ——`input[type=checkbox]` 选择器找不到元素（首次跑就踩到，报「element(s) not found」）。Playwright 的 `to_be_enabled()` 对 span 语义不适用，改读 `aria-disabled`。 |
+| 1 | 置灰用 **`opacity: 0.55`**（内联 style），不用 antd 的 `disabled` / `type="secondary"` | `Typography.Text type="secondary"` 在深色主题下会变成浅灰但**对比度不足**，且语义是「次要信息」而不是「跑过了」。`opacity` 是纯视觉，**不影响任何交互**——勾选框、点击、拖拽全部照常（AC-418 要求「勾选可点、无禁用」）。 |
+| 2 | 新增 testid `match-tree-title-{id}` 挂在标题上 | e2e 要断言「标题置灰」只能量 `opacity`，而 `match-tree-node-{id}` 是**整行容器**（含角标、Tag），量它的 opacity 会被子元素继承干扰。单独挂一个标题 testid，量的就是那一行文字。**既有 testid 零改名**（R8）。 |
+| 3 | 角标刷新时机 = **挂载 + 批次切换 + 分析成功后**（失败不刷） | ① 挂载：进页面要看得到历史；② 批次切换：不同批次可能锚**不同文档版本**，「已分析」的集合不同；③ 分析成功后：×1 → ×2（AC-418 后半）。**失败轮不刷**：口径 B 不计入 failed 批次，刷了也不会变，白跑一次请求。 |
+| 4 | 角标取数失败 **静默降级为「都没分析过」**，不弹错、不白屏 | 角标是**提示性**信息——取不到不该阻断用户发起分析。`loadAnalyzedChapters` 的 `catch` 里只 `setAnalyzedCounts({})`，与 `listChapters` 失败时的降级口径一致。 |
+| 5 | e2e **新建文件** `test_match_analyzed_badge_ui.py`，不并入 `test_match_batch_view_ui.py` | 与 T250 同一个理由：后者是 T247 的 AC-399/400/401 **回归防线**，混文件会让「哪期引入的」无从追溯。 |
+| 6 | e2e 断言勾选框「可点」用 **`aria-disabled != "true"`**，不用 `to_be_enabled()` | rc-tree 的复选框是 **`<span role="checkbox">`**（`@rc-component/tree` 的 `TreeNode.js`），**没有 `<input>`** ——`input[type=checkbox]` 选择器找不到元素（首次跑就踩到，报「element(s) not found」）。Playwright 的 `to_be_enabled()` 对 span 语义不适用，改读 `aria-disabled`。**T258 收尾时要补进 `验证约定.md` §4 的 e2e 选择器约定**（与「antd v6 的 Select 值不在 `.ant-select-selection-item` 里」同类）。 |
+
+### T253（迁移 0039：两列）
+
+| # | 偏差 | 为什么 |
+|---|---|---|
+| 1 | **既有测试 `test_ac_301_table_has_exactly_24_columns` 改名为 `..._25_columns`**，`EXPECTED_COLUMNS` 加 `source_match_result_id` | 该断言是**列名集合严格相等**（不是「至少包含」），加列必然转红。这是**预期更新**，不是缺陷——与 15 期 T246 加 `parent_module_name`（迁移 0038）时的处理完全同款。该文件模块 docstring 已同步写明两次数变化（23→24→25）。 |
+| 2 | **新增一条断言** `test_ac_301_no_foreign_key_on_source_match_result_id` | 「不建外键」是本次迁移的**硬要求**（用户 T253 要点明写「**不建外键**，正文注明」）。光靠 `SHOW CREATE TABLE` 的人工核对留不下回归保护——将来有人「顺手补个外键」时要有条测试立刻红。断言 `incremental_match_results` **不在**草稿表的外键指向集合里。 |
+| 3 | `context_text` 用 **`MEDIUMTEXT`** 而不是 `TEXT` | `TEXT` 上限 64KB。上下文是「命中行 ±3 行」且表格行带 `【表头】`，一章里多张表就可能超；`MEDIUMTEXT` 是 16MB，装得下且**不改变语义**（读侧按 JSON 解析）。spec §4 只写了「可存 JSON 信封」，未指定类型——选型理由登记在此。 |
+| 4 | `context_text` 的列注释写成「**仅 category=new 写，其余为空**」 | spec §4 未规定哪些行写这个列。定死为「只有新增类写」有两个好处：① `changed` / `affected` 有基线侧正文可比对（走既有 `diff_excerpt` 通道），写原文上下文是冗余；② T254 的采集逻辑据此**只对新增类采集**，省掉一半无用的行扫描。 |
+| 5 | `downgrade()` **先删 `source_match_result_id` 再删 `context_text`** | 反向顺序（与 `upgrade` 相反）是好习惯——万一将来给这两列加了索引或外键，删列顺序错了会撞「索引仍存在」的错。**当前两列都无索引无外键**，顺序不影响功能，但保持与 `upgrade` 严格反序。 |
+| 6 | 迁移文件头**显式列出 downgrade 会丢什么**（上下文 + AI 补全 / 草稿→结果行关联 id） | 用户 T253 要点明写「文件头写明『会丢上下文与关联 id』」。写清「草稿行本身仍在，只是详情抽屉再也找不到原文上下文」——避免后人误以为 downgrade 会连带删草稿。 |
+| 7 | **验证命令里的 `check_migration.py --column` 两次必须串行** | 两条命令各自会跑 `alembic upgrade head`；**并行执行时两次 DDL 并发撞车**，实测报 `Duplicate column name 'context_text'`。这是本次实跑踩到的真问题，登记在此避免后人重蹈。 |
 
 
