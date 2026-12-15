@@ -47,11 +47,18 @@
 
 ## 1. 执行约定
 
-引用 `specs/验证约定.md`。**三条最常踩的**：
+引用 `specs/验证约定.md`。**六条最常踩的**：
 
 1. 后端全量**必须串行**（`-n auto` → Deadlock / SAVEPOINT 不存在）；
 2. 全量命令**不加 `-q`**（`addopts` 已含 `-q`，重复会吞统计行）；
-3. 改迁移必跑 `scripts/check_migrations.py`（静态）+ `scripts/check_migration.py`（结构）+ 往返。
+3. 改迁移必跑 `scripts/check_migrations.py`（静态）+ `scripts/check_migration.py`（结构）+ 往返；
+4. **任何连库的命令先显式设 `$env:DB_DSN`**（不设 = 默认连远程库，见 §3.5 铁律四）；
+5. **连库的迁移命令必须串行**（两条 `--column` 并行会撞 DDL，见 §3.6 铁律六）；
+6. 判定「存量红还是本期引入」用 **`git stash` 复核**（见 §3.5 存量红判定口径）。
+
+> **2026-12-15 更新**：本期踩的坑已全部固化进 `specs/验证约定.md`
+> （新增「踩坑速查表」+ §3.5 铁律四 + §3.6 铁律六 / 七 + §4.3.1 + §4.4.1 + §4.4.2）。
+> **下期开工前先读那张速查表**。
 
 ### 1.1 交付节奏（细颗粒度红线）
 
@@ -539,6 +546,7 @@ cd web; npm run build; npm run lint; cd ..
 | **真实文档实体数** | 3.2 章：**清洗前 15 → 清洗后 ≤ 11**（垃圾 4 条全部消失）；差值 ≥ 4 |
 | **语义补全有值** | 至少 **1 条**接口实体的 `ai_description` 非空且人工可读（不是原文照抄、不是兜底文案） |
 | 真实文档 | 清洗后实体清单里**没有任何**标题行 / 表头行 / 分隔行 |
+| **验证约定补全** | 本期踩的坑**已全部固化**进 `specs/验证约定.md` —— **✅ 已于 2026-12-15 完成**（提交 `83bba95`）：新增「踩坑速查表」（文件开头）+ §3.5 铁律四（不设 `DB_DSN` = 连远程库）+ §3.5「存量红判定口径」+ §3.6 铁律六（迁移命令必须串行）+ §3.6 铁律七（迁移命令必须先设 `DB_DSN`）+ §4.3.1（antd v6 Select / rc-tree 复选框选择器坑）+ §4.4.1（e2e 文件隔离约定）+ §4.4.2（disabled 按钮 Tooltip 挂 span）。**收尾时只需核对「速查表里本期新增的条目仍在」** |
 
 ### T258「已知存量红」登记清单（**非本期引入**，逐条给出归属与证据）
 
@@ -769,7 +777,7 @@ AC 文本**未做任何改动**。
 | 3 | 角标刷新时机 = **挂载 + 批次切换 + 分析成功后**（失败不刷） | ① 挂载：进页面要看得到历史；② 批次切换：不同批次可能锚**不同文档版本**，「已分析」的集合不同；③ 分析成功后：×1 → ×2（AC-418 后半）。**失败轮不刷**：口径 B 不计入 failed 批次，刷了也不会变，白跑一次请求。 |
 | 4 | 角标取数失败 **静默降级为「都没分析过」**，不弹错、不白屏 | 角标是**提示性**信息——取不到不该阻断用户发起分析。`loadAnalyzedChapters` 的 `catch` 里只 `setAnalyzedCounts({})`，与 `listChapters` 失败时的降级口径一致。 |
 | 5 | e2e **新建文件** `test_match_analyzed_badge_ui.py`，不并入 `test_match_batch_view_ui.py` | 与 T250 同一个理由：后者是 T247 的 AC-399/400/401 **回归防线**，混文件会让「哪期引入的」无从追溯。 |
-| 6 | e2e 断言勾选框「可点」用 **`aria-disabled != "true"`**，不用 `to_be_enabled()` | rc-tree 的复选框是 **`<span role="checkbox">`**（`@rc-component/tree` 的 `TreeNode.js`），**没有 `<input>`** ——`input[type=checkbox]` 选择器找不到元素（首次跑就踩到，报「element(s) not found」）。Playwright 的 `to_be_enabled()` 对 span 语义不适用，改读 `aria-disabled`。**T258 收尾时要补进 `验证约定.md` §4 的 e2e 选择器约定**（与「antd v6 的 Select 值不在 `.ant-select-selection-item` 里」同类）。 |
+| 6 | e2e 断言勾选框「可点」用 **`aria-disabled != "true"`**，不用 `to_be_enabled()` | rc-tree 的复选框是 **`<span role="checkbox">`**（`@rc-component/tree` 的 `TreeNode.js`），**没有 `<input>`** ——`input[type=checkbox]` 选择器找不到元素（首次跑就踩到，报「element(s) not found」）。Playwright 的 `to_be_enabled()` 对 span 语义不适用，改读 `aria-disabled`。**✅ 已于 2026-12-15 补进 `验证约定.md` §4.3.1「antd v6 / rc-component 的两个已知选择器坑」**（与「antd v6 的 Select 值不在 `.ant-select-selection-item` 里」同类），T258 收尾时只需**核对该条仍在**即可。 |
 
 ### T253（迁移 0039：两列）
 
