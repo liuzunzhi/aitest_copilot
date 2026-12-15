@@ -559,18 +559,20 @@ cd web; npm run build; npm run lint; cd ..
 **收尾时的 failures 清单 = 上述 3 条**（2 条 e2e 存量红 + 1 条后端稳定红）。
 出现任何**第 4 条** = 本期引入，必须修。
 
-**第 4 条的「偶发 SAVEPOINT 错误」判据（2026-12-15 T251 实测补充）**：
+#### 清单分两类（2026-12-15 用户确认）
 
-> 全量回归偶尔会出现 `tests/automation/test_assets.py::test_ac_190_archive_check_precedes_role_check`
-> 报 `SAVEPOINT sa_savepoint_1 does not exist`。**它不是稳定红，是偶发污染**：
-> ① 单跑即绿（`1 passed`）；② `tests/automation/` 整目录跑即绿（`140 passed`）；
-> ③ `tests/incremental` + `tests/automation` 连跑也绿（`1333 passed`）；
-> ④ **收集顺序决定性**：`tests/automation/` 排在 `tests/incremental/` **之前**——
-> 该用例执行时 T251 的用例**还不存在**，物理上不可能受其影响。
->
+| 类别 | 条目 | 判定口径 | 处置 |
+|---|---|---|---|
+| **稳定红** | 第 3 条 `test_ac_185_timeout_kills_the_child_process` | **stash 复核**：stash 掉本期全部改动后单跑**仍红** → 非本期引入 | 登记，**不修**，不阻塞交付 |
+| **偶发污染** | `tests/automation/test_assets.py::test_ac_190_archive_check_precedes_role_check`（报 `SAVEPOINT sa_savepoint_1 does not exist`） | **单跑绿 + 收集序排除**：① 单跑即绿（`1 passed`）；② 整目录跑即绿（`140 passed`）；③ `tests/incremental` + `tests/automation` 连跑也绿（`1333 passed`）；④ **收集顺序决定性**——`tests/automation/` 排在 `tests/incremental/` **之前**，该用例执行时本期代码**还不存在**，物理上不可能受影响 | **登记「待观察」**：若 T258 全量收尾时复现，**单独立项**处理；本条**不计入** failures 清单 |
+
+> **为什么偶发类用「单跑绿 + 收集序排除」而不是 stash 复核**：stash 只能证伪
+> 「本期改动导致」，但**偶发污染的成因是跨连接残留**（既有教训）——
+> 它的表现是「同样的代码，有时绿有时红」，stash 与否都可能红。
+> **收集序排除是硬排除法**：用例执行时本期代码不存在 → 无论 stash 与否都不可能相关。
+
 > **成因**：既有教训（项目记忆已登记）——跨连接残留数据会让全量回归出现
-> 无业务原因的断言失败。**判定口径**：若再次出现，**stash 复核 + 连跑复核**，
-> 两次都绿即判「非本期引入」，登记但不修。
+> 无业务原因的断言失败。**T251 全量复跑已确认不复现**（`2674 passed / 1 failed`）。
 
 ---
 
@@ -633,7 +635,7 @@ T258（收尾）依赖以上全部
 | T249 | `pytest tests/incremental/test_match_aggregate_api.py` / `pytest tests/incremental` / `pytest`（全量串行）/ `scripts/check_frontend_contract.py` | 新增 **16 条全绿**；`tests/incremental` **1182 passed / 0 failures**（T248 的 1166 + 16）；后端全量 **2662 passed / 1 failed**（唯一红 = `tests/automation/test_runner.py::test_ac_185_timeout_kills_the_child_process`，**stash 掉本期改动后同样红** → 确认为存量 flaky，与本期无关）；契约脚本通过（端点 16 / 字段组 25 **未动**——前端还没调新端点，锚点在 T258 改 19 / 31）；迁移 head 仍 **0038**（T249 不加迁移） | **变异测试五连全红**：① 范围层过滤 `category` → 5 条红（AC-412 的 `total` 变 1）；② 展示过滤提前到排名前 → 2 条红（AC-412「最新=new 不进 items」挂）；③ `total` 从 `scoped` 取（与 `stats` 不同源）→ 7 条红（`total=15` vs 期望 7）；④ 轨迹查询去掉 `new` → AC-412 轨迹用例红（轨迹少 `new` 那一项）；⑤ 目标名查询改 N+1 → N+1 用例红（增量 10 条 SQL）。**恢复后全绿**。前端未改动，无需前台验证。 |
 | T250 | `npm run build` / `npm run lint` / `scripts/run_e2e.py -k "test_match_aggregate_view_ui"`（**串行**）/ `scripts/run_e2e.py -k "match_batch_view or match_poll_timeout"` / `scripts/run_e2e.py -k "match_analysis_ui or match_solidify_ui or incremental_match_fix_ui"` / `pytest tests/incremental` / `scripts/check_frontend_contract.py` | 新增 e2e **9 passed**（AC-402/403/413×4/414/430 + 布局用例）；**T247 存量 6 passed**（零回归）+ **其余 match 相关 11 passed**（零回归）；build 零报错；lint **33 warnings / 0 errors**（零新增）；`tests/incremental` **1182 passed / 0 failures**；契约脚本通过（端点 16 / 字段组 25 **未动**——锚点在 T258 改 19 / 31） | 截图落 `.screenshots/T250/`（9 张，文件名含 AC 编号）。逐张看了 5 处：① 顶部出现**批次下拉**（`B2 · 已完成 · 1 个`）+ **视图切换 Segmented**（批次视图 / 累加视图）；② 累加视图**只读**——行复选框、表头全选框、【应用变更】全部置灰，Tooltip 显示「累加视图是只读的…请切到批次视图」；③ **两列可读**：【来源批次】`B2`（+「前往」链接，Tooltip 出轨迹「B1 变更 → B2 受影响」）+【来源版本】`V1`；④ Tab ② 顶部出现「新增实体按批次查看，不做跨批次聚合」提示条，顶部有**聚合范围**标签；⑤ AC-430 现场：最新批次标 `failed` + 较早批次 `succeeded` → 挂载后**默认选 B1 · 已完成**、主表 2 行、状态标签「已完成」（**不是**「失败」）。**布局核对**：行高 33px ≤ 40px、表头单行、【判定理由】列未被压缩（260px）。**统计条口径自查**：初版两条统计条并排（批次「实体 1 个」vs 聚合「去重后实体 2 个」）自相矛盾 → 已改为**按视图二选一显示**。 |
 | T251 | `pytest tests/incremental/test_match_analyzed_chapters_api.py` / `pytest tests/incremental` / `pytest`（全量串行）/ `scripts/check_frontend_contract.py` | 新增 **11 条全绿**；`tests/incremental` **1193 passed / 0 failures**（T250 的 1182 + 11）；后端全量 **2674 passed / 1 failed**（唯一红 = 已登记的 `test_ac_185_timeout_kills_the_child_process`，**stash 复核仍红** → 非本期引入）；契约脚本通过（端点 16 / 字段组 25 **未动**，锚点在 T258 改 19 / 31）；迁移 head 仍 **0038**（T251 不加迁移） | **变异测试四连全红**：① 去掉 `status='succeeded'` 过滤 → 2 条红（AC-417：failed / pending / running 批次的章泄漏）；② 去掉模板过滤 → 1 条红（旧链路批次泄漏）；③ `last_analyzed_at` 取**较早** → AC-416 红（实测取到 `07:34:50.672` 而非 `07:34:50.973`）；④ `batch_count` 恒为 1 → AC-416 红。**恢复后全绿**。前端未改动，无需前台验证。**全量回归首次跑出现的第 2 条红**（`test_assets.py::test_ac_190_archive_check_precedes_role_check` 报 `SAVEPOINT does not exist`）经四条证据判定为**偶发污染、非本期引入**（单跑绿 / 整目录绿 / 连跑绿 / **收集顺序上 `tests/automation/` 排在 `tests/incremental/` 之前**），复跑全量确认不复现——判据已写进 T258 清单。 |
-| T252 | | | |
+| T252 | `npm run build` / `npm run lint` / `scripts/run_e2e.py -k "ac_418"` / `scripts/run_e2e.py -k "match"`（**串行**）/ `scripts/check_frontend_contract.py` | 新增 e2e **2 passed**（AC-418 前半 + 后半 ×1→×2）；**全部 match 相关 e2e 28 passed / 0 failed**（零回归，含 T247 的 6 条 / T250 的 9 条 / T242 树用例）；build 零报错；lint **33 warnings / 0 errors**（零新增）；契约脚本通过（端点 16 / 字段组 25 **未动**）；后端 `app/` **零改动**（纯前端） | 截图落 `.screenshots/T252/`（2 张）。逐张看了 4 处：① 角标文案「已分析 ×1」（Tooltip「该章已成功分析 1 次；可以再次勾选发起新的一批」）；② 标题**轻微置灰但可读**（实测 `opacity=0.55`），勾选框仍可点；③ **点角标勾选状态不变**（先清空再点角标，`[] → []`）；④ 非分析根的章节（1 概述 / 2 登录模块 / 2.2 / 3 支付模块）**全部无角标**；⑤ ×2 态截图确认新批次建好后角标变「已分析 ×2」。**变异三连全红**：① 去掉角标的 `stopTreeToggle` → 勾选被切（`[] → [12449]`，rc-tree 冒泡坑复现）；② 标题不置灰（`opacity: 1`）→ 红；③ 角标永不渲染 → 2 条红。 |
 | T253 | | | |
 | T254 | | | |
 | T255 | | | |
@@ -737,5 +739,17 @@ AC 文本**未做任何改动**。
 | 4 | 跨项目 `document_version_id` → **404 `DOCUMENT_NOT_FOUND`** | spec §5 的通用口径（`/match-batches` 与 `/match-aggregate` 同款）。复用 `service.ensure_document_version_in_project`——**不复用 `_load_version`**（那个额外要求「生效版本」，会把「查历史版本」误判成参数不合法）。 |
 | 5 | 「旧链路批次不计入」**由模板过滤保证**，并单独立了一条用例钉住 | 旧链路的分析记录（第一遍模板）**也有** `root_chapter_ids`（T217 起有），把它们算进来会让左树标出一堆「已分析」但点进去没有结果。`resolve_match_template_id` 把范围锁死到匹配模板——**变异测试已验证**（去掉过滤 → 该用例红）。 |
 | 6 | `list_analyzed_chapters` 返回 **`list[dict]`** 而不是分页 dict | 分页信封由**路由层**组装（`total=len(items)`、`page=1`、`page_size=len(items)`）——与另两个端点一致（`service.list_match_batches` 返回分页 dict、`list_aggregate` 返回完整 dict；本函数只管「算出哪些章节」这一件事）。 |
+
+### T252（前端已分析角标）
+
+| # | 偏差 | 为什么 |
+|---|---|---|
+| 1 | 角标判定**不看 `node.is_root`**，直接按 `analyzedCounts` 查 | `is_root` 是**当前批次**的分析根，而角标是**跨批次**的事实——某章上一批跑过、这一批没勾，它仍该显示「已分析 ×1」。**「只标分析根、不标扩散命中」由后端数据源保证**：`GET /match-analyzed-chapters` 只返回成功批次的 `root_chapter_ids`，扩散命中的章节根本不在里面。前端若再用 `is_root` 过滤，反而会漏标（切到没勾该章的批次时角标消失）。 |
+| 2 | 置灰用 **`opacity: 0.55`**（内联 style），不用 antd 的 `disabled` / `type="secondary"` | `Typography.Text type="secondary"` 在深色主题下会变成浅灰但**对比度不足**，且语义是「次要信息」而不是「跑过了」。`opacity` 是纯视觉，**不影响任何交互**——勾选框、点击、拖拽全部照常（AC-418 要求「勾选可点、无禁用」）。 |
+| 3 | 新增 testid `match-tree-title-{id}` 挂在标题上 | e2e 要断言「标题置灰」只能量 `opacity`，而 `match-tree-node-{id}` 是**整行容器**（含角标、Tag），量它的 opacity 会被子元素继承干扰。单独挂一个标题 testid，量的就是那一行文字。**既有 testid 零改名**（R8）。 |
+| 4 | 角标刷新时机 = **挂载 + 批次切换 + 分析成功后**（失败不刷） | ① 挂载：进页面要看得到历史；② 批次切换：不同批次可能锚**不同文档版本**，「已分析」的集合不同；③ 分析成功后：×1 → ×2（AC-418 后半）。**失败轮不刷**：口径 B 不计入 failed 批次，刷了也不会变，白跑一次请求。 |
+| 5 | 角标取数失败 **静默降级为「都没分析过」**，不弹错、不白屏 | 角标是**提示性**信息——取不到不该阻断用户发起分析。`loadAnalyzedChapters` 的 `catch` 里只 `setAnalyzedCounts({})`，与 `listChapters` 失败时的降级口径一致。 |
+| 6 | e2e **新建文件** `test_match_analyzed_badge_ui.py`，不并入 `test_match_batch_view_ui.py` | 与 T250 同一个理由：后者是 T247 的 AC-399/400/401 **回归防线**，混文件会让「哪期引入的」无从追溯。 |
+| 7 | e2e 断言勾选框「可点」用 **`aria-disabled != "true"`**，不用 `to_be_enabled()` | rc-tree 的复选框是 **`<span role="checkbox">`**（`@rc-component/tree` 的 `TreeNode.js`），**没有 `<input>`** ——`input[type=checkbox]` 选择器找不到元素（首次跑就踩到，报「element(s) not found」）。Playwright 的 `to_be_enabled()` 对 span 语义不适用，改读 `aria-disabled`。 |
 
 
