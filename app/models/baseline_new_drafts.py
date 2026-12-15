@@ -152,6 +152,11 @@ class BaselineNewDraft(Base):
     source: Mapped[str] = mapped_column(
         String(16), nullable=False, comment="草稿来源：first_pass / second_pass"
     )
+    source_match_result_id: Mapped[int | None] = mapped_column(
+        BIGINT(unsigned=True),
+        nullable=True,
+        comment="产生该草稿的匹配结果行 id（不建外键：结果行可被清理，草稿要能活得更久）",
+    )
     status: Mapped[str] = mapped_column(
         String(16),
         nullable=False,

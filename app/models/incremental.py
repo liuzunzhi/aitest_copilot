@@ -649,6 +649,11 @@ class IncrementalMatchResult(Base):
         nullable=True,
         comment="新增类对应的草稿行 id（不建外键：草稿只是溯源快照）",
     )
+    context_text: Mapped[str | None] = mapped_column(
+        MEDIUMTEXT,
+        nullable=True,
+        comment="新增类实体的原文上下文（JSON 信封：raw_lines + ai_status；仅 category=new 写，其余为空）",
+    )
     status: Mapped[str] = mapped_column(
         String(16),
         nullable=False,

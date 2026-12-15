@@ -1,6 +1,6 @@
 """迁移 `0033` 的数据库层断言（13 期 T188 · `baseline_new_drafts`）。
 
-覆盖：表真的建出来了；24 列的列名集合与 spec §4.1 一致；
+覆盖：表真的建出来了；25 列的列名集合与 spec §4.1 一致；
 4 个 CHECK 分别拒绝非法值（MySQL 3819）；`status` 默认 `'pending'`、
 `label_type` 默认 `'new'`；4 个索引都在；`analysis_id` 外键带 CASCADE。
 
@@ -9,6 +9,9 @@
 
 **15 期 T246 改了列数**：新增 `parent_module_name`（迁移 0038），
 23 列 → 24 列。
+
+**15.5 期 T253 又改了列数**：新增 `source_match_result_id`（迁移 0039），
+24 列 → 25 列。
 """
 
 import uuid
@@ -46,6 +49,8 @@ EXPECTED_COLUMNS = {
     "rationale",
     "suspected_target_type",
     "suspected_target_id",
+    # 15.5 期 T253：草稿回指产生它的匹配结果行（不建外键）
+    "source_match_result_id",
     "source",
     "status",
     "adopted_entity_type",
@@ -102,15 +107,16 @@ def test_ac_301_table_exists(engine: Engine):
     assert TABLE in names
 
 
-def test_ac_301_table_has_exactly_24_columns(engine: Engine):
-    """表结构与 spec §4.1 的字段表**逐列一致**（24 列）。
+def test_ac_301_table_has_exactly_25_columns(engine: Engine):
+    """表结构与 spec §4.1 的字段表**逐列一致**（25 列）。
 
     用「列名集合相等」而不是「列数相等」——
     集合相等能同时锁住「不多不少」和「没有拼错名字」。
 
     **这里保持严格相等是对的**（与「既有表加列」的情形不同）：
     `baseline_new_drafts` 是 13 期**新建**的表，此后只加过 15 期 T246 的
-    `parent_module_name` 一列（见迁移 0038）。
+    `parent_module_name`（迁移 0038）与 15.5 期 T253 的
+    `source_match_result_id`（迁移 0039）两列。
     如果将来给它加列，这条断言转红正是**想要的效果**——
     提醒人同步更新 spec §4.1 的字段表。
     真正脆弱的是「既有表加列」场景（见
@@ -119,7 +125,7 @@ def test_ac_301_table_has_exactly_24_columns(engine: Engine):
     """
     columns = _columns(engine)
     assert set(columns) == EXPECTED_COLUMNS
-    assert len(EXPECTED_COLUMNS) == 24
+    assert len(EXPECTED_COLUMNS) == 25
 
 
 def test_ac_301_status_defaults_to_pending(engine: Engine):
@@ -175,6 +181,26 @@ def test_ac_301_no_foreign_key_on_trace_columns(engine: Engine):
     assert "documents" not in referred
     assert "document_versions" not in referred
     assert "document_chapters" not in referred
+
+
+def test_ac_301_no_foreign_key_on_source_match_result_id(engine: Engine):
+    """**15.5 期 T253**：`source_match_result_id` **不建外键**。
+
+    **为什么**：匹配结果行会被**归档 / 清理**，草稿要能活得更久。
+    建外键会让「清理结果行」被草稿阻塞（MySQL 1451
+    「Cannot delete or update a parent row」）。
+
+    **外键的语义是「父子同生共死」**，而这里的关系是**溯源指引**——
+    结果行没了，草稿仍然要能读（只是「原文上下文」那一段降级为空）。
+    与 `incremental_match_results.draft_id` / `matched_target_id` 同款处理
+    （迁移 0037 已明确：多态 / 溯源列一律不建外键）。
+    """
+    referred = {
+        item["referred_table"] for item in inspect(engine).get_foreign_keys(TABLE)
+    }
+    assert "incremental_match_results" not in referred, (
+        f"source_match_result_id 不该建外键，实际外键指向：{referred}"
+    )
 
 
 def test_ac_301_defaults_are_applied_on_insert(db: Session):
