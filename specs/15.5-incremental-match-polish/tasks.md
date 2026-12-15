@@ -548,16 +548,16 @@ cd web; npm run build; npm run lint; cd ..
 |---|---|---|---|---|
 | 1 | `tests/e2e/test_incremental_legacy_migrated_ui.py::test_ac_31_lifecycle*` | e2e | 15 期之前的旧轨迁移用例 | §0 基线即登记为存量红（`120 passed / 2 failed` 中的一条），15.5 期对这些用例零改动 |
 | 2 | `tests/e2e/test_incremental_legacy_migrated_ui.py::test_ac_33_34_archived*` | e2e | 同上 | 同上 |
-| 3 | `tests/automation/test_runner.py::test_ac_185_timeout_kills_the_child_process` | 后端全量 | 09 期自动化 | **时间敏感 flaky**：单跑即绿（本次实测 `1 passed in 3.61s`）；本期对 `app/automation/` 与 `tests/automation/` **零改动**；T245 提交说明里已登记同一条 |
+| 3 | `tests/automation/test_runner.py::test_ac_185_timeout_kills_the_child_process` | 后端全量 | 09 期自动化 | **当前环境下的稳定红**（不是 flaky）：`git stash` 掉 15.5 期全部改动后**单跑仍红**（实测 `1 failed in 4.69s`），证明与本期无关；失败原因是子进程**没写 PID 文件**（`worker.pid` 不存在 → 断言「样例没跑起来」）；本期对 `app/automation/` 与 `tests/automation/` **零改动**；T245 提交说明里已登记同一条 |
 
-**验证口径**：收尾时若第 3 条仍红，先单跑复核（`pytest tests/automation/test_runner.py -k "timeout_kills"`）——
-单跑绿即判 flaky，写入交付说明「非本期引入」，不阻塞交付。
+**判定口径（2026-12-15 用户确认，替代原「单跑绿即判 flaky」）**：
 
-**2026-12-15（T249）复核补充**：该用例的「单跑即绿」**不再成立**——T249 全量回归时它红了，
-`git stash` 掉 T249 全部改动后**单跑仍红**（`1 failed in 4.69s`），证明与本期无关，
-但它从「flaky」变成了「当前环境下的稳定红」。失败原因是子进程**没写 PID 文件**
-（`worker.pid` 不存在 → 断言「样例没跑起来」），属 09 期自动化模块的环境 / 时序问题。
-**归属不变（非本期引入）**，T258 收尾时按「先 stash 复核 → 确认与本期无关 → 登记」处理。
+> 收尾时若第 3 条仍红，**先 `git stash` 掉本期全部改动再单跑复核**——
+> **stash 后仍红即判「非本期引入」**，写入交付说明并登记，**不修、不阻塞交付**。
+> （原口径「单跑绿即判 flaky」已失效：该用例在本机已变成稳定红，单跑绿不能作为放行依据。）
+
+**收尾时的 failures 清单 = 上述 3 条**（2 条 e2e 存量红 + 1 条后端稳定红）。
+出现任何**第 4 条** = 本期引入，必须修。
 
 ---
 
@@ -618,7 +618,7 @@ T258（收尾）依赖以上全部
 | T247.1 | `pytest <5 个 match 相关 e2e 文件> -m e2e --base-url http://127.0.0.1:5174`（**串行**） | **27 passed / 0 failed**（修前 23 passed / 4 failed）。修复 4 条：`test_progress_poll_404_stops_ui`（T240）/ `t241_tabs_drafts_adopt`（T241）/ `solidify_adopt_new_entity`（T242）/ `ac_315_settle_from_baseline_management_ui`（T248 D6 副作用，用户批准并入）。AC-399/400/401 复核 **6 passed**。产品代码零改动（`git diff app/` 为空）。 | 无前台截图需求（纯 e2e 修复）。**关键证据**：① e2e 库 `users` 实测 `min(id)=3782`、admin id=3782、**无 id=1** → 写死 `created_by=1` 必撞 `fk_bnewd_creator` 1452；② **并行跑 e2e 会互相清库**（两会话 `cleanup_e2e_data` 互删 `e2e-` 项目 → `PROJECT_NOT_FOUND` 假红），必须串行。 |
 
 | T249 | `pytest tests/incremental/test_match_aggregate_api.py` / `pytest tests/incremental` / `pytest`（全量串行）/ `scripts/check_frontend_contract.py` | 新增 **16 条全绿**；`tests/incremental` **1182 passed / 0 failures**（T248 的 1166 + 16）；后端全量 **2662 passed / 1 failed**（唯一红 = `tests/automation/test_runner.py::test_ac_185_timeout_kills_the_child_process`，**stash 掉本期改动后同样红** → 确认为存量 flaky，与本期无关）；契约脚本通过（端点 16 / 字段组 25 **未动**——前端还没调新端点，锚点在 T258 改 19 / 31）；迁移 head 仍 **0038**（T249 不加迁移） | **变异测试五连全红**：① 范围层过滤 `category` → 5 条红（AC-412 的 `total` 变 1）；② 展示过滤提前到排名前 → 2 条红（AC-412「最新=new 不进 items」挂）；③ `total` 从 `scoped` 取（与 `stats` 不同源）→ 7 条红（`total=15` vs 期望 7）；④ 轨迹查询去掉 `new` → AC-412 轨迹用例红（轨迹少 `new` 那一项）；⑤ 目标名查询改 N+1 → N+1 用例红（增量 10 条 SQL）。**恢复后全绿**。前端未改动，无需前台验证。 |
-| T250 | | | |
+| T250 | `npm run build` / `npm run lint` / `scripts/run_e2e.py -k "test_match_aggregate_view_ui"`（**串行**）/ `scripts/run_e2e.py -k "match_batch_view or match_poll_timeout"` / `scripts/run_e2e.py -k "match_analysis_ui or match_solidify_ui or incremental_match_fix_ui"` / `pytest tests/incremental` / `scripts/check_frontend_contract.py` | 新增 e2e **9 passed**（AC-402/403/413×4/414/430 + 布局用例）；**T247 存量 6 passed**（零回归）+ **其余 match 相关 11 passed**（零回归）；build 零报错；lint **33 warnings / 0 errors**（零新增）；`tests/incremental` **1182 passed / 0 failures**；契约脚本通过（端点 16 / 字段组 25 **未动**——锚点在 T258 改 19 / 31） | 截图落 `.screenshots/T250/`（9 张，文件名含 AC 编号）。逐张看了 5 处：① 顶部出现**批次下拉**（`B2 · 已完成 · 1 个`）+ **视图切换 Segmented**（批次视图 / 累加视图）；② 累加视图**只读**——行复选框、表头全选框、【应用变更】全部置灰，Tooltip 显示「累加视图是只读的…请切到批次视图」；③ **两列可读**：【来源批次】`B2`（+「前往」链接，Tooltip 出轨迹「B1 变更 → B2 受影响」）+【来源版本】`V1`；④ Tab ② 顶部出现「新增实体按批次查看，不做跨批次聚合」提示条，顶部有**聚合范围**标签；⑤ AC-430 现场：最新批次标 `failed` + 较早批次 `succeeded` → 挂载后**默认选 B1 · 已完成**、主表 2 行、状态标签「已完成」（**不是**「失败」）。**布局核对**：行高 33px ≤ 40px、表头单行、【判定理由】列未被压缩（260px）。**统计条口径自查**：初版两条统计条并排（批次「实体 1 个」vs 聚合「去重后实体 2 个」）自相矛盾 → 已改为**按视图二选一显示**。 |
 | T251 | | | |
 | T252 | | | |
 | T253 | | | |
@@ -697,5 +697,21 @@ AC 文本**未做任何改动**。
 | 6 | N+1 验证用例用 **page_size 2 → 12**（而非 1 → 10），容差 **2 条 SQL** | 用 1 → 10 时，page_size=1 那一页**可能碰巧**少触发一条批量查询，差值会被误读成 N+1（实测 13 → 14 条）。用「行数翻 6 倍」比增量：真 N+1 会差 10 条，批量查询只差常数条。**变异测试已验证**：目标名查询改成循环后增量 10 条 → 用例红。 |
 | 7 | `low_confidence` 阈值**取 `matcher.LOW_CONFIDENCE_THRESHOLD`**，并随响应下发 `low_confidence_threshold` | 与 15 期 `scope-tree` 口径一致（spec §3.10 / P1-8）：阈值**由后端下发**，前端不硬编码 0.70。 |
 | 8 | 归档行（`status='archived'`）**不进聚合**（① 范围层就排除） | 15 期重跑语义是「归档旧行、不物理删除」（R7 / R10）。归档行是**上一轮**的结论，不该参与本轮的代表行选举。`deduped_from` 也只数 active 行——AC-415 用例里 3 行数据（2 active + 1 archived）→ `deduped_from=2`。 |
+
+### T250（前端批次下拉 + 累加视图）
+
+| # | 偏差 | 为什么 |
+|---|---|---|
+| 1 | **页面挂载改走 `GET /match-batches`**，不再走 `GET /analyses` + 前端按 `template_name` 过滤 | 原实现的过滤是为了在**新旧链路混在一起**的列表里挑出精准比对的记录。T248 给了专用的批次端点（**只含匹配模板的批次**），过滤该由**后端**做——前端过滤拿不到 `status`（`AnalysisOut.status` 是旧链路的语义），而 AC-430「默认选最新 `succeeded` 批次」**必须**读真实状态。`MATCH_TEMPLATE_NAME` 常量随之从前端删除（`import.meta.env` 构建后仍留着它是死代码）。 |
+| 2 | 批次视图与累加视图的行**归一化成同一个 `MatchTableRow`**（新增 `matchMeta.toTableRow` / `toAggregateTableRow`） | 两种视图的数据源字段名不同（`analysis_id` / `root_chapter_title` vs `latest_analysis_id` / `source_chapter_title`）。不归一化就得在**每个列**里判「我现在在哪个视图」——8 列就是 8 处三元判断。归一化后表格组件**完全不知道自己在哪个视图**，只多两个字段（`source_batch_label` / `source_version_label`，批次视图恒为 `null`）。 |
+| 3 | 【来源批次】【来源版本】两列**只在累加视图渲染**（`readOnly` 为真时才加列） | spec §6.2 只说「新增两列」，没说在哪个视图。批次视图里**整页同一批次、同一版本**——两列全是重复信息，且「来源版本」在批次视图里取的是**当前树**的版本（每行都一样），毫无意义。累加视图里才有「这一行来自哪一批、哪一版」的问题。**代价**：两列的 testid（`match-row-batch-{id}` / `match-row-version-{id}`）**只在累加视图下存在**（e2e 已按此断言）。 |
+| 4 | **累加视图下不显示批次统计条**（两条统计条二选一） | 初版两条并排显示，前台截图一看就发现**自相矛盾**：批次条「实体 1 个」+ 聚合条「去重后实体 2 个」并排，用户会以为数据对不上。**统计条必须与主表同源**（与 T249「`total` 与 `stats` 同源」同一原则）：批次视图配批次条，累加视图配聚合条。**已由前台截图核对发现并修正**（截图落 `.screenshots/T250/`）。 |
+| 5 | 【来源版本】直接用**后端下发的** `source_document_version_label`（`V{n}`），前端**不自己拼** `V` | D8 拍板「值取 `document_versions.version_no`（展示 `V{n}`）」。前端拼 `V${n}` 就多了一个**格式口径的第二出处**——后端改了拼法（比如 `v1.0`）前端就漂移。直接用后端值，零漂移。 |
+| 6 | 详情抽屉的 `analysisId` prop 改为**行自带的 `analysis_id`**，不再用 `tree.analysis_id` | AC-414 的核心。**批次视图下两者恒等**（行来自当前批次），所以这一处改动对批次视图**零影响**（既有 e2e 零回归可证）。累加视图下行来自**最新批次**，用 `tree.analysis_id` 会查到别的批次的结果。 |
+| 7 | e2e 用例**新建文件** `test_match_aggregate_view_ui.py`，不并入 `test_match_batch_view_ui.py` | 后者是 T247 的 AC-399/400/401 **回归防线**——那三条断言不许被本期改动碰。混在一个文件里，将来出问题时**分不清是哪期引入的**。 |
+| 8 | 批次下拉的选中项断言**读 Select 根节点的 `textContent`**，不用 `.ant-select-selection-item` | antd v6 的 Select 内部 DOM 结构随版本变动（实测 v6 里 `.ant-select-selection-item` 不是稳定的定位锚点，用它必然超时）。根节点的 `textContent` **一定**包含选中项文本，且不依赖任何内部 class 名。 |
+| 9 | 累加视图的「批次数」用**范围内批次数**（`stats.batch_count`），**不排除** `failed` 批次 | 累加视图回答的是「这一版文档 × 这一版基线下，**一共**跑过几轮」——失败批次也是跑过（只是没结果）。排除它会让「批次」这个数字与 `/match-batches` 的条数对不上。 |
+| 10 | 【应用变更】的 Tooltip 挂在**外层 `span`** 上，不挂按钮 | antd 的 `disabled` 按钮**不派发鼠标事件**——Tooltip 直接挂按钮会永远不弹。必须用 `span` 包一层接鼠标事件（antd 官方推荐写法）。 |
+| 11 | 累加视图的**行内入口文案用「前往」**，不是「前往该批次」 | 【来源批次】列宽只有 100px，「前往该批次」五字会把列撑宽 / 折行（行高 ≤ 40px 的红线）。testid 是 `match-go-batch-{id}`（spec §6.2 钉死的锚点），文案由前端自定；完整语义在 Tooltip 里。 |
 
 
