@@ -153,6 +153,11 @@ class RequirementEntity:
     `excerpt` 是章节里的**命中段落摘录**（判定依据）；
     `diff_summary` 是 `text_diff.diff_text_summary` 的产物（展示「改了什么」），
     降级 / 无溯源时为空——空则整行不出现。
+
+    **15.5 期 T254 新增**：`context` / `context_start` / `context_end`
+    是命中行的**原文上下文**（±3 行，表格行含 `【表头】`）。
+    三个字段都带**默认值且放在末尾**——既有构造点（`matcher` / 单测）
+    一个都不用改，向后兼容。
     """
 
     entity_type: str
@@ -161,6 +166,9 @@ class RequirementEntity:
     chapter_title: str = ""
     excerpt: str = ""
     diff_summary: str = ""
+    context: str = ""
+    context_start: int = 0
+    context_end: int = 0
 
 
 @dataclass(frozen=True)

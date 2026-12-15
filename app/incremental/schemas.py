@@ -753,12 +753,25 @@ class MatchEntityDetailOut(MatchEntityOut):
 
     比列表多给：`diff_excerpt` 与 `graph_path` **原样透传**（不截断），
     外加 `baseline_revision_version` / `document_version_no`（顶部提示条要用）。
+
+    **15.5 期 T254 新增三段**（详情抽屉的「原文上下文 / AI 语义补全」两段）：
+
+    | 字段 | 口径 |
+    |---|---|
+    | `raw_context` | 命中行 ±3 行的原文（表格行以 `【表头】` 开头）；**解析失败时整段透出原文** |
+    | `ai_description` | 语义补全结果；**T254 留空**（T256 才补全），坏信封时为空 |
+    | `ai_status` | `generated` / `unavailable` / `skipped`（T254 先写 `skipped`） |
+
+    **读侧容错**：`context_text` 缺失或非法 JSON → 三段退化为空值，**绝不 500**。
     """
 
     baseline_revision_id: int
     baseline_revision_version: str | None = None
     document_name: str | None = None
     document_version_no: int | None = None
+    raw_context: str = ""
+    ai_description: str = ""
+    ai_status: str = "skipped"
 
 
 class MatchChapterNodeOut(BaseModel):

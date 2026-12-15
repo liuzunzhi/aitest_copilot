@@ -81,6 +81,7 @@ from app.incremental import (
     links,
     match_config,
     match_context,
+    match_prompt,
     match_scope,
     matcher,
     second_pass,
@@ -2487,6 +2488,47 @@ def _finish_match_progress(
     )
 
 
+def _context_envelope(entity: match_prompt.RequirementEntity | None) -> str:
+    """把实体的原文上下文打包成 **JSON 信封**（spec §3.7 · D4）。
+
+    信封字段**必须与 T257 前端 / T258 契约脚本按名核对**：
+
+    ```json
+    {
+      "raw_context": "……",
+      "context_lines": {"start": 41, "end": 43},
+      "ai_description": "",
+      "ai_status": "skipped",
+      "ai_model": null
+    }
+    ```
+
+    **T254 只负责 `raw_context` / `context_lines` / `ai_status`**：
+    `ai_status` 先写 `skipped`、`ai_description` 留空——
+    语义补全是 **T256** 的活（那是「每批 1 次批量调用」，不是这里）。
+    """
+    if entity is None:
+        payload = {
+            "raw_context": "",
+            "context_lines": {"start": 0, "end": 0},
+            "ai_description": "",
+            "ai_status": "skipped",
+            "ai_model": None,
+        }
+    else:
+        payload = {
+            "raw_context": entity.context or "",
+            "context_lines": {
+                "start": entity.context_start,
+                "end": entity.context_end,
+            },
+            "ai_description": "",
+            "ai_status": "skipped",
+            "ai_model": None,
+        }
+    return json.dumps(payload, ensure_ascii=False)
+
+
 def _write_match_terminal_status(
     *,
     project_id: int,
@@ -2567,7 +2609,11 @@ def execute_match_run(
         root_chapter_ids=roots,
     )
     chapter_inputs = _root_chapter_inputs(session, analysis, roots)
-    entities = match_context.extract_entities(chapter_inputs)
+    # **15.5 期 T254**：清洗命中按规则码计数（只进 `stats`，不改表）。
+    cleaned_counts: dict[str, int] = {}
+    entities = match_context.extract_entities(
+        chapter_inputs, cleaned_counts=cleaned_counts
+    )
     candidates = match_context.build_candidates(session, project_id=analysis.project_id)
 
     if progress_task_id:
@@ -2616,6 +2662,9 @@ def execute_match_run(
         chapter_text = {item.chapter_id: item.text for item in chapter_inputs}
         degraded_chapters: set[int] = set()
         rows: list[IncrementalMatchResult] = []
+        # **15.5 期 T254**：实体 → 原文上下文（按实体名索引）。
+        # 实体名在 `extract_entities` 里**跨章去重**，所以它是唯一键。
+        contexts = {entity.name: entity for entity in entities}
         for outcome in run.outcomes:
             evidence = None
             if outcome.matched_target_id is not None:
@@ -2653,6 +2702,13 @@ def execute_match_run(
                     # 15 期 T246：模型的「目标模块名」随结果行落库，
                     # 草稿从它取值（为空 = 交给用户填）。
                     target_module_name=outcome.target_module_name,
+                    # **15.5 期 T254 · P2-7**：**只有新增类**写 `context_text`
+                    # （Tab ② 之外无消费方，避免 MEDIUMTEXT 无谓膨胀）。
+                    context_text=(
+                        _context_envelope(contexts.get(outcome.entity_name))
+                        if outcome.category == "new"
+                        else None
+                    ),
                     status="active",
                 )
             )
@@ -2679,6 +2735,8 @@ def execute_match_run(
         stats["match_scope_chapter_count"] = len(scope.scope_chapter_ids)
         # 降级计数的口径是**章节数**（不是实体数）
         stats["match_diff_degraded_count"] = len(degraded_chapters)
+        # **15.5 期 T254**：清洗命中按**规则码**分组（只进 JSON，不改表）。
+        stats["match_cleaned_count"] = dict(cleaned_counts)
         analysis.stats = stats
         session.flush()
     except AppError as exc:
@@ -3005,6 +3063,13 @@ def materialize_new_drafts(session: Session, *, analysis: IncrementalAnalysis) -
             },
         )
         row.draft_id = draft.id
+        # **15.5 期 T254 · D5**：草稿**回指结果行**（与 `row.draft_id` 互为反向指针）。
+        #
+        # **创建后直接赋值**，**不改 `drafts_service.create_draft`**：
+        # 写路径（`app/baselines/new_drafts.py`）是本期红线 R4「零改动」，
+        # 而 `payload` 目前也不认这个字段——加参数就得动那个文件。
+        # 直接赋值与「加参数」等价（同一事务内 `flush`），且不碰写路径。
+        draft.source_match_result_id = row.id
         created += 1
     session.flush()
     return created
@@ -3257,9 +3322,36 @@ def get_match_result(
             ),
             "document_name": document.name if document else None,
             "document_version_no": version.version_no if version else None,
+            **_match_context_fields(row),
         }
     )
     return item
+
+
+def _match_context_fields(row: IncrementalMatchResult) -> dict:
+    """从 `context_text` 信封里解出详情抽屉要的三段（**读侧容错**）。
+
+    **JSON 解析失败 → 整段当 `raw_context`、`ai_description` 为空**，
+    **绝不 500**（spec §3.7「读侧容错」· AC-424 后半）。
+
+    存量行 `context_text IS NULL` → 三段全空
+    （前端据此显示「无上下文（15.5 之前的结果）」）。
+    """
+    empty = {"raw_context": "", "ai_description": "", "ai_status": "skipped"}
+    if not row.context_text:
+        return empty
+    try:
+        payload = json.loads(row.context_text)
+    except (ValueError, TypeError):
+        # 坏信封：原文整段透出（用户至少能看到内容），AI 段留空。
+        return {"raw_context": row.context_text, "ai_description": "", "ai_status": "skipped"}
+    if not isinstance(payload, dict):
+        return {"raw_context": row.context_text, "ai_description": "", "ai_status": "skipped"}
+    return {
+        "raw_context": str(payload.get("raw_context") or ""),
+        "ai_description": str(payload.get("ai_description") or ""),
+        "ai_status": str(payload.get("ai_status") or "skipped"),
+    }
 
 
 def _match_stats(

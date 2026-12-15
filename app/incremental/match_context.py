@@ -22,12 +22,39 @@
 
 **入口类 / 运维侧词标记**：由 `match_prompt.make_candidate` 在装配阶段算好
 （词表定义在 `match_prompt.py`，与 L2 护栏同源）。
+
+---
+
+## 15.5 期 T254：图表 / 代码块标题清洗 + 原文上下文采集
+
+**病根**（spec §1.2）：真实文档的 13369 批次里，`表6 CB-02接口变更`、
+`接口名 | 方法 | 变更类型 | 说明` 这些**标题 / 表头整行**被当成了实体，
+草稿 `description` 又是空的——用户看到的是「断章取义、无描述」。
+
+**六条规则（顺序固定、命中即返回）**：
+
+```
+CAPTION_NUMBERED → CAPTION_NEAR_IMAGE → CODE_BLOCK_LEAD
+→ TABLE_SEPARATOR → TABLE_HEADER → LIST_INTRO
+```
+
+**两条钉死的口径**：
+
+1. **清洗只跳实体、不删行**（spec §3.5 · R14）：命中噪声的行**只是不抽实体**，
+   `lines` 全程**只读**——邻接判定（图注 / 代码块）必须在**原始行数组 +
+   原始下标**上做，先删行再判邻接会让图注「跳到」三行外的正文上；
+2. **保守回退**（AC-422）：某章清洗后实体数 0 而原始行本来能产出实体时，
+   回退成未清洗结果并打 `WARNING`——宁可脏，不可空。
+
+**上下文采集**：`build_context` 取命中行 **±3 行**（原始行），
+表格行再向上找最近表头并前置 `【表头】` 标注。
 """
 
 from __future__ import annotations
 
+import logging
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from sqlalchemy import select
@@ -36,6 +63,8 @@ from sqlalchemy.orm import Session
 from app.incremental.context import BaselineTarget, baseline_index, baseline_parents
 from app.incremental.match_prompt import MatchCandidate, RequirementEntity, make_candidate
 from app.models.baseline import BaselineFeaturePoint, BaselineFunction
+
+logger = logging.getLogger(__name__)
 
 # 实体名太短基本不是「功能实体」：标签词、表格残片、单个动词
 MIN_ENTITY_NAME_LENGTH = 4
@@ -48,6 +77,84 @@ _LEADING_NOISE = re.compile(
     r"^(?:#+\s*|[-*•·+]\s*|[0-9]+(?:\.[0-9]+)+[.、)]?\s*"
     r"|[0-9]+[.、)]\s*|[（(][0-9]+[)）]\s*|[一二三四五六七八九十]+[、.]\s*)+"
 )
+
+# ---------------------------------------------------------------- 清洗规则（15.5 期 T254）
+
+# 六条规则的**规则码**（顺序即判定顺序）。
+#
+# **T255 的 Prompt 对齐单测按这份清单双向核对**——规则码删一个、
+# Prompt 里的关键词就对不上，两边都会红。
+NOISE_RULE_CODES: tuple[str, ...] = (
+    "CAPTION_NUMBERED",
+    "CAPTION_NEAR_IMAGE",
+    "CODE_BLOCK_LEAD",
+    "TABLE_SEPARATOR",
+    "TABLE_HEADER",
+    "LIST_INTRO",
+)
+
+# 规则 1 · 编号图注：`表6` / `图3` / `图 3-1` / `插图5` / `示意图2` /
+# `流程图 1` / `代码块3` / `清单2 接口列表`。
+#
+# **标签词后必须紧跟数字**：`清单如下：`（无数字）不算编号图注，
+# 它归规则 6（列表引导语）；`清单2如下：` 则由规则 1 先命中（AC-423）。
+_CAPTION_LABEL = (
+    r"(?:示意图|流程图|插图|代码块|清单|图例|时序图|表|图)"
+)
+_CAPTION_NUMBERED_RE = re.compile(
+    rf"^{_CAPTION_LABEL}\s*\d+(?:\s*[-–—]\s*\d+)*"
+)
+
+# 规则 2 · 邻接图片占位符的短图注。
+#
+# **长度上限是「< 20」不是「<= 20」**（spec §3.5 写死 `< 20`），
+# 差一个字符就会让 `图1 系统架构`（8 字）之外的长说明行漏进来。
+CAPTION_MAX_LENGTH = 20
+# 邻接距离：原始行距 **≤ 2 行**（空行照占一格，只是不阻断扫描）。
+# 隔 3 行的图注**不算邻接**——那多半是正文里的另一个实体。
+CAPTION_NEIGHBOR_MAX_DISTANCE = 2
+# 图类关键词：命中任一即认为「这行是图注」；或整行**以「图」结尾**。
+FIGURE_KEYWORDS: tuple[str, ...] = ("图", "示意", "流程", "架构", "图例")
+# 图片占位符：Markdown 的 `![alt](path)` 与 HTML 的 `<img ...>`。
+_IMAGE_PLACEHOLDER_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)|<img\b[^>]*>", re.IGNORECASE)
+
+# 规则 3 · 代码块说明行：`代码块` / `示例` / `示例如下` / `如下代码` /
+# `代码示例如下` 开头，**且下一非空行是代码块起始**。
+#
+# **只跨空行、不跨内容行**：`示例：` 后面接正文时**不清洗**——
+# 由 Prompt 兜底（spec §3.6 的双防线互补）。
+_CODE_LEAD_PREFIXES: tuple[str, ...] = (
+    "代码示例如下",
+    "代码块",
+    "如下代码",
+    "示例如下",
+    "示例",
+)
+_CODE_FENCE_RE = re.compile(r"^(?:```|~~~)")
+
+# 规则 4 · 表格分隔行：`|---|---|` / `| :--- | ---: |` / `---`。
+_TABLE_SEPARATOR_CELL_RE = re.compile(r"^\s*:?-+:?\s*$")
+_TABLE_SEPARATOR_ONLY_RE = re.compile(r"^-{3,}$")
+
+# 规则 5 · 表头行：含 **≥2 个 `|`** 且**每格 ≤ 8 字**。
+#
+# 「每格 ≤ 8 字」是区分「表头」与「数据行」的唯一依据：
+# `接口名 | 方法 | 变更类型 | 说明` 是表头，
+# `/file/recycle/list | POST | 新增 | 分页查询回收站` 是数据行。
+TABLE_HEADER_MAX_CELL_LENGTH = 8
+TABLE_HEADER_MIN_PIPES = 2
+
+# 规则 6 · 列表引导语：`清单如下：` / `接口清单：` / `变更如下：`。
+_LIST_INTRO_KEYWORDS: tuple[str, ...] = ("清单", "列表", "如下", "所示")
+LIST_INTRO_MAX_LENGTH = 20
+
+# 上下文采集：命中行 ±3 行（原始行），总长 ≤ 2000 字。
+CONTEXT_WINDOW = 3
+CONTEXT_MAX_LENGTH = 2000
+# 向上找表头的最大行数（表头就在分隔行上面一行，够用）。
+CONTEXT_HEADER_SEARCH_LINES = 10
+# 表头在正文里的标注前缀（前端与用例按它识别「这是表头行」）。
+TABLE_HEADER_PREFIX = "【表头】"
 
 
 @dataclass(frozen=True)
@@ -79,38 +186,292 @@ def _looks_like_text(name: str) -> bool:
     return any(char.isalnum() or "\u4e00" <= char <= "\u9fff" for char in name)
 
 
+# ---------------------------------------------------------------- 清洗判定（15.5 期 T254）
+
+
+def _is_table_separator(text: str) -> bool:
+    """规则 4：表格**分隔行**（`|---|---|` / `| :--- | ---: |` / `---`）。"""
+    if _TABLE_SEPARATOR_ONLY_RE.match(text):
+        return True
+    if "|" not in text:
+        return False
+    cells = [cell.strip() for cell in text.split("|") if cell.strip()]
+    if not cells:
+        return False
+    return all(_TABLE_SEPARATOR_CELL_RE.match(cell) for cell in cells)
+
+
+def _is_table_header(text: str) -> bool:
+    """规则 5：**表头行**——含 ≥2 个 `|` 且**每格 ≤ 8 字**。
+
+    「每格 ≤ 8 字」是区分「表头」与「数据行」的唯一依据：
+    `接口名 | 方法 | 变更类型 | 说明` 是表头，
+    `/file/recycle/list | POST | 新增 | 分页查询回收站` 是数据行。
+    """
+    if text.count("|") < TABLE_HEADER_MIN_PIPES:
+        return False
+    cells = [cell.strip() for cell in text.split("|") if cell.strip()]
+    if len(cells) < 2:
+        return False
+    if any(len(cell) > TABLE_HEADER_MAX_CELL_LENGTH for cell in cells):
+        return False
+    # 纯符号格（`---`）不算表头——那是分隔行。
+    return any(_looks_like_text(cell) for cell in cells)
+
+
+def _is_list_intro(text: str) -> bool:
+    """规则 6：**列表引导语**——短行 + 以冒号收尾 + 含引导词。
+
+    **必须以冒号收尾**：`回收站列表` 本身含「列表」，
+    但它不是引导语——没有冒号就不是「下面要列清单了」。
+    """
+    if len(text) > LIST_INTRO_MAX_LENGTH:
+        return False
+    if not text.endswith(("：", ":")):
+        return False
+    return any(keyword in text for keyword in _LIST_INTRO_KEYWORDS)
+
+
+def _has_figure_keyword(text: str) -> bool:
+    """是否含图类关键词（`图` / `示意` / `流程` / `架构` / `图例`）。
+
+    **「以『图』结尾」已被「含『图』」覆盖**——两者都不满足时
+    短文本一律**保留**（误杀比漏杀更贵：真功能名会被丢掉）。
+    """
+    return any(keyword in text for keyword in FIGURE_KEYWORDS)
+
+
+def _near_image_placeholder(lines: Sequence[str], index: int) -> bool:
+    """命中行前后是否**邻接图片占位符**。
+
+    **跨行上限 = 2 行**（原始行距）：隔 3 行的图注**不算邻接**——
+    那多半是正文里的另一个实体，不是这张图的标题。
+    空行**不阻断扫描**（占位符与图注之间常隔一个空行）。
+    """
+    for direction in (-1, 1):
+        for step in range(1, CAPTION_NEIGHBOR_MAX_DISTANCE + 1):
+            position = index + direction * step
+            if position < 0 or position >= len(lines):
+                break
+            candidate = (lines[position] or "").strip()
+            if not candidate:
+                continue
+            if _IMAGE_PLACEHOLDER_RE.search(candidate):
+                return True
+            break  # 内容行阻断（不跨内容行）
+    return False
+
+
+def _next_non_empty_is_code_block(lines: Sequence[str], index: int) -> bool:
+    """规则 3：下一非空行**是不是代码块起始**。
+
+    **只跨空行、不跨内容行**：`示例：` 后面接正文时**不清洗**
+    （由 Prompt 兜底——spec §3.6 的双防线互补）。
+    """
+    for position in range(index + 1, len(lines)):
+        candidate = (lines[position] or "").strip()
+        if not candidate:
+            continue
+        return bool(_CODE_FENCE_RE.match(candidate))
+    return False
+
+
+def classify_noise(lines: Sequence[str], index: int) -> str | None:
+    """判定某一行是不是「**不该抽成实体**」的噪声行。
+
+    **规则顺序固定、命中即返回**（spec §3.5）：
+
+    ```
+    CAPTION_NUMBERED → CAPTION_NEAR_IMAGE → CODE_BLOCK_LEAD
+    → TABLE_SEPARATOR → TABLE_HEADER → LIST_INTRO
+    ```
+
+    `清单2如下：` 同时命中规则 1 与规则 6 → **返回 `CAPTION_NUMBERED`**
+    （AC-423 钉死）。
+
+    **返回规则码 ≠ 删行**：命中行只是「不抽实体」，
+    `lines` 全程**只读**——邻接判定必须在原始行数组 + 原始下标上做。
+    """
+    if index < 0 or index >= len(lines):
+        return None
+    text = (lines[index] or "").strip()
+    if not text:
+        return None
+
+    # 规则 1：编号图注（`表6` / `图 3-1` / `清单2 接口列表` …）
+    if _CAPTION_NUMBERED_RE.match(text):
+        return "CAPTION_NUMBERED"
+
+    # 规则 2：邻接图片占位符的短图注（**须含图类关键词**）
+    if (
+        len(text) < CAPTION_MAX_LENGTH
+        and _has_figure_keyword(text)
+        and _near_image_placeholder(lines, index)
+    ):
+        return "CAPTION_NEAR_IMAGE"
+
+    # 规则 3：代码块说明行（**下一非空行必须是代码块起始**）
+    if any(text.startswith(prefix) for prefix in _CODE_LEAD_PREFIXES):
+        if _next_non_empty_is_code_block(lines, index):
+            return "CODE_BLOCK_LEAD"
+
+    # 规则 4：表格分隔行
+    if _is_table_separator(text):
+        return "TABLE_SEPARATOR"
+
+    # 规则 5：表头行
+    if _is_table_header(text):
+        return "TABLE_HEADER"
+
+    # 规则 6：列表引导语
+    if _is_list_intro(text):
+        return "LIST_INTRO"
+
+    return None
+
+
+# ---------------------------------------------------------------- 上下文采集
+
+
+def _find_table_header_above(lines: Sequence[str], index: int) -> int | None:
+    """向上找最近的**表头行**下标（找不到返回 `None`）。
+
+    表头就在分隔行上面一行；最多向上找 `CONTEXT_HEADER_SEARCH_LINES` 行。
+    """
+    lower = max(0, index - CONTEXT_HEADER_SEARCH_LINES)
+    for position in range(index - 1, lower - 1, -1):
+        candidate = (lines[position] or "").strip()
+        if candidate and _is_table_header(candidate):
+            return position
+    return None
+
+
+def build_context(lines: Sequence[str], index: int) -> tuple[str, int, int]:
+    """采集命中行的**原文上下文**（`±3 行`）。
+
+    返回 `(raw_context, start_line, end_line)`，行号是 **1-based**。
+
+    - 窗口取 **原始行**（含被清洗的行——R14：清洗不删行）；
+    - 命中行含 `|` → 向上找最近表头，前置 `【表头】` 标注，
+      并把表头行**从窗口里挪到最前面**（不重复出现，表头行仍可见）；
+    - 总长 ≤ `CONTEXT_MAX_LENGTH`（2000 字）。
+    """
+    total = len(lines)
+    if total == 0 or index < 0 or index >= total:
+        return "", 0, 0
+
+    start = max(0, index - CONTEXT_WINDOW)
+    end = min(total, index + CONTEXT_WINDOW + 1)
+    hit = lines[index] or ""
+
+    header_index: int | None = None
+    if "|" in hit:
+        header_index = _find_table_header_above(lines, index)
+
+    parts: list[str] = []
+    if header_index is not None:
+        parts.append(TABLE_HEADER_PREFIX + (lines[header_index] or "").strip())
+    for offset in range(start, end):
+        if header_index is not None and offset == header_index:
+            continue
+        parts.append((lines[offset] or "").strip())
+
+    text = "\n".join(parts)
+    if len(text) > CONTEXT_MAX_LENGTH:
+        text = text[:CONTEXT_MAX_LENGTH]
+    return text, start + 1, end
+
+
+def _chapter_entities(
+    chapter: ChapterInput,
+    lines: list[str],
+    *,
+    min_name_length: int,
+    cleaned_counts: dict[str, int] | None,
+    filter_noise: bool,
+) -> list[RequirementEntity]:
+    """抽一章的实体（`filter_noise=False` 时**不清洗**——保守回退用）。"""
+    entities: list[RequirementEntity] = []
+    for index, raw_line in enumerate(lines):
+        if filter_noise:
+            code = classify_noise(lines, index)
+            if code is not None:
+                if cleaned_counts is not None:
+                    cleaned_counts[code] = cleaned_counts.get(code, 0) + 1
+                continue
+        name = normalize_entity_name(raw_line)
+        if len(name) < min_name_length or not _looks_like_text(name):
+            continue
+        context, context_start, context_end = build_context(lines, index)
+        entities.append(
+            RequirementEntity(
+                entity_type="function",
+                name=name,
+                chapter_id=chapter.chapter_id,
+                chapter_title=chapter.title,
+                # 摘录就是这一行本身；行内多余空白压平（Prompt 里一条一行）
+                excerpt=" ".join(raw_line.split()),
+                diff_summary=chapter.diff_summary,
+                context=context,
+                context_start=context_start,
+                context_end=context_end,
+            )
+        )
+    return entities
+
+
 def extract_entities(
     chapters: Iterable[ChapterInput],
     *,
     min_name_length: int = MIN_ENTITY_NAME_LENGTH,
+    cleaned_counts: dict[str, int] | None = None,
 ) -> list[RequirementEntity]:
     """从勾选章节里抽取需求侧实体（确定性顺序，跨章按名字去重）。
 
     同一实体名在多个章节出现时只保留**第一次**出现的那条，
     `chapter_id` 即该实体首次出现的根章节（P1-5：这就是 `root_chapter_id`）。
+
+    **清洗**（15.5 期 T254）：命中噪声规则的行**不抽实体**，
+    但**不删行**——它们仍参与上下文采集（R14）。
+    `cleaned_counts` 传入一个 dict 时，会按**规则码**累计清洗命中数
+    （落进 `stats.match_cleaned_count`）。
+
+    **保守回退**（AC-422）：某章清洗后实体数 0、而原始行本来能产出实体时，
+    **回退**成未清洗结果并打 `WARNING`——宁可脏，不可空。
     """
     seen: set[tuple[str, str]] = set()
     entities: list[RequirementEntity] = []
     for chapter in chapters:
-        for raw_line in (chapter.text or "").splitlines():
-            name = normalize_entity_name(raw_line)
-            if len(name) < min_name_length or not _looks_like_text(name):
-                continue
-            key = ("function", name)
+        lines = (chapter.text or "").splitlines()
+        picked = _chapter_entities(
+            chapter,
+            lines,
+            min_name_length=min_name_length,
+            cleaned_counts=cleaned_counts,
+            filter_noise=True,
+        )
+        if not picked:
+            fallback = _chapter_entities(
+                chapter,
+                lines,
+                min_name_length=min_name_length,
+                cleaned_counts=None,
+                filter_noise=False,
+            )
+            if fallback:
+                logger.warning(
+                    "章节 %s 清洗后实体数为 0，已回退为未清洗结果"
+                    "（回退实体 %s 条）",
+                    chapter.chapter_id,
+                    len(fallback),
+                )
+                picked = fallback
+        for entity in picked:
+            key = ("function", entity.name)
             if key in seen:
                 continue
             seen.add(key)
-            entities.append(
-                RequirementEntity(
-                    entity_type="function",
-                    name=name,
-                    chapter_id=chapter.chapter_id,
-                    chapter_title=chapter.title,
-                    # 摘录就是这一行本身；行内多余空白压平（Prompt 里一条一行）
-                    excerpt=" ".join(raw_line.split()),
-                    diff_summary=chapter.diff_summary,
-                )
-            )
+            entities.append(entity)
     return entities
 
 
@@ -205,10 +566,17 @@ def build_candidates(session: Session, *, project_id: int) -> list[MatchCandidat
 
 
 __all__ = [
+    "CAPTION_MAX_LENGTH",
+    "CONTEXT_MAX_LENGTH",
+    "CONTEXT_WINDOW",
     "ENTITY_NAME_MAX_LENGTH",
     "MIN_ENTITY_NAME_LENGTH",
+    "NOISE_RULE_CODES",
+    "TABLE_HEADER_PREFIX",
     "ChapterInput",
+    "build_context",
     "build_candidates",
+    "classify_noise",
     "extract_entities",
     "normalize_entity_name",
 ]
