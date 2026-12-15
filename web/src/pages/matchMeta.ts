@@ -12,6 +12,12 @@
  * 2. **「评审回写」词汇零残留**（R13）：本模块只说「应用变更」/「固化到基线」。
  */
 
+import type {
+  MatchAggregateRow,
+  MatchBatchTrace,
+  MatchEntity,
+} from '../api'
+
 /** 匹配类别 → 中文 + 配色。**语义色**（绿 / 橙 / 蓝），spec §3.8。 */
 export const MATCH_CATEGORY_META: Record<string, { label: string; color: string }> = {
   new: { label: '新增', color: 'green' },
@@ -360,4 +366,132 @@ export function downloadMatchCsv(
   anchor.download = fileName
   anchor.click()
   URL.revokeObjectURL(url)
+}
+
+/**
+ * **主表的一行**（15.5 期 T250）：批次视图与累加视图**共用**这一个形状。
+ *
+ * **为什么要归一化**：两种视图的数据源字段名不一样（批次视图是
+ * `analysis_id` / `root_chapter_title`，累加视图是
+ * `latest_analysis_id` / `source_chapter_title`）——不归一化就得在
+ * 表格里写一堆三元判断，每个列都得判一次「我现在在哪个视图」。
+ *
+ * **归一化后表结构完全一致**，表格组件**不需要知道自己在哪个视图**。
+ *
+ * **字段类型与 `MatchEntity` 保持一致**（不是 `string`）：详情抽屉
+ * `MatchTraceDrawer` 的 `row` prop 类型是 `MatchEntity`——类型放宽成
+ * `string` 会让抽屉传不过去。
+ */
+export interface MatchTableRow {
+  /** 行 id（批次视图 = 结果行 id；累加视图 = `latest_result_id`）。 */
+  id: number
+  /**
+   * 该行**所属批次**。
+   *
+   * **详情抽屉按它查**（AC-414）：累加视图里这一行来自**最新批次**，
+   * 不是当前树上那一条。
+   */
+  analysis_id: number
+  root_chapter_id: number
+  root_chapter_title: string | null
+  entity_type: MatchEntity['entity_type']
+  entity_name: string
+  matched_target_type: MatchEntity['matched_target_type']
+  matched_target_id: number | null
+  matched_target_name: string | null
+  category: MatchEntity['category']
+  impact_level: MatchEntity['impact_level']
+  confidence: number
+  reasons: string[]
+  diff_excerpt: string | null
+  graph_path: number[] | null
+  guard_note: string | null
+  low_confidence: boolean
+  created_at: string
+  /** 【来源批次】列的值（`B{n}`）；批次视图里恒为 `null`（不显示该列）。 */
+  source_batch_label: string | null
+  /** 【来源版本】列的值（`V{n}`，D8）；批次视图里恒为 `null`（不显示该列）。 */
+  source_version_label: string | null
+  /** 累加视图的历史轨迹（**含 `new`**）；批次视图里为空数组。 */
+  batches: MatchBatchTrace[]
+}
+
+/** 批次视图的一行 → 主表行。 */
+export function toTableRow(row: MatchEntity): MatchTableRow {
+  return {
+    id: row.id,
+    analysis_id: row.analysis_id,
+    root_chapter_id: row.root_chapter_id,
+    root_chapter_title: row.root_chapter_title,
+    entity_type: row.entity_type,
+    entity_name: row.entity_name,
+    matched_target_type: row.matched_target_type,
+    matched_target_id: row.matched_target_id,
+    matched_target_name: row.matched_target_name,
+    category: row.category,
+    impact_level: row.impact_level,
+    confidence: row.confidence,
+    reasons: row.reasons,
+    diff_excerpt: row.diff_excerpt,
+    graph_path: row.graph_path,
+    guard_note: row.guard_note,
+    low_confidence: row.low_confidence,
+    created_at: row.created_at,
+    source_batch_label: null,
+    source_version_label: null,
+    batches: [],
+  }
+}
+
+/**
+ * 累加视图的一行 → 主表行。
+ *
+ * **来源批次标签**取轨迹里**最后一个**（= 最新批次，代表行就来自那一批）。
+ *
+ * **来源版本标签**直接用后端下发的 `source_document_version_label`
+ * （`V{n}`）——前端不自己拼 `V`，避免与后端口径漂移（D8）。
+ */
+export function toAggregateTableRow(row: MatchAggregateRow): MatchTableRow {
+  const latest = row.batches.length ? row.batches[row.batches.length - 1] : null
+  return {
+    id: row.latest_result_id,
+    analysis_id: row.latest_analysis_id,
+    root_chapter_id: row.source_chapter_id,
+    root_chapter_title: row.source_chapter_title,
+    entity_type: row.entity_type,
+    entity_name: row.entity_name,
+    matched_target_type: row.matched_target_type,
+    matched_target_id: row.matched_target_id,
+    matched_target_name: row.matched_target_name,
+    category: row.category,
+    impact_level: row.impact_level,
+    confidence: row.confidence,
+    reasons: row.reasons,
+    // **累加视图没有 `diff_excerpt`**（后端聚合接口不返回该列）——
+    // 详情抽屉会自己去拉单条详情，那里有完整证据段。
+    diff_excerpt: null,
+    graph_path: row.graph_path,
+    guard_note: row.guard_note,
+    low_confidence: row.low_confidence,
+    created_at: latest?.created_at ?? '',
+    source_batch_label: latest ? `B${latest.batch_no}` : null,
+    source_version_label: row.source_document_version_label,
+    batches: row.batches,
+  }
+}
+
+/**
+ * 批次轨迹的**可读文案**：`B1 变更 → B2 新增`。
+ *
+ * **必须含 `new`**（AC-412）：「B1 变更 → B2 新增 → B3 变更」是用户
+ * 判断「这个实体到底怎么了」的唯一依据——少了 `new` 那段，用户看到的
+ * 就是「凭空多了一次变更」。
+ */
+export function batchTraceLabel(batches: MatchBatchTrace[]): string {
+  return batches
+    .map(
+      (item) =>
+        `B${item.batch_no} ${MATCH_CATEGORY_META[item.category]?.label ?? item.category}`,
+    )
+    .join(' → ')
 }

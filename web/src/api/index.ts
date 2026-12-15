@@ -2162,6 +2162,113 @@ export interface MatchChapterNode {
   categories: MatchCategory[]
 }
 
+/**
+ * 批次状态（15.5 期 T248 · D6 状态机）。
+ *
+ * `pending` = 已建未跑 / `running` = 正在跑 / `succeeded` = 跑完 /
+ * `failed` = 跑挂（结果行 0 行，整批回滚）。
+ */
+export type MatchBatchStatus = 'pending' | 'running' | 'succeeded' | 'failed'
+
+/**
+ * 一个**批次**（= 一次【开始分析】= 一条 `incremental_analyses`）。
+ *
+ * **批次号由后端编**（B1、B2…，按同范围内 `analysis_id` 升序）——
+ * 前端不自己算，两端各算一次早晚对不上。
+ */
+export interface MatchBatch {
+  analysis_id: number
+  batch_no: number
+  created_at: string
+  finished_at: string | null
+  status: MatchBatchStatus
+  root_chapter_ids: number[]
+  root_count: number
+  /** 该批次 `active` 结果行数（**含 `new`**）。 */
+  active_count: number
+  error_code: string | null
+  error_message: string | null
+}
+
+/** 批次列表的分页信封。 */
+export interface MatchBatchPage {
+  items: MatchBatch[]
+  total: number
+  page: number
+  page_size: number
+}
+
+/**
+ * 累加视图里一个实体在**历史各批次**的轨迹。
+ *
+ * **含 `new`**：「B1 变更 → B2 新增 → B3 变更」是用户判断
+ * 「这个实体到底怎么了」的唯一依据。
+ */
+export interface MatchBatchTrace {
+  analysis_id: number
+  batch_no: number
+  category: MatchCategory
+  created_at: string
+}
+
+/**
+ * 累加视图的一行（**跨批次去重后的代表实体**）。
+ *
+ * **代表行 = 该实体在范围内 `analysis_id` 最大（最新）的那一次判定**。
+ */
+export interface MatchAggregateRow {
+  entity_type: 'function' | 'feature_point'
+  entity_name: string
+  latest_result_id: number
+  /** 代表行所属的批次（详情抽屉按它查，**不是**当前树上的批次）。 */
+  latest_analysis_id: number
+  category: MatchCategory
+  impact_level: MatchImpactLevel
+  confidence: number
+  low_confidence: boolean
+  matched_target_type: 'function' | 'feature_point' | null
+  matched_target_id: number | null
+  matched_target_name: string | null
+  reasons: string[]
+  guard_note: string | null
+  graph_path: number[] | null
+  source_document_id: number
+  source_document_name: string | null
+  source_document_version_id: number
+  /** **【来源版本】**（D8）：`V{version_no}`。 */
+  source_document_version_label: string | null
+  source_chapter_id: number
+  source_chapter_title: string | null
+  /** 该实体在范围内出现过的批次数。 */
+  batch_count: number
+  /** 历史轨迹（**含 `new`**）。 */
+  batches: MatchBatchTrace[]
+}
+
+/** 累加视图的统计（**新键**，不写回 `analysis.stats`）。 */
+export interface MatchAggregateStats {
+  /** 去重后（展示过滤）的实体数——**必须等于 `total`**。 */
+  deduped_count: number
+  changed_count: number
+  affected_count: number
+  low_confidence_count: number
+  /** 范围内的批次数。 */
+  batch_count: number
+  /** 去重**前**的原始行数（**含 `new`**）。 */
+  deduped_from: number
+}
+
+/** 累加视图响应（`GET /match-aggregate`）。 */
+export interface MatchAggregatePage {
+  items: MatchAggregateRow[]
+  stats: MatchAggregateStats
+  /** 低置信阈值**由后端下发**（前端不硬编码 0.70）。 */
+  low_confidence_threshold: number
+  total: number
+  page: number
+  page_size: number
+}
+
 /** 章节树响应（`GET /scope-tree`）。 */
 export interface MatchScopeTree {
   analysis_id: number
@@ -2352,6 +2459,57 @@ export async function fetchMatchRunLogs(
 ): Promise<MatchRunLogPage> {
   const { data } = await client.get<MatchRunLogPage>(
     `${MATCH_ANALYSES(projectId)}/${analysisId}/run-logs`,
+    { params },
+  )
+  return data
+}
+
+/**
+ * **批次列表**（15.5 期 T248 · AC-408）。
+ *
+ * **一个批次 = 一次【开始分析】**。页面挂载时拉它，
+ * **默认选中最新的 `succeeded` 批次**（AC-430）。
+ *
+ * **两个查询参数都可选**：不传 → 返回该项目**全部**匹配批次。
+ */
+export async function fetchMatchBatches(
+  projectId: number,
+  params?: {
+    document_version_id?: number
+    baseline_revision_id?: number
+    page?: number
+    page_size?: number
+  },
+): Promise<MatchBatchPage> {
+  const { data } = await client.get<MatchBatchPage>(
+    `${INCREMENTAL(projectId)}/match-batches`,
+    { params },
+  )
+  return data
+}
+
+/**
+ * **累加视图**（15.5 期 T249 · AC-409 ~ AC-412）。
+ *
+ * **只读**：跨批次混选固化会产生「部分冲突整批 409」且归属不清（D2）——
+ * 累加视图**不允许**勾选固化，只能「前往该批次」。
+ *
+ * **两个查询参数都可选**：不传 → 聚合该项目全部匹配批次的结果。
+ */
+export async function fetchMatchAggregate(
+  projectId: number,
+  params?: {
+    document_version_id?: number
+    baseline_revision_id?: number
+    category?: string
+    impact_level?: string
+    keyword?: string
+    page?: number
+    page_size?: number
+  },
+): Promise<MatchAggregatePage> {
+  const { data } = await client.get<MatchAggregatePage>(
+    `${INCREMENTAL(projectId)}/match-aggregate`,
     { params },
   )
   return data

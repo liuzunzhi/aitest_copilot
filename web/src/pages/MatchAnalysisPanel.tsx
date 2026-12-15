@@ -4,11 +4,13 @@ import {
   Button,
   Card,
   Progress,
+  Segmented,
   Select,
   Space,
   Statistic,
   Tag,
   Tabs,
+  Tooltip,
   Typography,
 } from 'antd'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -16,19 +18,22 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   applyMatchResults,
   createMatchAnalysis,
+  fetchMatchAggregate,
+  fetchMatchBatches,
   fetchMatchResults,
   fetchScopeProgress,
   fetchScopeTree,
   listBaselineRevisions,
   listChapters,
   listDocuments,
-  listIncrementalAnalyses,
   runScopeMatch,
 } from '../api'
 import type {
   BaselineRevision,
   Chapter,
   DocumentItem,
+  MatchAggregateRow,
+  MatchBatch,
   MatchChapterNode,
   MatchEntity,
   MatchProgress,
@@ -42,7 +47,13 @@ import MatchNewDraftPanel from './MatchNewDraftPanel'
 import MatchProgressLog from './MatchProgressLog'
 import MatchRunLogDrawer from './MatchRunLogDrawer'
 import MatchTraceDrawer from './MatchTraceDrawer'
-import { MATCH_DUPLICATE_LABEL_HINT, downloadMatchCsv } from './matchMeta'
+import {
+  MATCH_DUPLICATE_LABEL_HINT,
+  downloadMatchCsv,
+  toAggregateTableRow,
+  toTableRow,
+} from './matchMeta'
+import type { MatchTableRow } from './matchMeta'
 
 interface Props {
   projectId: number
@@ -51,11 +62,26 @@ interface Props {
 }
 
 /**
- * 匹配模板名（**名称是稳定契约**，spec §5.4）。
+ * **批次状态** → 中文（15.5 期 T250 · AC-403）。
  *
- * **为什么按名字过滤而不是 id**：id 是自增的，迁移播种顺序一变就错。
+ * **必须有「未开始 / 进行中」两档**：状态标签读批次真实状态后，
+ * `pending` / `running` 的批次**不再显示「已完成」**——这正是 AC-403
+ * 要防的（用户以为跑完了，其实压根没跑）。
  */
-const MATCH_TEMPLATE_NAME = '增量分析·匹配助手·防呆'
+const MATCH_BATCH_STATUS_LABEL: Record<string, string> = {
+  pending: '未开始',
+  running: '进行中',
+  succeeded: '已完成',
+  failed: '失败',
+}
+
+/** 批次状态的 Tag 配色。 */
+const MATCH_BATCH_STATUS_COLOR: Record<string, string> = {
+  pending: 'default',
+  running: 'processing',
+  succeeded: 'success',
+  failed: 'error',
+}
 
 /** 轮询间隔（毫秒）。 */
 const PROGRESS_POLL_INTERVAL = 1000
@@ -107,7 +133,7 @@ function resolvePollTimeout(): number {
  * |---|---|
  * | 顶部 | 标题 + 版本对照 + 状态 + 按钮链 + 统计条 + **一条**提示条 |
  * | 左 | 可勾选章节树（分析根） |
- * | 右 | 主表（8 列） |
+ * | 右 | 主表（8 列；累加视图 10 列） |
  *
  * **为什么只有一条提示条**：当前旧页面有 5 处提示（spec §3.2），
  * 分散在各处等于没有提示。终局只保留一条全局的「这一轮的健康度」。
@@ -129,6 +155,34 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
   const [tree, setTree] = useState<MatchScopeTree | null>(null)
   const [rows, setRows] = useState<MatchEntity[]>([])
   /**
+   * **批次列表**（15.5 期 T248 / T250）。
+   *
+   * **页面挂载时拉它**，默认选中**最新的 `succeeded` 批次**（AC-430）——
+   * 「刷新后仍显示空批次」的根治点。
+   */
+  const [batches, setBatches] = useState<MatchBatch[]>([])
+  /** 当前选中的批次 id（**批次视图**的数据源）。 */
+  const [selectedBatchId, setSelectedBatchId] = useState<number | null>(null)
+  /**
+   * **视图模式**（15.5 期 T250）。
+   *
+   * `batch` = 当前批次的结果；`aggregate` = 跨批次去重聚合（**只读**）。
+   */
+  const [viewMode, setViewMode] = useState<'batch' | 'aggregate'>('batch')
+  /** 累加视图的行（**与批次视图分开存**——切视图不清空另一侧）。 */
+  const [aggregateRows, setAggregateRows] = useState<MatchAggregateRow[]>([])
+  /** 累加视图的统计（**数字全部来自后端**）。 */
+  const [aggregateStats, setAggregateStats] = useState<{
+    deduped_count: number
+    changed_count: number
+    affected_count: number
+    low_confidence_count: number
+    batch_count: number
+    deduped_from: number
+  } | null>(null)
+  /** 累加视图的加载态（**与批次视图的 `loading` 分开**）。 */
+  const [aggregateLoading, setAggregateLoading] = useState(false)
+  /**
    * **左树**勾选的章节 id（= 本次分析根）。
    *
    * **与主表的勾选状态必须分开**（T242 偏差 #45）：两者 id 空间不同
@@ -143,8 +197,13 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
   const [loading, setLoading] = useState(false)
   const [running, setRunning] = useState(false)
   const [applying, setApplying] = useState(false)
-  /** 详情抽屉当前查看的行。 */
-  const [traceRow, setTraceRow] = useState<MatchEntity | null>(null)
+  /**
+   * 详情抽屉当前查看的行。
+   *
+   * **类型是 `MatchTableRow`**（不是 `MatchEntity`）：累加视图的行是
+   * 归一化后的形状，两者字段兼容（`MatchTableRow` 是 `MatchEntity` 的超集）。
+   */
+  const [traceRow, setTraceRow] = useState<MatchTableRow | null>(null)
   /** 运行留痕抽屉是否打开（查 `llm_run_logs`——模型调用留痕）。 */
   const [runLogOpen, setRunLogOpen] = useState(false)
   /** 最近一次进度快照（`null` = 还没开始轮询）。 */
@@ -271,6 +330,51 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
     },
     [projectId],
   )
+
+  /**
+   * **默认批次** = **最新的 `succeeded` 批次**（15.5 期 T250 · AC-430）。
+   *
+   * **为什么不能取「最新那条」**：最新那条可能是 `failed`（结果行 0 行）
+   * 或 `pending`（还没跑）——默认选它，用户一进页面看到的就是**空表**，
+   * 还会以为「分析记录消失了」（这正是 15 期那个 Bug 的现场）。
+   *
+   * **全无成功批次才回落到最新一条**，并让状态标签显示「未开始 / 进行中 /
+   * 失败」——**绝不显示「已完成」**（AC-403）。
+   *
+   * **`batches` 已按 `analysis_id` 倒序**（后端排的），所以「第一个
+   * `succeeded`」就是「最新的成功批次」。
+   */
+  const pickDefaultBatch = useCallback(
+    (list: MatchBatch[]): MatchBatch | null => {
+      if (!list.length) return null
+      return list.find((item) => item.status === 'succeeded') ?? list[0]
+    },
+    [],
+  )
+
+  /**
+   * 载入**累加视图**（跨批次去重聚合，只读）。
+   *
+   * **范围用「当前批次」的版本 + 基线快照**（spec §6.3）：累加视图是
+   * 「这一版文档 × 这一版基线」下所有批次的结果——换批次就换范围。
+   */
+  const loadAggregate = useCallback(async () => {
+    if (!tree) return
+    setAggregateLoading(true)
+    try {
+      const payload = await fetchMatchAggregate(projectId, {
+        document_version_id: tree.document_version_id,
+        baseline_revision_id: tree.baseline_revision_id,
+        page_size: 200,
+      })
+      setAggregateRows(payload.items)
+      setAggregateStats(payload.stats)
+    } catch (error) {
+      message.error(errorMessage(error))
+    } finally {
+      setAggregateLoading(false)
+    }
+  }, [projectId, tree, message])
 
   /**
    * 载入结果，**必要时重试**（等后端把这一批提交完）。
@@ -460,25 +564,32 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
   )
 
   /**
-   * 打开页面时载入**最近一次新链路分析**（旧链路的记录不可见——AC-398）。
+   * 打开页面时载入**批次列表**并选中**默认批次**（15.5 期 T250 · AC-430）。
    *
-   * **为什么按模板名过滤**：后端 `GET /analyses` **零改动**（spec §5.4），
-   * 新旧链路的记录混在一起；前端按 `template_name` 过滤是唯一零破坏的解法。
+   * **为什么改用批次列表**：后端新加了 `GET /match-batches`（T248），
+   * 它**只含匹配模板的批次**（旧链路的记录不可见——AC-398）且带
+   * **真实状态**（`pending` / `running` / `succeeded` / `failed`）。
+   * 原实现走 `GET /analyses` + 前端按 `template_name` 过滤——那**拿不到状态**
+   * （`AnalysisOut.status` 是旧链路的语义），也没法「默认选最新 succeeded」。
+   *
+   * **批次列表为空**（第一次用）→ 静默降级为空页面。
    */
   useEffect(() => {
     let cancelled = false
     void (async () => {
       try {
-        const page = await listIncrementalAnalyses(projectId, { page_size: 100 })
-        const latest = page.items.find(
-          (item) => item.template_name === MATCH_TEMPLATE_NAME,
-        )
-        if (!latest || cancelled) return
-        setRevisionId(latest.baseline_revision_id)
-        setVersionId(latest.document_version_id)
-        // 分析根从**章节树**取（`root_chapter_ids` 不在旧链路的 `AnalysisOut` 里）
-        const scopeTree = await loadAnalysis(latest.id)
+        const page = await fetchMatchBatches(projectId)
         if (cancelled) return
+        setBatches(page.items)
+        const target = pickDefaultBatch(page.items)
+        if (!target) return
+        setSelectedBatchId(target.analysis_id)
+        // 分析根从**章节树**取（`root_chapter_ids` 不在旧链路的 `AnalysisOut` 里）
+        const scopeTree = await loadAnalysis(target.analysis_id)
+        if (cancelled) return
+        // **基线快照 / 文档版本取自 scope-tree**（批次列表不带这两个字段）
+        setRevisionId(scopeTree.baseline_revision_id)
+        setVersionId(scopeTree.document_version_id)
         // **必须递归**：`scope-tree` 的 `chapters` 是嵌套结构，只筛顶层会把
         // 子章节全部漏掉（顶层通常只有文档标题那一章，正文全在子章节里）。
         const collectRoots = (nodes: MatchChapterNode[]): number[] =>
@@ -488,13 +599,13 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
           ])
         setCheckedChapterIds(collectRoots(scopeTree.chapters))
       } catch {
-        // 没有历史分析是正常状态（第一次用）——静默降级为空页面
+        // 没有历史批次是正常状态（第一次用）——静默降级为空页面
       }
     })()
     return () => {
       cancelled = true
     }
-  }, [projectId, loadAnalysis])
+  }, [projectId, loadAnalysis, pickDefaultBatch])
 
   const revisionOptions = useMemo(
     () =>
@@ -514,6 +625,90 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
           label: `${document.name} · V${document.active_version!.version_no}`,
         })),
     [documents],
+  )
+
+  /**
+   * **批次下拉的选项**（15.5 期 T250）。
+   *
+   * **标签里带状态**：用户一眼能看出哪个批次跑完了、哪个挂了——
+   * 只写「B2」的话，选错批次只能等主表空着才发现。
+   */
+  const batchOptions = useMemo(
+    () =>
+      batches.map((batch) => ({
+        value: batch.analysis_id,
+        label: `B${batch.batch_no} · ${MATCH_BATCH_STATUS_LABEL[batch.status] ?? batch.status} · ${batch.active_count} 个`,
+      })),
+    [batches],
+  )
+
+  /**
+   * **当前批次**（状态标签的数据源）。
+   *
+   * **状态标签读批次真实状态**（AC-403）：不再用「`tree` 非空就算已完成」
+   * ——那是 15 期的旧口径，`pending` 的批次也会被标成「已完成」。
+   */
+  const currentBatch = useMemo(
+    () => batches.find((item) => item.analysis_id === selectedBatchId) ?? null,
+    [batches, selectedBatchId],
+  )
+
+  /**
+   * **切换批次**（spec §6.3）：`loadAnalysis(选中 analysis_id)`。
+   *
+   * **切回旧批次能恢复旧结果**（AC-402）——这就是「批次视图」的语义：
+   * 每一批的结果都留着，随时能翻回去看。
+   */
+  const selectBatch = useCallback(
+    async (analysisId: number) => {
+      setSelectedBatchId(analysisId)
+      setLoading(true)
+      try {
+        await loadAnalysis(analysisId)
+      } catch (error) {
+        message.error(errorMessage(error))
+      } finally {
+        setLoading(false)
+      }
+    },
+    [loadAnalysis, message],
+  )
+
+  /**
+   * **切换视图**（批次视图 ⇄ 累加视图）。
+   *
+   * **两套数据分开存**（plan §2.8）：切视图**不清空**另一侧的数据——
+   * 来回切不重复请求（除非批次变了，累加范围也变了）。
+   */
+  const switchView = useCallback(
+    (mode: 'batch' | 'aggregate') => {
+      setViewMode(mode)
+      if (mode === 'aggregate') void loadAggregate()
+    },
+    [loadAggregate],
+  )
+
+  /**
+   * **「前往该批次」**（累加视图行内入口，AC-413）。
+   *
+   * 切回**批次视图**并定位到那一批——累加视图是只读的，想固化必须回到
+   * 具体批次去勾选（跨批次混选会 409，归属不清，D2）。
+   */
+  const goToBatch = useCallback(
+    async (analysisId: number) => {
+      setViewMode('batch')
+      await selectBatch(analysisId)
+    },
+    [selectBatch],
+  )
+
+  /** 主表行（**按当前视图**取数据源，两种视图归一化成同一形状）。 */
+  const tableRows = useMemo<MatchTableRow[]>(
+    () =>
+      viewMode === 'aggregate'
+        ? aggregateRows.map(toAggregateTableRow)
+        : rows.map(toTableRow),
+    [viewMode, aggregateRows, rows],
   )
 
   /**
@@ -654,7 +849,15 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
 
   function exportCsv() {
     if (!tree) return
-    downloadMatchCsv(rows, `精准比对-分析${tree.analysis_id}.csv`)
+    // **导出的是「当前视图」的行**：累加视图下导出的是聚合结果。
+    downloadMatchCsv(
+      viewMode === 'aggregate'
+        ? aggregateRows.map(toAggregateTableRow)
+        : rows,
+      viewMode === 'aggregate'
+        ? `精准比对-累加视图-${tree.document_version_id}.csv`
+        : `精准比对-分析${tree.analysis_id}.csv`,
+    )
   }
 
   return (
@@ -672,14 +875,55 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
                   ? `《${tree.document_name ?? '—'}》V${tree.document_version_no ?? '—'} ⟷ 生效基线 ${tree.baseline_revision_version ?? '—'}`
                   : '尚未开始分析'}
               </Typography.Text>
-              {tree ? (
-                <Tag color="success" data-testid="match-status">
-                  已完成
-                </Tag>
+              {/*
+                **状态标签读批次真实状态**（15.5 期 T250 · AC-403）：
+                不再用「`tree` 非空就算已完成」——`pending` / `running` 的批次
+                也会有 `tree`，标成「已完成」就是骗人。
+
+                **失败时 Tooltip 显示 `error_message`**（spec §6.3）：
+                光标一个「失败」用户不知道哪儿挂了。
+              */}
+              {currentBatch ? (
+                <Tooltip title={currentBatch.error_message ?? undefined}>
+                  <Tag
+                    color={MATCH_BATCH_STATUS_COLOR[currentBatch.status] ?? 'default'}
+                    data-testid="match-status"
+                  >
+                    {MATCH_BATCH_STATUS_LABEL[currentBatch.status] ?? currentBatch.status}
+                  </Tag>
+                </Tooltip>
               ) : null}
             </Space>
 
             <Space size={8} wrap>
+              {/*
+                **批次下拉**（15.5 期 T250 · AC-402 / AC-430）：
+                每一批的结果都留着，随时能翻回去看。
+
+                **默认选中的那条**由 `pickDefaultBatch` 定（最新 succeeded）。
+              */}
+              <Select
+                style={{ width: 260 }}
+                placeholder="选择批次"
+                value={selectedBatchId}
+                onChange={(value) => void selectBatch(value)}
+                disabled={batches.length === 0}
+                options={batchOptions}
+                data-testid="match-batch-select"
+              />
+              {/*
+                **视图切换**（15.5 期 T250 · AC-413）：
+                批次视图 = 单批结果（可固化）；累加视图 = 跨批次去重（**只读**）。
+              */}
+              <Segmented
+                value={viewMode}
+                onChange={(value) => switchView(value as 'batch' | 'aggregate')}
+                options={[
+                  { label: '批次视图', value: 'batch' },
+                  { label: '累加视图', value: 'aggregate' },
+                ]}
+                data-testid="match-view-switch"
+              />
               <Select
                 style={{ width: 200 }}
                 placeholder="选择审核通过的基线快照"
@@ -749,7 +993,16 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
           </Space>
 
           {/* ---- 统计条：数字全部来自后端 ---- */}
-          {tree ? (
+          {/*
+            **累加视图下不显示批次统计条**（15.5 期 T250）：
+            两条统计条并排会自相矛盾——批次的「实体 1 个」与聚合的
+            「去重后实体 2 个」放在一起，用户会以为数据对不上。
+
+            **统计条必须与主表同源**（与 T249 的「`total` 与 `stats` 同源」
+            同一原则）：批次视图的主表是单批结果，就配批次统计条；
+            累加视图的主表是聚合结果，就配聚合统计条。
+          */}
+          {tree && viewMode === 'batch' ? (
             <Space size={24} wrap data-testid="match-stats">
               <Statistic title="分析根" value={stats?.root_count ?? 0} suffix="章" />
               <Statistic title="扩散命中" value={stats?.scope_count ?? 0} suffix="章" />
@@ -759,6 +1012,48 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
               <Statistic title="受影响" value={stats?.affected_count ?? 0} />
               <Statistic title="低置信" value={stats?.low_confidence_count ?? 0} suffix="条" />
             </Space>
+          ) : null}
+
+          {/*
+            **累加视图的统计条**（15.5 期 T250）：**另一套数字**——
+            批次视图的「实体数」是这一批的，累加视图的是**去重后**的。
+            两套口径混在一处会让人以为「实体变少了」。
+
+            **`deduped_from` 是「合并前」的原始行数**（含 `new`），
+            与 `deduped_count` 一起看才知道「合并掉了多少」。
+          */}
+          {viewMode === 'aggregate' && aggregateStats ? (
+            <Space size={24} wrap data-testid="match-aggregate-stats">
+              <Statistic
+                title="去重后实体"
+                value={aggregateStats.deduped_count}
+                suffix="个"
+              />
+              <Statistic title="变更" value={aggregateStats.changed_count} />
+              <Statistic title="受影响" value={aggregateStats.affected_count} />
+              <Statistic
+                title="低置信"
+                value={aggregateStats.low_confidence_count}
+                suffix="条"
+              />
+              <Statistic title="批次" value={aggregateStats.batch_count} suffix="个" />
+              <Statistic
+                title="合并前行"
+                value={aggregateStats.deduped_from}
+                suffix="行"
+              />
+            </Space>
+          ) : null}
+
+          {/*
+            **聚合范围标签**（spec §6.2 · `match-aggregate-scope`）：
+            累加视图聚合的是「哪一版文档 × 哪一版基线」——不标出来，
+            用户会以为聚合的是整个项目的历史。
+          */}
+          {viewMode === 'aggregate' && tree ? (
+            <Tag data-testid="match-aggregate-scope">
+              {`聚合范围：《${tree.document_name ?? '—'}》V${tree.document_version_no ?? '—'} ⟷ 基线 ${tree.baseline_revision_version ?? '—'}`}
+            </Tag>
           ) : null}
 
           {/* ---- 提示条：只有一条 ---- */}
@@ -849,25 +1144,48 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
                 children: (
                   <Space direction="vertical" size={8} style={{ width: '100%' }}>
                     <MatchEntityTable
-                      rows={rows}
-                      loading={loading}
+                      rows={tableRows}
+                      loading={viewMode === 'aggregate' ? aggregateLoading : loading}
                       lowConfidenceThreshold={tree?.low_confidence_threshold ?? 0.7}
                       selectedIds={selectedRowIds}
                       onSelectedChange={setSelectedRowIds}
                       onOpenDetail={setTraceRow}
+                      readOnly={viewMode === 'aggregate'}
+                      onGoToBatch={viewMode === 'aggregate' ? (id) => void goToBatch(id) : undefined}
                     />
                     <Space>
-                      <Button
-                        type="primary"
-                        loading={applying}
-                        disabled={!tree || !selectedRowIds.length}
-                        onClick={applyChanges}
-                        data-testid="match-apply-btn"
+                      {/*
+                        **【应用变更】在累加视图里禁用**（AC-413 / R13）：
+                        跨批次混选固化会 409（归属不清，D2）。
+
+                        **Tooltip 必须挂在 `span` 上**：antd 的 disabled 按钮
+                        不派发鼠标事件，Tooltip 直接挂按钮会永远不弹。
+                      */}
+                      <Tooltip
+                        title={
+                          viewMode === 'aggregate'
+                            ? '累加视图是只读的：请切到批次视图，在具体批次里勾选要固化的行'
+                            : undefined
+                        }
                       >
-                        应用变更 ({selectedRowIds.length})
-                      </Button>
+                        <span>
+                          <Button
+                            type="primary"
+                            loading={applying}
+                            disabled={
+                              viewMode === 'aggregate' ||
+                              !tree ||
+                              !selectedRowIds.length
+                            }
+                            onClick={applyChanges}
+                            data-testid="match-apply-btn"
+                          >
+                            应用变更 ({selectedRowIds.length})
+                          </Button>
+                        </span>
+                      </Tooltip>
                       <Button
-                        disabled={!selectedRowIds.length}
+                        disabled={viewMode === 'aggregate' || !selectedRowIds.length}
                         onClick={() => setSelectedRowIds([])}
                         data-testid="match-clear-selection-btn"
                       >
@@ -882,13 +1200,33 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
                 label: <span data-testid="match-tab-drafts">新增实体</span>,
                 disabled: !tree,
                 children: tree ? (
-                  <MatchNewDraftPanel
-                    key={`drafts-${tree.analysis_id}`}
-                    projectId={projectId}
-                    analysisId={tree.analysis_id}
-                    canWrite={canWrite}
-                    chapterTitles={chapterTitles}
-                  />
+                  <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                    {/*
+                      **累加视图下的提示条**（15.5 期 T250 · N11）：
+                      新增类**不进跨批次聚合**（最新批次判 `new` 的实体
+                      整条不出现在累加视图里）——不说清楚，用户会以为
+                      「新增实体没被合并」。
+
+                      **只加提示条，不改草稿面板本身**（R16）：
+                      `MatchNewDraftPanel.tsx` 的 diff 只含详情按钮 /
+                      描述回显 / 提示条，**无 `aggregate` 字样**。
+                    */}
+                    {viewMode === 'aggregate' ? (
+                      <Alert
+                        type="info"
+                        showIcon
+                        message="新增实体按批次查看，不做跨批次聚合"
+                        data-testid="match-aggregate-tip"
+                      />
+                    ) : null}
+                    <MatchNewDraftPanel
+                      key={`drafts-${tree.analysis_id}`}
+                      projectId={projectId}
+                      analysisId={tree.analysis_id}
+                      canWrite={canWrite}
+                      chapterTitles={chapterTitles}
+                    />
+                  </Space>
                 ) : null,
               },
               {
@@ -910,12 +1248,21 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
         </Card>
       </Space>
 
-      {/* 换行即重挂载：抽屉内部状态不跨行复用（也避免在 effect 里重置 state） */}
+      {/*
+        换行即重挂载：抽屉内部状态不跨行复用（也避免在 effect 里重置 state）。
+
+        **`analysisId` 用行自带的 `analysis_id`**（AC-414）：
+        累加视图里这一行来自**最新批次**，不是当前树上那一条——
+        用 `tree.analysis_id` 会查到别的批次的结果（或 404）。
+
+        **批次视图下行自带的 `analysis_id` 就是当前批次**，两者一致，
+        所以这一处改动对批次视图**零影响**。
+      */}
       <MatchTraceDrawer
         key={traceRow?.id ?? 'match-trace-closed'}
         open={traceRow !== null}
         projectId={projectId}
-        analysisId={tree?.analysis_id ?? null}
+        analysisId={traceRow?.analysis_id ?? null}
         row={traceRow}
         chapterTitles={chapterTitles}
         onClose={() => setTraceRow(null)}

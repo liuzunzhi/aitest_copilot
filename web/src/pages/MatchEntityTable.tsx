@@ -2,19 +2,20 @@ import { Button, Space, Table, Tag, Tooltip, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import type { TableRowSelection } from 'antd/es/table/interface'
 
-import type { MatchEntity } from '../api'
 import {
   MATCH_CATEGORY_META,
   MATCH_ENTITY_TYPE_LABEL,
   MATCH_IMPACT_META,
   MATCH_IMPACT_ORDER,
+  batchTraceLabel,
   collapseReason,
   matchedTargetLabel,
 } from './matchMeta'
+import type { MatchTableRow } from './matchMeta'
 
 interface Props {
-  /** 匹配结果行（**只有 changed / affected**）。 */
-  rows: MatchEntity[]
+  /** 主表行（**批次视图 / 累加视图归一化后**的同一形状）。 */
+  rows: MatchTableRow[]
   loading: boolean
   /** 低置信阈值（**由后端下发**，spec §3.10）。 */
   lowConfidenceThreshold: number
@@ -22,7 +23,19 @@ interface Props {
   selectedIds: number[]
   onSelectedChange: (ids: number[]) => void
   /** 点【详情】→ 打开详情抽屉（T240 实现）。 */
-  onOpenDetail?: (row: MatchEntity) => void
+  onOpenDetail?: (row: MatchTableRow) => void
+  /**
+   * **累加视图 = 只读**（15.5 期 T250 · AC-413 / R13）。
+   *
+   * **跨批次混选固化会 409**（D2）：「部分冲突整批 409」且归属不清——
+   * 一行属于 B1、另一行属于 B2，固化到哪个基线快照都说不过去。
+   *
+   * **禁用行复选框 + 表头全选框**：只禁行内的不够——表头全选还能把
+   * 整页勾上，用户会以为能固化。
+   */
+  readOnly?: boolean
+  /** 累加视图的行内入口：跳到该行所属批次（切回批次视图并定位）。 */
+  onGoToBatch?: (analysisId: number) => void
 }
 
 /**
@@ -47,12 +60,28 @@ const COMPACT_ROW_CSS = `
 const REASON_COLUMN_WIDTH = 260
 
 /**
+ * 【来源批次】列宽。
+ *
+ * **必须放得下表头四字 + 一个 `B{n}` 标签**——窄了表头会折成两行，
+ * 表格高度乱跳（与「判定理由不撑行高」同一类毛病）。
+ */
+const SOURCE_BATCH_COLUMN_WIDTH = 100
+
+/** 【来源版本】列宽（`V{n}` 标签，4 字表头）。 */
+const SOURCE_VERSION_COLUMN_WIDTH = 90
+
+/**
  * 表格总宽（各列宽之和 + 行首复选框列）。
  *
  * **给 `scroll.x` 用**：表格窄于这个值时**横向滚动**，而不是压缩列宽——
  * 压缩会让「实体名称」「匹配到的基线」折行，行高失控。
  */
-const TABLE_TOTAL_WIDTH = 240 + 90 + 110 + 100 + 220 + REASON_COLUMN_WIDTH + 100 + 90 + 60
+const TABLE_TOTAL_WIDTH =
+  240 + 90 + 110 + 100 + 220 + REASON_COLUMN_WIDTH + 100 + 90 + 60
+
+/** 累加视图的总宽（多出【来源批次】【来源版本】两列）。 */
+const AGGREGATE_TABLE_TOTAL_WIDTH =
+  TABLE_TOTAL_WIDTH + SOURCE_BATCH_COLUMN_WIDTH + SOURCE_VERSION_COLUMN_WIDTH
 
 /**
  * 判定理由单元格。
@@ -67,8 +96,8 @@ function ReasonCell({
   row,
   onOpenDetail,
 }: {
-  row: MatchEntity
-  onOpenDetail?: (row: MatchEntity) => void
+  row: MatchTableRow
+  onOpenDetail?: (row: MatchTableRow) => void
 }) {
   const text = collapseReason(row.reasons)
   if (!text) return <Typography.Text type="secondary">—</Typography.Text>
@@ -92,7 +121,7 @@ function ReasonCell({
 }
 
 /**
- * 匹配结果主表（8 列）。
+ * 匹配结果主表（8 列；累加视图 10 列）。
  *
  * **列的语义分工**（spec §3.5 / §3.8）：
  *
@@ -110,6 +139,10 @@ function ReasonCell({
  * **类别与影响等级是两套色系**（spec §3.8）：类别用语义色（绿 / 橙 / 蓝），
  * 影响等级用中性灰阶 + high 标红——混用会让「变更-high」与「受影响-high」
  * 在视觉上打架。
+ *
+ * **累加视图多两列**（15.5 期 T250）：【来源批次】（`B{n}` + 轨迹 Tooltip）
+ * 与【来源版本】（`V{n}`，D8）。**只有累加视图才有**——批次视图里
+ * 整页同一批次、同一版本，两列全是重复信息。
  */
 export default function MatchEntityTable({
   rows,
@@ -118,13 +151,23 @@ export default function MatchEntityTable({
   selectedIds,
   onSelectedChange,
   onOpenDetail,
+  readOnly = false,
+  onGoToBatch,
 }: Props) {
-  const rowSelection: TableRowSelection<MatchEntity> = {
+  const rowSelection: TableRowSelection<MatchTableRow> = {
     selectedRowKeys: selectedIds,
     onChange: (keys) => onSelectedChange(keys.map((key) => Number(key))),
+    // **只读态：行复选框 + 表头全选框全禁**（AC-413）。
+    // 只禁行内的不够——表头全选还能把整页勾上。
+    ...(readOnly
+      ? {
+          getCheckboxProps: () => ({ disabled: true }),
+          getTitleCheckboxProps: () => ({ disabled: true }),
+        }
+      : {}),
   }
 
-  const columns: ColumnsType<MatchEntity> = [
+  const columns: ColumnsType<MatchTableRow> = [
     {
       title: '实体名称',
       dataIndex: 'entity_name',
@@ -219,6 +262,49 @@ export default function MatchEntityTable({
           <Tag color="default">模型判定</Tag>
         ),
     },
+    // ---- 累加视图专属两列（批次视图不渲染）----
+    ...(readOnly
+      ? ([
+          {
+            title: '来源批次',
+            key: 'sourceBatch',
+            width: SOURCE_BATCH_COLUMN_WIDTH,
+            render: (_: unknown, row: MatchTableRow) => (
+              <Space size={4}>
+                <Tooltip title={batchTraceLabel(row.batches)}>
+                  <Tag
+                    color="blue"
+                    data-testid={`match-row-batch-${row.id}`}
+                  >
+                    {row.source_batch_label ?? '—'}
+                  </Tag>
+                </Tooltip>
+                {onGoToBatch ? (
+                  <Button
+                    size="small"
+                    type="link"
+                    style={{ padding: 0 }}
+                    onClick={() => onGoToBatch(row.analysis_id)}
+                    data-testid={`match-go-batch-${row.id}`}
+                  >
+                    前往
+                  </Button>
+                ) : null}
+              </Space>
+            ),
+          },
+          {
+            title: '来源版本',
+            key: 'sourceVersion',
+            width: SOURCE_VERSION_COLUMN_WIDTH,
+            render: (_: unknown, row: MatchTableRow) => (
+              <Tag data-testid={`match-row-version-${row.id}`}>
+                {row.source_version_label ?? '—'}
+              </Tag>
+            ),
+          },
+        ] as ColumnsType<MatchTableRow>)
+      : []),
     {
       title: '操作',
       key: 'actions',
@@ -238,7 +324,7 @@ export default function MatchEntityTable({
   return (
     <>
       <style>{COMPACT_ROW_CSS}</style>
-      <Table<MatchEntity>
+      <Table<MatchTableRow>
         rowKey="id"
         className="match-entity-table"
         columns={columns}
@@ -251,7 +337,7 @@ export default function MatchEntityTable({
         // 压缩会让「实体名称」「匹配到的基线」折行，行高失控；
         // 而「判定理由」列必须**恰好 260px**（spec §3.9 第 1 条），
         // 压缩列宽等于把「判定理由不撑爆行高」这条约束架空。
-        scroll={{ x: TABLE_TOTAL_WIDTH }}
+        scroll={{ x: readOnly ? AGGREGATE_TABLE_TOTAL_WIDTH : TABLE_TOTAL_WIDTH }}
         locale={{ emptyText: '还没有匹配结果' }}
         data-testid="match-entity-table"
       />
