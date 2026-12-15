@@ -553,6 +553,12 @@ cd web; npm run build; npm run lint; cd ..
 **验证口径**：收尾时若第 3 条仍红，先单跑复核（`pytest tests/automation/test_runner.py -k "timeout_kills"`）——
 单跑绿即判 flaky，写入交付说明「非本期引入」，不阻塞交付。
 
+**2026-12-15（T249）复核补充**：该用例的「单跑即绿」**不再成立**——T249 全量回归时它红了，
+`git stash` 掉 T249 全部改动后**单跑仍红**（`1 failed in 4.69s`），证明与本期无关，
+但它从「flaky」变成了「当前环境下的稳定红」。失败原因是子进程**没写 PID 文件**
+（`worker.pid` 不存在 → 断言「样例没跑起来」），属 09 期自动化模块的环境 / 时序问题。
+**归属不变（非本期引入）**，T258 收尾时按「先 stash 复核 → 确认与本期无关 → 登记」处理。
+
 ---
 
 ## 3. 任务依赖
@@ -611,7 +617,7 @@ T258（收尾）依赖以上全部
 | T248 | `pytest tests/incremental/test_match_batches_api.py` / `pytest tests/incremental` / `pytest`（全量串行）/ `scripts/check_frontend_contract.py` | 新增 12 条全绿；`tests/incremental` **1166 passed / 0 failures**；后端全量 **2647 passed / 1 failed**（唯一红 = `tests/automation/test_runner.py::test_ac_185_timeout_kills_the_child_process`，**单跑即绿**，时间敏感的存量 flaky，与本期无关）；契约脚本通过（端点 16 / 字段组 25 **未动**——前端还没调新端点，锚点在 T258 改 19 / 31） | **拆两个提交**（评审 P2-3）：`8c2b07a` T248.1 只改 2 条既有断言（**刻意置红**，让「为什么改」在历史里独立可见）+ `65537cb` T248.2 状态机 + 端点 + 新用例。**变异测试四连全红**：改回 `succeeded` → AC-404 红（3 条）；去掉 `running` 置位 → AC-405 红（实测 pending）；终态挪到提交**之前** → AC-406 红（事件序 `['status_write','commit',...]`）；去掉模板过滤 → AC-408 红（`total=3`，legacy 批次泄漏）。前端未改动，无需前台验证。 |
 | T247.1 | `pytest <5 个 match 相关 e2e 文件> -m e2e --base-url http://127.0.0.1:5174`（**串行**） | **27 passed / 0 failed**（修前 23 passed / 4 failed）。修复 4 条：`test_progress_poll_404_stops_ui`（T240）/ `t241_tabs_drafts_adopt`（T241）/ `solidify_adopt_new_entity`（T242）/ `ac_315_settle_from_baseline_management_ui`（T248 D6 副作用，用户批准并入）。AC-399/400/401 复核 **6 passed**。产品代码零改动（`git diff app/` 为空）。 | 无前台截图需求（纯 e2e 修复）。**关键证据**：① e2e 库 `users` 实测 `min(id)=3782`、admin id=3782、**无 id=1** → 写死 `created_by=1` 必撞 `fk_bnewd_creator` 1452；② **并行跑 e2e 会互相清库**（两会话 `cleanup_e2e_data` 互删 `e2e-` 项目 → `PROJECT_NOT_FOUND` 假红），必须串行。 |
 
-| T249 | | | |
+| T249 | `pytest tests/incremental/test_match_aggregate_api.py` / `pytest tests/incremental` / `pytest`（全量串行）/ `scripts/check_frontend_contract.py` | 新增 **16 条全绿**；`tests/incremental` **1182 passed / 0 failures**（T248 的 1166 + 16）；后端全量 **2662 passed / 1 failed**（唯一红 = `tests/automation/test_runner.py::test_ac_185_timeout_kills_the_child_process`，**stash 掉本期改动后同样红** → 确认为存量 flaky，与本期无关）；契约脚本通过（端点 16 / 字段组 25 **未动**——前端还没调新端点，锚点在 T258 改 19 / 31）；迁移 head 仍 **0038**（T249 不加迁移） | **变异测试五连全红**：① 范围层过滤 `category` → 5 条红（AC-412 的 `total` 变 1）；② 展示过滤提前到排名前 → 2 条红（AC-412「最新=new 不进 items」挂）；③ `total` 从 `scoped` 取（与 `stats` 不同源）→ 7 条红（`total=15` vs 期望 7）；④ 轨迹查询去掉 `new` → AC-412 轨迹用例红（轨迹少 `new` 那一项）；⑤ 目标名查询改 N+1 → N+1 用例红（增量 10 条 SQL）。**恢复后全绿**。前端未改动，无需前台验证。 |
 | T250 | | | |
 | T251 | | | |
 | T252 | | | |
@@ -678,5 +684,18 @@ AC 文本**未做任何改动**。
 | 3 | 一并修了 `test_incremental_legacy_migrated_ui.py` 里同类的 `created_by=1` | 同一缺陷类（`ac_319_edit_then_adopt_draft_ui` 因它红）。不修则随时复发。 |
 | 4 | 4 个文件同一提交（support.py + 3 个 e2e 文件） | 同属「造数硬编码 id / 断言过期」一个逻辑范围；拆开会产生「helper 改了、调用方没改」的中间态。仍满足 R12（≤5）。 |
 | 5 | **`test_ac_315_settle_from_baseline_management_ui`** 一并修：染数补完结果行后调 `mark_analysis_succeeded()` 置终态 | 该用例**依赖「建记录即 succeeded」**（spec §7.1 警告的同一类）。T248 的 D6 把建记录改成 `pending`，而它 `_seed_changed_row` 用 SQL 直写结果行、从不跑 `scope-run` → status 永远 `pending` → 「增量变更结清」卡片（只认 `succeeded/partial`）整块不渲染。**产品行为正确**（没跑完的轮次不该结清），只修造数：真实世界里结果行只可能来自跑完的轮次，补结果行就该同步置终态。**用户 2026-12-14 批准并入 T247.1**。 |
+
+### T249（后端累加视图端点）
+
+| # | 偏差 | 为什么 |
+|---|---|---|
+| 1 | `aggregate.py` **同时提供** `list_aggregate` 与 `aggregate_stats` 两个函数，但**统计只在 `list_aggregate` 内部被调用**（共用同一份 CTE） | tasks.md §T249 的产出清单写的是「`list_aggregate` / `aggregate_stats` / `resolve_match_template_id`」三个函数。**但如果 `aggregate_stats` 独立跑一遍查询**，`total` 与 `stats.deduped_count` 就会来自**两次不同的查询**——不同源就会出现「统计说 7 条、列表翻到第 2 页空了」这种自相矛盾（AC-411 明确要求同源）。所以两者共用 `_AggregateContext`（CTE 只建一次），`aggregate_stats` 作为**独立可调用入口**保留（供 16 期「测试点分析」复用，spec §11）。**响应体里的 `stats` 走 `_compute_stats`，与 `total` 同一个 CTE**。 |
+| 2 | 代表行的 `reasons` / `graph_path` **不直接从 CTE 取**，而是 `join` 回 `incremental_match_results` 表取 | 这两列是 **JSON 列**，经过 CTE 后 SQLAlchemy 丢失列类型信息，取出来是**字符串**而不是数组。`join` 回表取原始类型，行为与 15 期 `list_match_results` 一致（那边也是从 ORM 对象取）。代价是多一次 join（不是 N+1——join 在同一条 SQL 里）。 |
+| 3 | `MATCH_TEMPLATE_NAME` 常量**迁到 `aggregate.py`**，由 `service.py` 反向引用 | spec §5.1 / §5.2 的两个端点都要按名字取匹配模板。**常量只能有一个出处**——两份各写一遍迟早漂移。`service.MATCH_TEMPLATE_NAME` 保留为别名（`= aggregate.MATCH_TEMPLATE_NAME`），**既有调用点一个都不用改**（`match_router.py` 的 `template_name=service.MATCH_TEMPLATE_NAME` 逐字节不变）。 |
+| 4 | `service.list_match_batches` 的范围与编号逻辑**改为复用** `aggregate.list_batch_scope` / `aggregate.batch_no_map` | 累加视图的「来源批次」列与 `/match-batches` 的 `batch_no` **必须指向同一个号**。原来 T248 写在 `service.py` 里，T249 若在 `aggregate.py` 再写一份，两套口径早晚对不上。**同一个函数 = 不存在两套口径**。行为**逐字节等价**（T248 的 12 条用例零改动全绿）。 |
+| 5 | `keyword` 参数**匹配实体名**（`entity_name` 的 `LIKE %kw%`），**不匹配批次号 / 目标名** | spec §5.2 只列了参数名，没说匹配哪个字段。实体名是主表里用户唯一看得见的文本（「回收站列表」），按它搜最符合直觉；匹配目标名需要联表（目标可能已被删除 → 名字取不到，搜起来会「时灵时不灵」）。 |
+| 6 | N+1 验证用例用 **page_size 2 → 12**（而非 1 → 10），容差 **2 条 SQL** | 用 1 → 10 时，page_size=1 那一页**可能碰巧**少触发一条批量查询，差值会被误读成 N+1（实测 13 → 14 条）。用「行数翻 6 倍」比增量：真 N+1 会差 10 条，批量查询只差常数条。**变异测试已验证**：目标名查询改成循环后增量 10 条 → 用例红。 |
+| 7 | `low_confidence` 阈值**取 `matcher.LOW_CONFIDENCE_THRESHOLD`**，并随响应下发 `low_confidence_threshold` | 与 15 期 `scope-tree` 口径一致（spec §3.10 / P1-8）：阈值**由后端下发**，前端不硬编码 0.70。 |
+| 8 | 归档行（`status='archived'`）**不进聚合**（① 范围层就排除） | 15 期重跑语义是「归档旧行、不物理删除」（R7 / R10）。归档行是**上一轮**的结论，不该参与本轮的代表行选举。`deduped_from` 也只数 active 行——AC-415 用例里 3 行数据（2 active + 1 archived）→ `deduped_from=2`。 |
 
 
