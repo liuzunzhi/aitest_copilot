@@ -34,6 +34,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from sqlalchemy import case, func, select, tuple_
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.selectable import CTE
@@ -127,6 +129,73 @@ def batch_no_map(batches: list[IncrementalAnalysis]) -> dict[int, int]:
         analysis_id: index + 1
         for index, analysis_id in enumerate(sorted(row.id for row in batches))
     }
+
+
+# ---------------------------------------------------------------- 已分析章节
+
+
+def list_analyzed_chapters(
+    session: Session,
+    *,
+    project_id: int,
+    document_version_id: int | None = None,
+) -> list[dict]:
+    """**已分析章节**（15.5 期 T251 · D3=B · spec §3.4 / §5.3）。
+
+    | 项 | 口径 |
+    |---|---|
+    | 数据源 | 匹配模板批次的 `root_chapter_ids` |
+    | **只取 `status='succeeded'`** | 失败批次（`failed`）与未跑批次（`pending` / `running`）**不计入** |
+    | `batch_count` | 该章节被几个**成功批次**选为分析根 |
+    | `last_analyzed_at` | 那些批次里**最大的** `created_at` |
+
+    **为什么失败批次不计入**（D3=B）：失败批次的**结果行是 0 行**
+    （整批回滚）——用户看到「这一章分析过」却发现没有任何结果，
+    只会以为数据丢了。标「已分析」必须意味着**真的产出了结果**。
+
+    **为什么在 Python 里展开 JSON**（plan §2.3）：`root_chapter_ids` 是
+    JSON 列，SQL 直接展开需要 `JSON_TABLE`（MySQL 8.0.4+ 才有）。
+    **批次数很少**（几十个），一次查询取出后在 Python 里展开更简单，
+    也避开了「同一章在多个批次里被选中」的去重逻辑。
+
+    **不校验章节是否仍在树里**（spec §5.3）：章节可能已被删除 / 换版本，
+    前端按 id 匹配、**查不到就不标**——端点不该因为「章节没了」而报错。
+    """
+    template_id = resolve_match_template_id(session)
+    query = select(
+        IncrementalAnalysis.id,
+        IncrementalAnalysis.root_chapter_ids,
+        IncrementalAnalysis.created_at,
+    ).where(
+        IncrementalAnalysis.project_id == project_id,
+        IncrementalAnalysis.template_id == template_id,
+        # **口径 B（D3=B）**：只统计**跑成功**的批次。
+        IncrementalAnalysis.status == "succeeded",
+    )
+    if document_version_id is not None:
+        query = query.where(
+            IncrementalAnalysis.document_version_id == document_version_id
+        )
+
+    counts: dict[int, int] = {}
+    last_at: dict[int, datetime] = {}
+    for _analysis_id, root_chapter_ids, created_at in session.execute(query):
+        for chapter_id in root_chapter_ids or []:
+            key = int(chapter_id)
+            counts[key] = counts.get(key, 0) + 1
+            previous = last_at.get(key)
+            if previous is None or created_at > previous:
+                last_at[key] = created_at
+
+    return [
+        {
+            "chapter_id": chapter_id,
+            "batch_count": counts[chapter_id],
+            "last_analyzed_at": last_at[chapter_id],
+        }
+        # **按 `chapter_id` 升序**（确定性输出——同一份数据每次顺序一致）
+        for chapter_id in sorted(counts)
+    ]
 
 
 # ---------------------------------------------------------------- 聚合
@@ -631,6 +700,7 @@ __all__ = [
     "aggregate_stats",
     "batch_no_map",
     "list_aggregate",
+    "list_analyzed_chapters",
     "list_batch_scope",
     "resolve_match_template_id",
 ]

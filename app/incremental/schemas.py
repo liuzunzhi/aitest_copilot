@@ -43,6 +43,8 @@ __all__ = [
     "MatchAggregateOut",
     "MatchAggregateRowOut",
     "MatchAggregateStatsOut",
+    "MatchAnalyzedChapterOut",
+    "MatchAnalyzedChapterPageOut",
     "MatchBatchTraceOut",
     "MatchChapterNodeOut",
     "MatchEntityDetailOut",
@@ -979,6 +981,38 @@ class MatchAggregateOut(BaseModel):
     items: list[MatchAggregateRowOut] = []
     stats: MatchAggregateStatsOut
     low_confidence_threshold: float
+    total: int
+    page: int
+    page_size: int
+
+
+class MatchAnalyzedChapterOut(BaseModel):
+    """一个**已分析章节**（15.5 期 T251 · spec §5.3）。
+
+    | 字段 | 口径 |
+    |---|---|
+    | `chapter_id` | 章节 id（前端按 id 匹配树节点，**查不到就不标**） |
+    | `batch_count` | 该章被几个**成功批次**选为分析根（口径 B） |
+    | `last_analyzed_at` | 那些批次里**最晚**的时间 |
+
+    **只统计 `status='succeeded'` 的批次**：失败批次的**结果行是 0 行**
+    （整批回滚）——标「已分析」必须意味着真的产出了结果。
+    """
+
+    chapter_id: int
+    batch_count: int
+    last_analyzed_at: datetime
+
+
+class MatchAnalyzedChapterPageOut(BaseModel):
+    """已分析章节的分页信封（**字段直写**，与另两个新端点一致）。
+
+    **本端点不分页**（spec §5.3）：一次返回全部已分析章节——
+    章节树要一次性标出所有角标，分页反而要前端自己拼。
+    信封仍按统一口径给（`page=1`、`page_size=len(items)`）。
+    """
+
+    items: list[MatchAnalyzedChapterOut] = []
     total: int
     page: int
     page_size: int

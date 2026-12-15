@@ -5,6 +5,7 @@
 - `POST /match-analyses`  建分析记录（**只建记录，不跑第一遍**）
 - `GET  /match-batches`    批次列表（15.5 期 T248）
 - `GET  /match-aggregate`  跨批次累加视图（15.5 期 T249 · **只读**）
+- `GET  /match-analyzed-chapters`  已分析章节（15.5 期 T251 · 口径 B）
 - `POST /analyses/{analysis_id}/scope-run`  异步跑匹配（**立即返回**）
 - `GET  /analyses/{analysis_id}/scope-progress`  进度查询
 - `GET  /analyses/{analysis_id}/match-results`  匹配结果列表（主表）
@@ -43,6 +44,8 @@ from app.incremental.schemas import (
     MatchAggregateOut,
     MatchAggregateRowOut,
     MatchAggregateStatsOut,
+    MatchAnalyzedChapterOut,
+    MatchAnalyzedChapterPageOut,
     MatchAnalysisCreate,
     MatchAnalysisOut,
     MatchBatchPageOut,
@@ -224,6 +227,50 @@ def list_match_aggregate(
         total=payload["total"],
         page=payload["page"],
         page_size=payload["page_size"],
+    )
+
+
+@router.get("/match-analyzed-chapters", response_model=MatchAnalyzedChapterPageOut)
+def list_match_analyzed_chapters(
+    project_id: int,
+    document_version_id: int | None = Query(default=None),
+    session: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> MatchAnalyzedChapterPageOut:
+    """**已分析章节**（15.5 期 T251 · spec §5.3 · AC-416 / AC-417）。
+
+    **口径 B（D3=B）**：只统计 `status='succeeded'` 的批次的分析根——
+    失败批次的**结果行是 0 行**（整批回滚），标「已分析」却拿不出
+    任何结果，只会让用户以为数据丢了。
+
+    **`document_version_id` 可选**（评审 P0-6）：不传 → 返回该项目
+    **全部**版本的已分析章节，不做该维度过滤、**不报错**。
+
+    **不分页**：一次返回全部（章节树要一次性标出所有角标）；
+    信封仍按统一口径给（`page=1`、`page_size=len(items)`）。
+
+    **权限**：成员可读；**访客 403 `GUEST_NOT_ALLOWED`**（AC-431）。
+    顺序是「先判成员、再判访客」——反了会让非成员收到访客错误码，
+    泄露「这项目有访客角色」。
+    """
+    service.ensure_readable(session, project_id=project_id, actor=user)
+    _reject_guest(session, project_id=project_id, actor=user)
+
+    if document_version_id is not None:
+        service.ensure_document_version_in_project(
+            session, project_id=project_id, document_version_id=document_version_id
+        )
+
+    items = aggregate.list_analyzed_chapters(
+        session,
+        project_id=project_id,
+        document_version_id=document_version_id,
+    )
+    return MatchAnalyzedChapterPageOut(
+        items=[MatchAnalyzedChapterOut(**item) for item in items],
+        total=len(items),
+        page=1,
+        page_size=len(items),
     )
 
 
