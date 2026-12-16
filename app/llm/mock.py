@@ -159,6 +159,18 @@ MATCH_DEFAULT_RESPONSE = json.dumps(
     },
     ensure_ascii=False,
 )
+# 15.5 期 T256.2：语义补全（新链路）。
+#
+# 默认返回**空数组**而不是带假描述的一条：Mock 不知道真实业务语义，
+# 编一个出来只会让 e2e 与单测「看起来成功」——而实际语义补全是
+# 「让模型说人话」，Mock 说不了。空数组 = 「模型没给出描述」，
+# 调用方据此写兜底文案（`ai_status='unavailable'`）。
+#
+# 需要「补出描述」的场景用 `MockProvider(queue=[...])` 显式喂。
+# 前缀与 `app/incremental/match_semantic.MATCH_SEMANTIC_PREFIX` 逐字一致
+# （一致性由 `tests/incremental/test_match_semantic.py` 的 parity 用例钉住）。
+MATCH_SEMANTIC_SYSTEM_PREFIX = "[MATCH_SEMANTIC]"
+MATCH_SEMANTIC_DEFAULT_RESPONSE = "[]"
 
 
 class MockProvider:
@@ -196,6 +208,8 @@ class MockProvider:
             content = CHAPTER_LINK_DEFAULT_RESPONSE
         elif req.system.startswith(MATCH_SYSTEM_PREFIX):
             content = MATCH_DEFAULT_RESPONSE
+        elif req.system.startswith(MATCH_SEMANTIC_SYSTEM_PREFIX):
+            content = MATCH_SEMANTIC_DEFAULT_RESPONSE
         else:
             content = self.default_response
         prompt_tokens = len(req.system) + len(req.user)
@@ -219,6 +233,8 @@ __all__ = [
     "DERIVE_DEFAULT_RESPONSE",
     "DERIVE_SYSTEM_PREFIX",
     "MATCH_DEFAULT_RESPONSE",
+    "MATCH_SEMANTIC_DEFAULT_RESPONSE",
+    "MATCH_SEMANTIC_SYSTEM_PREFIX",
     "MATCH_SYSTEM_PREFIX",
     "MockProvider",
     "PROCESS_BASELINE_DEFAULT_RESPONSE",

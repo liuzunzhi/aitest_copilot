@@ -1,0 +1,330 @@
+"""新增类实体的 **AI 语义补全**（15.5 期 T256.2 · spec §3.7 · AC-426 / AC-427）。
+
+**为什么要有它**
+
+15.5 期之前，新增类实体只有「名字 + 理由」两样东西：
+`/file/recycle/list` 这样一条接口，用户看不懂它到底是干什么的；
+草稿的 `description` **完全为空**（spec F9）。
+本模块给这些实体补一句**人话**（「分页查询回收站文件列表，返回文件列表与总数」），
+写进 `context_text.ai_description`，并由 `materialize_new_drafts`
+回填到草稿的 `description`。
+
+**每批只调 1 次（不是逐条调）**
+
+100 个实体逐条调 = +100 次调用，必超时。
+所以把所有待补全实体**编号成一个清单**，一次调用要求返回
+`[{"index": 0, "description": "..."}, ...]`。
+
+**全护栏 + 不抛出**
+
+模型输出**什么都不保证**：可能返回非数组、index 越界、描述不是字符串、
+空字符串、重复 index，或干脆抛异常。本模块的处理原则：
+
+| 情况 | 处理 |
+|---|---|
+| 调用抛异常 | 全部 `None` → 兜底文案，`ai_status='unavailable'` |
+| 解析失败 / 不是数组 | 全部 `None` → 兜底文案 |
+| `index` 越界 | **丢该条**（其余照常） |
+| `index` 不是整数 | 丢该条 |
+| `description` 不是字符串 / 空 | 该条 `None` |
+| 重复 `index` | **第一条有效值胜出**（后一条丢弃） |
+| 描述超长 | 截断到 `DESCRIPTION_MAX_LENGTH`（200 字） |
+
+**任何异常都在这里吞掉并降级**——与「单实体失败不拖垮整轮」同构。
+补全失败**绝不阻断匹配**（spec D7）。
+
+**留痕**：复用同一次 `record_run(task_type='incremental_match')`——
+**不新增 `task_type`**（否则要再改 `llm_run_logs` 的 CHECK，spec N7）。
+调用次数由 `execute_match_run` 的「跑前基线 / 跑完相减」差值天然含进去。
+
+**MockProvider 分流**：前缀 `[MATCH_SEMANTIC]`（`app/llm/mock.py` 里有同名
+同值的字面量，一致性由 `tests/incremental/test_match_prompt.py` 的
+parity 用例钉住）。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from dataclasses import dataclass
+
+from app.llm.json_utils import strip_code_fence, strip_think_block
+from app.llm.schemas import LLMRequest
+
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------- 常量
+
+# 前缀（`app/llm/mock.py` 里有同名同值的字面量，两边必须同步）。
+MATCH_SEMANTIC_PREFIX = "[MATCH_SEMANTIC]"
+
+# 描述长度上限（spec §3.7：≤ 200 字）。
+DESCRIPTION_MAX_LENGTH = 200
+
+# 补全失败时的**固定兜底文案**（spec §3.7 / D7：unavailable 时用它）。
+FALLBACK_DESCRIPTION = "原文档未提供业务描述，建议人工核实"
+
+# 接口路径正则（spec §3.7 触发条件）：`/file/share/create` 这种。
+_INTERFACE_PATH_RE = re.compile(r"^/[A-Za-z0-9_\-{}/]+$")
+
+# 表格末列里的**通用品类词**——它们是「变更类型 / 状态」这类列的值，
+# **不是业务描述**（`接口名 | 方法 | 变更类型 | 说明` 表格的末列可能是
+# `新增` / `修改` / `删除`）。
+#
+# **为什么要排除**：spec §3.7 的触发条件是「该行没有可用描述」。
+# `新增` 有中文但**不描述这个接口是干什么用的**——拿它当「已有描述」
+# 会让补全**不触发**，用户看到的还是「新增」这种废话。
+_GENERIC_CELL_VALUES = frozenset(
+    {
+        "新增",
+        "修改",
+        "变更",
+        "删除",
+        "调整",
+        "优化",
+        "新增类",
+        "修改类",
+        "删除类",
+        "变更类",
+        "无",
+        "是",
+        "否",
+        "n/a",
+        "na",
+        "-",
+        "--",
+    }
+)
+
+# 末列**至少要有这么长**才算「业务描述」。
+#
+# **为什么要有长度门槛**：业务描述通常是**一句话**（「分页查询回收站文件列表」）；
+# 而**列名**（`变更类型` / `说明` / `用途`）与**品类词**（`新增`）都很短。
+# 列举法（`_GENERIC_CELL_VALUES`）只能覆盖已知的品类词——
+# 遇到没列举过的列名就漏了。长度门槛是**兜底**：短的**一律**不算描述。
+#
+# 6 字是拍的：**「变更类型」4 字被挡住**，「分页查询回收站」7 字放行。
+CELL_DESCRIPTION_MIN_LENGTH = 6
+
+# 单条上下文的入 Prompt 上限（防清单把 Prompt 撑爆）。
+CONTEXT_PROMPT_LIMIT = 500
+
+# ---------------------------------------------------------------- Prompt
+
+# 语义补全的 System Prompt（**模块常量**，不进 `prompt_templates`）。
+#
+# **为什么不放数据库模板**：模板表里放的是「匹配助手」的 Prompt
+# （讲的是 modify / depend / null 的判定），语义补全问的是另一个问题。
+# 新增一条模板要**加一个迁移**（0041），而本期任务清单里没有这一项——
+# 「改文案不用发版」的好处在这里让位给「本期范围可控」。
+# 代价登记在 tasks.md §6。
+MATCH_SEMANTIC_SYSTEM_PROMPT = """[MATCH_SEMANTIC] 你是需求语义补全助手。给定一批新需求实体和它们的原文上下文，为每个实体补一句**业务用途**说明。
+
+要求：
+- 只描述这个实体**是干什么用的**（业务语义），不要复述原文、不要输出接口路径、不要输出字段名；
+- 每条说明**一句话**，不超过 200 字；
+- 原文里**没有**业务信息时（只有路径、只有表头、只有编号），description 留空字符串；
+- 只输出 JSON 数组，不要输出任何其他内容。
+
+输出格式：
+[
+  {"index": 0, "description": "这条实体的业务用途说明"}
+]"""
+
+
+@dataclass(frozen=True)
+class SemanticItem:
+    """一条待补全的实体。
+
+    `index` 是**清单里的序号**（模型靠它回填），
+    `entity_name` 与 `raw_context` 是给模型看的上下文。
+    """
+
+    index: int
+    entity_name: str
+    raw_context: str
+
+
+def build_semantic_prompt(items: list[SemanticItem]) -> str:
+    """装配语义补全的 user prompt（**实体清单 + 输出契约**）。"""
+    lines = ["## 待补全实体"]
+    for item in items:
+        context = " ".join((item.raw_context or "").split())
+        if len(context) > CONTEXT_PROMPT_LIMIT:
+            context = f"{context[:CONTEXT_PROMPT_LIMIT]}…"
+        lines.append(f"- index {item.index}：{item.entity_name}")
+        if context:
+            lines.append(f"  原文上下文：{context}")
+    lines.append(
+        '## 输出要求\n只输出 JSON 数组，元素形如 {"index": 0, "description": "..."}；'
+        "index 用上面给出的编号；没有业务信息时 description 留空字符串。"
+    )
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- 触发判定
+
+
+def _has_chinese(text: str) -> bool:
+    """文本里有没有中文（用来判「有没有可用描述」）。"""
+    return any("\u4e00" <= char <= "\u9fff" for char in text)
+
+
+def table_row_description(excerpt: str) -> str:
+    """取表格行的**末列**文本（表格里「用途 / 说明」通常在最后一列）。
+
+    没有 `|` → 返回空串（不是表格行）。
+    """
+    if "|" not in (excerpt or ""):
+        return ""
+    cells = (excerpt or "").split("|")
+    # 末列常带一个尾随空段（`a | b |` 的末段是空）——去掉它再取末列。
+    while cells and not cells[-1].strip():
+        cells.pop()
+    if not cells:
+        return ""
+    return cells[-1].strip()
+
+
+def has_usable_description(entity_name: str, excerpt: str) -> bool:
+    """这条实体**自带**可用描述吗（有就别让模型重复劳动）。
+
+    | 形态 | 判据 |
+    |---|---|
+    | 表格行（有 `|`） | 末列有中文**且不是通用品类词** → 有描述 |
+    | 普通文本 | 摘录里有中文 → 有描述 |
+    | 接口路径 | 名称**全 ASCII** → **永远没有**描述 → 需要补全 |
+    """
+    if "|" in (excerpt or ""):
+        cell = table_row_description(excerpt)
+        if cell.lower() in _GENERIC_CELL_VALUES:
+            return False
+        # **长度门槛**：短的末列（列名 / 品类词）不算业务描述
+        if len(cell) < CELL_DESCRIPTION_MIN_LENGTH:
+            return False
+        return _has_chinese(cell)
+    if _INTERFACE_PATH_RE.match((entity_name or "").strip()):
+        return False
+    return _has_chinese(excerpt or "")
+
+
+def should_complete(entity_name: str, excerpt: str) -> bool:
+    """这条新增类实体**要不要**做语义补全？
+
+    触发条件（spec §3.7）：**是接口路径** 或 **是表格行**，**且**自带描述里
+    没有可用的中文说明。
+
+    「普通功能名」（如 `回收站列表`）**不触发**——它本来就是中文，
+    模型补不出比原文更好的话，纯属浪费一次调用。
+    """
+    name = (entity_name or "").strip()
+    line = excerpt or ""
+    if not name:
+        return False
+    is_path = bool(_INTERFACE_PATH_RE.match(name))
+    is_table_row = "|" in line
+    if not (is_path or is_table_row):
+        return False
+    return not has_usable_description(name, line)
+
+
+# ---------------------------------------------------------------- 解析护栏
+
+
+def _parse_semantic_payload(content: str) -> list | None:
+    """把模型输出解析成数组（**失败返回 `None`**）。
+
+    `parse_llm_json` 的兜底是「取第一个 `{` 到最后一个 `}`」——
+    那是为**对象**设计的；本模块的根是**数组**（`[{...}, {...}]`），
+    所以这里**自己剥围栏 / 剥思考块后 `json.loads`**。
+    """
+    if not isinstance(content, str):
+        return None
+    text = strip_code_fence(strip_think_block(content.strip())).strip()
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        return None
+    return payload if isinstance(payload, list) else None
+
+
+def _normalize_description(value: object) -> str | None:
+    """把模型给的描述收敛成「非空字符串 / `None`」。
+
+    - 不是字符串 → `None`（模型给了数字 / 对象 / 列表都不认）；
+    - 去空白后为空 → `None`（原文没信息时模型会留空）；
+    - 超长 → 截断到 `DESCRIPTION_MAX_LENGTH`。
+    """
+    if not isinstance(value, str):
+        return None
+    text = " ".join(value.split())
+    if not text:
+        return None
+    if len(text) > DESCRIPTION_MAX_LENGTH:
+        text = text[:DESCRIPTION_MAX_LENGTH]
+    return text
+
+
+def complete_descriptions(
+    *,
+    provider,
+    items: list[SemanticItem],
+    system_prompt: str = MATCH_SEMANTIC_SYSTEM_PROMPT,
+) -> dict[int, str | None]:
+    """批量补全语义描述（**每批 1 次调用**）。
+
+    返回 `{index: 描述或 None}`——**键覆盖全部传入的 `items`**：
+    补全失败的条目是 `None`（调用方据此写兜底文案 + `ai_status='unavailable'`）。
+
+    **绝不抛异常**：调用失败 / 解析失败 / 输出形状不对 → 全部 `None`。
+    """
+    result: dict[int, str | None] = {item.index: None for item in items}
+    if not items:
+        return result
+
+    prompt = build_semantic_prompt(items)
+    try:
+        response = provider.chat(
+            LLMRequest(system=system_prompt, user=prompt)
+        )
+    except Exception as exc:  # noqa: BLE001 - 补全失败不拖垮整轮
+        logger.warning("语义补全调用失败（全部降级为兜底文案）：%s", exc)
+        return result
+
+    payload = _parse_semantic_payload(getattr(response, "content", "") or "")
+    if payload is None:
+        logger.warning("语义补全返回不是 JSON 数组（全部降级为兜底文案）")
+        return result
+
+    total = len(items)
+    for entry in payload:
+        if not isinstance(entry, dict):
+            continue
+        index = entry.get("index")
+        # **index 必须是整数**（`bool` 是 `int` 的子类，要单独排除）
+        if isinstance(index, bool) or not isinstance(index, int):
+            continue
+        if not (0 <= index < total):
+            continue
+        if index not in result or result[index] is not None:
+            # 重复 index：**第一条有效值胜出**
+            continue
+        description = _normalize_description(entry.get("description"))
+        if description is not None:
+            result[index] = description
+    return result
+
+
+__all__ = [
+    "DESCRIPTION_MAX_LENGTH",
+    "FALLBACK_DESCRIPTION",
+    "MATCH_SEMANTIC_PREFIX",
+    "MATCH_SEMANTIC_SYSTEM_PROMPT",
+    "SemanticItem",
+    "build_semantic_prompt",
+    "complete_descriptions",
+    "has_usable_description",
+    "should_complete",
+    "table_row_description",
+]

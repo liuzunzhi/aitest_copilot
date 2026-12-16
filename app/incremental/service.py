@@ -83,6 +83,7 @@ from app.incremental import (
     match_context,
     match_prompt,
     match_scope,
+    match_semantic,
     matcher,
     second_pass,
 )
@@ -2488,7 +2489,12 @@ def _finish_match_progress(
     )
 
 
-def _context_envelope(entity: match_prompt.RequirementEntity | None) -> str:
+def _context_envelope(
+    entity: match_prompt.RequirementEntity | None,
+    *,
+    ai_description: str | None = None,
+    ai_status: str = "skipped",
+) -> str:
     """把实体的原文上下文打包成 **JSON 信封**（spec §3.7 · D4）。
 
     信封字段**必须与 T257 前端 / T258 契约脚本按名核对**：
@@ -2503,16 +2509,17 @@ def _context_envelope(entity: match_prompt.RequirementEntity | None) -> str:
     }
     ```
 
-    **T254 只负责 `raw_context` / `context_lines` / `ai_status`**：
-    `ai_status` 先写 `skipped`、`ai_description` 留空——
-    语义补全是 **T256** 的活（那是「每批 1 次批量调用」，不是这里）。
+    **15.5 期 T256.2**：`ai_description` / `ai_status` 由**语义补全**写入
+    （`generated` = 补出了描述；`unavailable` = 补不出来，走兜底文案）。
+    没有实体上下文时（`entity is None`）三段仍要给**合法形状**——
+    前端按字段名读，不能因为「没上下文」就少字段。
     """
     if entity is None:
         payload = {
             "raw_context": "",
             "context_lines": {"start": 0, "end": 0},
-            "ai_description": "",
-            "ai_status": "skipped",
+            "ai_description": ai_description or "",
+            "ai_status": ai_status,
             "ai_model": None,
         }
     else:
@@ -2522,11 +2529,50 @@ def _context_envelope(entity: match_prompt.RequirementEntity | None) -> str:
                 "start": entity.context_start,
                 "end": entity.context_end,
             },
-            "ai_description": "",
-            "ai_status": "skipped",
+            "ai_description": ai_description or "",
+            "ai_status": ai_status,
             "ai_model": None,
         }
     return json.dumps(payload, ensure_ascii=False)
+
+
+def _semantic_items(
+    entities: list[match_prompt.RequirementEntity],
+    outcomes: list,
+) -> tuple[list[match_semantic.SemanticItem], dict[str, int]]:
+    """挑出**要补全**的新增类实体（编号成清单）。
+
+    返回 `(items, index_by_name)`：
+    - `items` 是给模型看的清单（`index` 是清单里的序号）；
+    - `index_by_name` 是**实体名 → 序号**的映射，落库时按实体名回查。
+
+    **只挑新增类**（`category='new'`）——变更 / 受影响类有基线侧正文可比对，
+    不需要语义补全（与 P2-7「只有 Tab ② 用得到」同源）。
+
+    **触发判据**（spec §3.7）：是接口路径 **或** 是表格行，**且**自带描述里
+    没有可用的中文说明。普通功能名（本来就是中文）**不触发**——
+    模型补不出比原文更好的话，纯属浪费一次调用。
+    """
+    by_name = {entity.name: entity for entity in entities}
+    items: list[match_semantic.SemanticItem] = []
+    index_by_name: dict[str, int] = {}
+    for outcome in outcomes:
+        if outcome.category != "new":
+            continue
+        entity = by_name.get(outcome.entity_name)
+        if entity is None:
+            continue
+        if not match_semantic.should_complete(entity.name, entity.excerpt):
+            continue
+        index_by_name[entity.name] = len(items)
+        items.append(
+            match_semantic.SemanticItem(
+                index=len(items),
+                entity_name=entity.name,
+                raw_context=entity.context or entity.excerpt,
+            )
+        )
+    return items, index_by_name
 
 
 def _write_match_terminal_status(
@@ -2667,6 +2713,12 @@ def execute_match_run(
         # **15.5 期 T254**：实体 → 原文上下文（按实体名索引）。
         # 实体名在 `extract_entities` 里**跨章去重**，所以它是唯一键。
         contexts = {entity.name: entity for entity in entities}
+        # **15.5 期 T256.2**：待补全的新增类实体（**批量 1 次调用**）。
+        semantic_items, semantic_index = _semantic_items(entities, run.outcomes)
+        semantic_result = match_semantic.complete_descriptions(
+            provider=provider,
+            items=semantic_items,
+        )
         for outcome in run.outcomes:
             evidence = None
             if outcome.matched_target_id is not None:
@@ -2682,6 +2734,30 @@ def execute_match_run(
                     if evidence.get("degraded"):
                         degraded_chapters.add(outcome.root_chapter_id)
             chain = scope.path_for(outcome.root_chapter_id)
+            # **15.5 期 T256.2**：语义补全结果写进 JSON 信封。
+            # **只有新增类**有 `context_text`（P2-7），所以别的类别不受影响。
+            context_text = None
+            if outcome.category == "new":
+                index = semantic_index.get(outcome.entity_name)
+                description = (
+                    semantic_result.get(index) if index is not None else None
+                )
+                if index is None:
+                    # **没进补全清单**（普通中文功能名）→ 没尝试补 → `skipped`
+                    ai_status = "skipped"
+                    ai_description = ""
+                elif description:
+                    ai_status = "generated"
+                    ai_description = description
+                else:
+                    # **尝试过但补不出来** → 固定兜底文案（spec §3.7 / D7）
+                    ai_status = "unavailable"
+                    ai_description = match_semantic.FALLBACK_DESCRIPTION
+                context_text = _context_envelope(
+                    contexts.get(outcome.entity_name),
+                    ai_description=ai_description,
+                    ai_status=ai_status,
+                )
             rows.append(
                 IncrementalMatchResult(
                     analysis_id=analysis.id,
@@ -2706,11 +2782,7 @@ def execute_match_run(
                     target_module_name=outcome.target_module_name,
                     # **15.5 期 T254 · P2-7**：**只有新增类**写 `context_text`
                     # （Tab ② 之外无消费方，避免 MEDIUMTEXT 无谓膨胀）。
-                    context_text=(
-                        _context_envelope(contexts.get(outcome.entity_name))
-                        if outcome.category == "new"
-                        else None
-                    ),
+                    context_text=context_text,
                     status="active",
                 )
             )
@@ -3036,6 +3108,26 @@ def apply_match_results(
     )
 
 
+def _draft_description(row: IncrementalMatchResult) -> str | None:
+    """草稿的**初始描述** = 语义补全结果（没有就留空）。
+
+    **取值口径**（spec §3.7 / plan §2.7）：
+    - `ai_status='generated'` → 用 `ai_description`（模型补出来的那句人话）；
+    - `ai_status='unavailable'` → 用**固定兜底文案**（spec §3.7）；
+    - `ai_status='skipped'` / 信封缺失 / 解析失败 → **留空**
+      （`None`，不是空串——`create_draft` 收到 `None` 才是真「没填」）。
+
+    **只在创建草稿时取一次**——用户编辑过之后以用户值为准。
+    """
+    fields = _match_context_fields(row)
+    status = fields["ai_status"]
+    if status == "unavailable":
+        return match_semantic.FALLBACK_DESCRIPTION
+    if status == "generated":
+        return fields["ai_description"] or None
+    return None
+
+
 def materialize_new_drafts(session: Session, *, analysis: IncrementalAnalysis) -> int:
     """把 `category='new'` 的匹配行落成草稿（Tab ② 的数据来源）。
 
@@ -3067,6 +3159,11 @@ def materialize_new_drafts(session: Session, *, analysis: IncrementalAnalysis) -
         # 这时草稿的「所属模块」**空着交给用户填**——
         # 而不是硬凑一个不相干的旧模块。
         module_name = (row.target_module_name or "").strip() or None
+        # **15.5 期 T256.2**：草稿的 `description` 取**语义补全结果**。
+        #
+        # **只在创建时写初始值**（不是每次读都覆盖）——用户编辑过草稿后，
+        # 以**用户值为准**（spec §10「草稿 description 覆盖用户编辑」的规避）。
+        description = _draft_description(row)
         draft = drafts_service.create_draft(
             session,
             project_id=analysis.project_id,
@@ -3079,6 +3176,7 @@ def materialize_new_drafts(session: Session, *, analysis: IncrementalAnalysis) -
                 "source_chapter_title": chapter.title if chapter else None,
                 "entity_type": row.entity_type,
                 "name": row.entity_name,
+                "description": description,
                 "parent_module_name": module_name,
                 "label_type": "new",
                 "confidence": row.confidence,
