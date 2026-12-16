@@ -515,6 +515,8 @@ def test_new_drafts_list_pagination(client: TestClient, db: Session):
         "status",
         "adopted_entity_type",
         "adopted_entity_id",
+        # 15.5 期 T257.1：草稿**回指**产生它的匹配结果行（可为 null）
+        "source_match_result_id",
         "created_at",
     }
 
@@ -714,6 +716,69 @@ def test_skip_draft_is_idempotent_and_keeps_row(client: TestClient, db: Session)
 
     db.expire_all()
     assert db.get(BaselineNewDraft, draft.id) is not None
+
+
+# ------------------------------------------- 15.5 期 T257.1：草稿回指结果行
+
+
+def test_new_drafts_list_exposes_source_match_result_id(
+    client: TestClient, db: Session
+):
+    """**草稿回指结果行**（T257.1）：列表**如实透出**该指针。
+
+    **这是前端详情抽屉的唯一入口**（spec plan §2.7）：抽屉拿它调
+    `GET /match-results/{id}` 取原文上下文与 AI 语义补全。
+
+    **两种取值都要覆盖**：
+    - **有值**（15.5 之后由匹配结果落下的草稿）→ 原样透出；
+    - **为 null**（15.5 之前的存量草稿）→ 透出 `null`，
+      前端据此**禁用【详情】按钮**。
+    """
+    chain = _chain(db)
+    analysis = _analysis(db, chain)
+    headers = H.login(client, chain["admin"])
+
+    linked = _draft(db, analysis, chain, name="有指针的草稿")
+    linked.source_match_result_id = 4242
+    legacy = _draft(db, analysis, chain, name="存量草稿")
+    db.commit()
+
+    body = client.get(
+        f"{_url(chain, analysis)}/new-drafts",
+        params={"status": "pending"},
+        headers=headers,
+    ).json()
+
+    by_name = {item["name"]: item for item in body["items"]}
+    assert by_name["有指针的草稿"]["source_match_result_id"] == 4242
+    assert by_name["存量草稿"]["source_match_result_id"] is None
+
+
+def test_update_and_skip_draft_responses_keep_source_match_result_id(
+    client: TestClient, db: Session
+):
+    """**编辑 / 丢弃**的响应也带这个指针（三个响应口径一致）。"""
+    chain = _chain(db)
+    analysis = _analysis(db, chain)
+    headers = H.login(client, chain["admin"])
+
+    draft = _draft(db, analysis, chain)
+    draft.source_match_result_id = 77
+    db.commit()
+
+    base = H.BASE.format(project_id=chain["project"].id)
+
+    patched = client.patch(
+        f"{base}/new-drafts/{draft.id}",
+        json={"name": "改过名"},
+        headers=headers,
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["source_match_result_id"] == 77
+
+    skipped = client.post(f"{base}/new-drafts/{draft.id}/skip", headers=headers)
+    assert skipped.status_code == 200, skipped.text
+    assert skipped.json()["source_match_result_id"] == 77
 
 
 # ------------------------------------------------------------------ 权限矩阵

@@ -470,7 +470,14 @@ class ChangedEntityPageOut(BaseModel):
 
 
 class NewDraftOut(BaseModel):
-    """一条草稿（**通道 B**：没有 `target_id`，走「采纳」路径）。"""
+    """一条草稿（**通道 B**：没有 `target_id`，走「采纳」路径）。
+
+    **15.5 期 T257.1 新增 `source_match_result_id`**（可空）：
+
+    | 字段 | 口径 |
+    |---|---|
+    | `source_match_result_id` | 产生这条草稿的**匹配结果行 id**（草稿**回指**结果行，与 `incremental_match_results.draft_id` 互为反向指针）。前端详情抽屉用它调 `GET /match-results/{id}` 拿原文上下文与 AI 语义补全。**为 null** = 15.5 之前建的草稿（迁移 0039 才加的列）→ 前端【详情】按钮禁用。 |
+    """
 
     id: int
     analysis_id: int | None = None
@@ -492,6 +499,7 @@ class NewDraftOut(BaseModel):
     status: str
     adopted_entity_type: str | None = None
     adopted_entity_id: int | None = None
+    source_match_result_id: int | None = None
     created_at: datetime
 
 

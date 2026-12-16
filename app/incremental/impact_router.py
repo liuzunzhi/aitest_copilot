@@ -380,6 +380,7 @@ def update_new_draft(
         status=draft.status,
         adopted_entity_type=draft.adopted_entity_type,
         adopted_entity_id=draft.adopted_entity_id,
+        source_match_result_id=draft.source_match_result_id,
         created_at=draft.created_at,
     )
 
@@ -459,5 +460,6 @@ def skip_new_draft(
         status=draft.status,
         adopted_entity_type=draft.adopted_entity_type,
         adopted_entity_id=draft.adopted_entity_id,
+        source_match_result_id=draft.source_match_result_id,
         created_at=draft.created_at,
     )

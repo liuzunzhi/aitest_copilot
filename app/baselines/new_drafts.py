@@ -148,6 +148,11 @@ def list_drafts(
             "status": row.status,
             "adopted_entity_type": row.adopted_entity_type,
             "adopted_entity_id": row.adopted_entity_id,
+            # **15.5 期 T257.1**：草稿**回指**产生它的那条匹配结果行。
+            # **只读透出**（不写、不改）——前端详情抽屉拿它去查原文上下文
+            # 与 AI 语义补全（`GET /match-results/{id}`）。
+            # **可为 null**：15.5 之前建的草稿没有这个指针（迁移 0039 才加的列）。
+            "source_match_result_id": row.source_match_result_id,
             "created_at": row.created_at,
         }
         for row in rows
