@@ -215,6 +215,17 @@ def _stats_snapshot(page: Page) -> dict[str, str]:
     return {title: value for title, value in pairs}
 
 
+def _red_alerts(page: Page) -> list[str]:
+    """页面上**所有红色 Alert** 的文案（`ant-alert-error`）。
+
+    **为什么按「样式类」筛而不是按文案**：文案会随版本变，样式类不会——
+    「残留红条」的本质是**红色的错误提示条**，文案是什么不重要。
+    """
+    return page.locator(".ant-alert-error").evaluate_all(
+        """els => els.map(el => el.innerText.trim()).filter(t => t.length > 0)"""
+    )
+
+
 # --------------------------------------------------------------------------
 # AC-399：轮询到上限前不出现「进度不可用」
 # --------------------------------------------------------------------------
@@ -526,3 +537,79 @@ def test_ac_401_poll_failure_stops_and_offers_refresh(
         wide_admin_page.unroute(re.compile(r".*/scope-progress.*"))
         wide_admin_page.unroute(re.compile(r".*/scope-tree.*"))
         wide_admin_page.unroute(re.compile(r".*/match-results.*"))
+
+
+# --------------------------------------------------------------------------
+# T258 收尾：页面整体无红条残留
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.task("T258")
+def test_t258_closing_no_red_alert_residue(
+    wide_admin_page: Page, api, make_user, shot
+) -> None:
+    """**收尾断言**：点【刷新结果】成功后，页面**整体无红条残留**。
+
+    **为什么收尾时要补这条**：15.5 期一共新增了 5 类「红条 / 红字」来源
+    （进度不可用 / 详情抽屉加载失败 / 运行留痕加载失败 / 丢弃面板加载失败 /
+    兜底态 AI 段），它们**散在不同组件里**——任何一条「忘了清」，
+    用户面前就会永久留一条红字。
+
+    **判据按「样式类」而不是文案**：文案会随版本变，样式类不会。
+    「残留红条」的本质是**红色的错误提示条**，它写什么字不重要。
+
+    **顺带钉住 T247 的偏差 #3**：刷新**成功后**清掉「进度不可用」——
+    这条当时只靠**前台截图**核对过（前台核对第 4 处），**没有 e2e 断言**，
+    属于「只有人眼守着」的防线，这里补上。
+    """
+    ctx = _prepare_project(api, make_user)
+    project_id = ctx["project"]["id"]
+
+    wide_admin_page.goto(f"/projects/{project_id}")
+    wide_admin_page.get_by_role("tab", name="增量分析").click()
+    expect(wide_admin_page.get_by_test_id("match-panel")).to_be_visible(timeout=60_000)
+    expect(wide_admin_page.get_by_test_id("match-stats")).to_be_visible(timeout=60_000)
+    _wait_main_table_rows(wide_admin_page, 2)
+
+    def progress_handler(route) -> None:
+        # **500**：不是 404（404 = 任务未初始化，会继续轮询）。
+        route.fulfill(
+            status=500,
+            content_type="application/json",
+            body=json.dumps({"detail": "内部错误"}),
+        )
+
+    wide_admin_page.route(re.compile(r".*/scope-progress.*"), progress_handler)
+    try:
+        wide_admin_page.get_by_test_id("match-create-btn").click()
+
+        # **放弃轮询** → 出现「进度不可用」红字
+        unavailable = wide_admin_page.get_by_test_id("match-progress-unavailable")
+        expect(unavailable).to_be_visible(timeout=30_000)
+        assert unavailable.inner_text().strip(), "「进度不可用」不应是空白"
+
+        # ---- 刷新成功 → 红字必须消失 ----
+        wide_admin_page.get_by_test_id("match-refresh-btn").click()
+        expect(wide_admin_page.locator(".ant-message")).to_contain_text(
+            "已刷新结果", timeout=30_000
+        )
+        expect(unavailable).to_have_count(0, timeout=30_000)
+        print("[断言] 刷新成功后「进度不可用」红字消失")
+
+        # ---- 页面**整体**无红条残留 ----
+        # 等消息提示消失（antd 的 message 有 3 秒存活期），
+        # 否则会把「成功提示」误当成残留。
+        wide_admin_page.wait_for_timeout(4000)
+        red_alerts = _red_alerts(wide_admin_page)
+        assert not red_alerts, (
+            f"页面整体**不得**残留红色 Alert，实测 {len(red_alerts)} 条：{red_alerts}"
+        )
+        error_messages = wide_admin_page.locator(".ant-message-error").count()
+        assert error_messages == 0, (
+            f"页面**不得**残留错误消息条，实测 {error_messages} 条"
+        )
+        print("[断言] 页面整体无红条残留（ant-alert-error 0 条 · 错误消息 0 条）")
+
+        shot(wide_admin_page, "t258-no-red-residue", full_page=False)
+    finally:
+        wide_admin_page.unroute(re.compile(r".*/scope-progress.*"))
