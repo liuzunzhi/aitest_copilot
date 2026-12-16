@@ -13,10 +13,10 @@
 | 本期目标 head | **`0040`**（`0039` 两列；`0040` Prompt 升版）——**已达**（T255 落库，五库齐平） |
 | 任务号区间 | **T247 ~ T258**（15 期收尾 T246） |
 | AC 区间 | **AC-399 ~ AC-432**（15 期收尾 AC-398；AC-430~432 为评审追加） |
-| 后端全量基线 | **2751 passed / 0 failed**（15.5 期 T255 实跑，2026-12-16；**T247 以来第一次全绿**，T254 之前的「2674 passed / 1 failed」那条存量 flaky `test_ac_185_timeout_kills_the_child_process` 在 T255 这轮**未复现**） |
+| 后端全量基线 | **2751 passed / 0 failed**（15.5 期 T255 实跑，2026-12-16；**T247 以来第一次全绿**，T254 之前的「2674 passed / 1 failed」那条存量 flaky `test_ac_185_timeout_kills_the_child_process` 在 T255 这轮**未复现**）——**T257 后更新为 2779 条（见 §5）** |
 | e2e 基线 | **120 passed / 2 failed**（2 条为已知存量红：`ac_31_lifecycle` / `ac_33_34_archived`） |
 | 前端基线 | `npm run build` 零报错；`npm run lint` **33 warnings / 0 errors**（T244 后），本期**零新增** |
-| 契约脚本基线 | `EXPECTED_ENDPOINTS = 16`、`EXPECTED_PAIRS = 25`（本期改为 **19 / 31**：PAIRS +4、PAGE_PAIRS +2） |
+| 契约脚本基线 | `EXPECTED_ENDPOINTS = 16`、`EXPECTED_PAIRS = 25`（本期改为 **19 / 31**：PAIRS +4、PAGE_PAIRS +2）——**T257 已把「预期红 1 处」消除**（前端 `MatchEntityDetail` 补了三字段），锚点仍是 16 / 25，**属 T258** |
 | 轮询上限 | **60 分钟 = 3_600_000ms**（算式见 spec §8；T247 用单测锁死该值） |
 | 干净库 | `aitest_copilot_clean`（全量回归必须用它） |
 | e2e 库 | `aitest_copilot_e2e`（`scripts/run_e2e.py` 自动处理） |
@@ -466,14 +466,20 @@ cd web; npm run build; npm run lint; cd ..
 ### T257 · 前端：Tab ② 详情抽屉 + 草稿描述回显
 
 **前置**：T256（`context_text` 与 `ai_description` 有值）。
+**拆两个提交**（2026-12-16 用户拍板）：**T257.1 后端读路径** → **T257.2 前端 + e2e**。
+
 **产出**
 
 | 文件 | 动作 |
 |---|---|
+| `app/baselines/new_drafts.py` | **T257.1 改**：`list_drafts`（**只读**）如实透出 `source_match_result_id` |
+| `app/incremental/schemas.py` | **T257.1 改**：`NewDraftOut` 加 `source_match_result_id`（可空） |
+| `app/incremental/impact_router.py` | **T257.1 改**：3 处 `NewDraftOut` 构造补该字段（加法式） |
+| `tests/incremental/test_impact_api.py` | **T257.1 改**：既有严格集合相等断言 +1 字段；新增 2 条用例 |
 | `web/src/pages/MatchDraftDetailDrawer.tsx` | **新建**：三段（`match-draft-detail-raw` / `-ai` / `-judge`） |
 | `web/src/pages/MatchNewDraftPanel.tsx` | 改：操作列加【详情】`match-draft-detail-{id}`；描述列回显 AI 描述（灰字 + 「AI 推导」标签）；无 `source_match_result_id` 时禁用 + Tooltip |
 | `web/src/api/index.ts` | 改：`MatchEntityDetail` 加 `raw_context` / `ai_description` / `ai_status`；`NewDraft` 加 `source_match_result_id` |
-| `tests/e2e/test_match_batch_view_ui.py` | 改：AC-428 |
+| `tests/e2e/test_match_draft_detail_ui.py` | **新建**：AC-428（**独立文件**，不并入 T247 / T250 的回归防线） |
 
 **验证命令**
 
@@ -610,10 +616,10 @@ T258（收尾）依赖以上全部
 
 | # | 红线 | 怎么验 |
 |---|---|---|
-| 1 | 旧路由零改动 | `git diff --stat app/incremental/{router,impact_router,links_router}.py` 为空 |
+| 1 | 旧路由零改动 | `git diff --stat app/incremental/{router,impact_router,links_router}.py` 为空 —— **T257 起改为「意图口径」**：`impact_router.py` 允许**加法式响应字段**（旧链路行为零改动），见 §6 T257 #2 |
 | 2 | 旧结果表零改动 | `git diff app/models/incremental.py` 只含 `context_text` |
 | 3 | `matcher.py` L2 词表/判定顺序零改动（**允许** `run_match` 去参这一处，见 R3） | `git diff -U0 app/incremental/matcher.py` 改动只在 `run_match` 形参与 `record_run` 段 |
-| 4 | 写路径零改动 | `git diff app/incremental/apply.py app/baselines/new_drafts.py` 为空 |
+| 4 | 写路径零改动 | `git diff app/incremental/apply.py` 为空；`app/baselines/new_drafts.py` **允许只读路径（`list_drafts`）加返回字段**（`create/update/skip/adopt` 仍须零改动），见 §6 T257 #2 |
 | 5 | 错误码零新增 | `git diff app/common/errors.py` 为空 |
 | 6 | `progress.py` 零改动 | `git diff` 为空 |
 | 7 | 旧前端组件零改动 | `git diff --stat web/src/pages/ProjectIncremental*.tsx` 为空 |
@@ -624,7 +630,7 @@ T258（收尾）依赖以上全部
 | 12 | 迁移往返 + 结构零漂移 | `check_migrations.py` + `check_migration.py --column ...` 两次 |
 | 13 | 契约锚点同步 | 19 / **31**（PAIRS +4 / PAGE_PAIRS +2）+ 变异测试报红 |
 | 14 | 单任务（含子任务）文件数 ≤ 5 | 逐提交 `git diff --stat` |
-| 15 | 既有测试仅 **3** 条改动 | `git diff tests/` 只含 spec §7.1 的三处（test_match_api 2 行 + test_matcher_guards 1 用例） |
+| 15 | 既有测试仅 **3** 条改动 | `git diff tests/` 只含 spec §7.1 的三处（test_match_api 2 行 + test_matcher_guards 1 用例）—— **T257 起为第 4 条**（`test_impact_api.py` 的严格集合相等断言 +1 字段，属**预期更新**，见 §6 T257 #3） |
 | 16 | Tab ② 不接入聚合（N11） | `git diff web/src/pages/MatchNewDraftPanel.tsx` 无 `aggregate` 字样 |
 | 17 | `scope-tree` 响应零字段新增 | `MatchScopeTreeOut` / `MatchScopeStatsOut` 的 diff 为空 |
 
@@ -648,7 +654,7 @@ T258（收尾）依赖以上全部
 | T254 | `pytest tests/incremental/test_match_noise_and_context.py` / `pytest tests/incremental` / `pytest`（全量，干净库 `aitest_copilot_clean`，串行）/ `var/mutation_t254.py`（变异测试） | 新增 **58 passed / 0 failures**（AC-419 ~ AC-424 + 六规则各 3 变体 + 反例 5 条 + 上下文采集 4 条）；`tests/incremental` **1249 passed / 0 failures**（T253 基线 1193 + 本期 58，零回归）；后端全量 **2728 passed / 3 failed / 0 errors**（耗时 12m53s）。**3 条红均非本期引入**：① `tests/automation/test_runner.py::test_ac_185_timeout_kills_the_child_process`——**已登记的存量 flaky**，`git stash` 掉本期改动后**同样红**（复核过）；②③ `tests/projects/test_projects.py::test_ac_32_partial_update_keeps_description` / `test_ac_34_archived_project_rejects_edit`——报 `SAVEPOINT does not exist`，**单跑即绿**（2 passed），属 T251 已登记的**偶发污染**（与 `tests/automation/` 收集顺序在前有关），非本期引入。迁移 head 仍 **0039**（本期不加迁移） | 本期纯后端，**无需前台验证**。**变异测试四连全红**（`var/mutation_t254.py`，恢复后全绿）：① **先删行再判邻接** → **7 条红**（AC-420 正例 `test_ac_420_caption_near_image_is_cleaned` + 反例 `test_ac_420_caption_three_lines_away_is_kept` / `test_ac_420_caption_behind_noise_line_is_kept` + 规则变体 3 条 + 反例 1 条）；② **规则顺序把 `CAPTION_NUMBERED` 挪到 `LIST_INTRO` 之后** → **1 条红**（AC-423 `test_ac_423_list_intro_with_number_is_caption_numbered`）；③ **`context_text` 写入条件从 `category=='new'` 改成全部行** → **1 条红**（AC-424 `test_ac_424_changed_row_context_text_is_null`）；④ **上下文窗口 ±3 → ±1** → **3 条红**（`test_build_context_window_is_three_lines_each_side` / `test_build_context_prepends_table_header` / `test_entity_carries_context_lines`）。**契约脚本本期预期报红 1 处**（`MatchEntityDetailOut ↔ MatchEntityDetail` 字段不一致）——前端 TS 类型按 tasks.md 属 **T257** 的活（`MatchEntityDetail` 加三字段），锚点在 **T258** 统一改 19 / 31，**本期不改前端**。 |
 | T255 | `scripts/check_migrations.py` / `alembic upgrade head` → `downgrade 0039` → `upgrade head`（**往返**）/ `pytest tests/incremental/test_match_prompt_alignment.py -k "ac_425"` / `-k "ac_429"` / `pytest tests/incremental/test_match_prompt_alignment.py tests/incremental/test_match_prompt.py tests/incremental/test_match_noise_and_context.py` / `pytest`（全量，干净库 `aitest_copilot_clean`，串行）/ `var/mutation_t255.py`（变异测试） | `check_migrations.py` **0 ERROR / 17 WARN**（全是 0007 / 0008 / 0015 / 0016 / 0028 存量，**0040 零新增**）；**AC-425 5 passed / 0 failures** + **AC-429 8 passed / 0 failures**（两条完成判据同时绿）；三文件合跑 **129 passed / 0 failures**（含既有 `test_match_prompt.py` 零回归 + T254 的 58 条）；后端全量 **2751 passed / 0 failed / 0 errors**（T254 的 2728 + 本期 23 条，**零红**，耗时 10m45s）。**迁移往返干净**：`upgrade head` → head=`0040` / 模板 `version_no=2` / 正文 3547 字符 / 含【实体抽取口径】段 / 前缀 `[MATCH_SYSTEM]` 逐字不变 → `downgrade 0039` → head=`0039` / `version_no=1` / 正文 1628 字符（与 V1 一致）/ 抽取口径段消失 → `upgrade head` 再次回 V2。**五库 head 全部到 `0040`**（local-clean / local-v2 / local-e2e / remote-v2 / remote-test，**逐库串行**执行），模板 `version_no` 全部 = 2 | 本期纯后端（迁移 + 单测），**无需前台验证**。**变异测试六连全红**（`var/mutation_t255.py`，恢复后全绿）：① **删掉规则码 `CODE_BLOCK_LEAD`** → 1 条红（`test_ac_425_noise_rule_codes_are_exact`）；② **库里 Prompt 删掉「代码块说明行」关键词** → 3 条红（含 `test_ac_425_prompt_contains_every_title_keyword`）；③ **库里 Prompt 删掉 `- TABLE_HEADER：` 那一行** → 4 条红（含 `test_ac_425_every_rule_code_has_a_matching_prompt_line`）；④ **迁移的 UPDATE 加 `AND version_no = 99`（模拟「静默不更新」）** → 8 条红（迁移内 `assert after_version == 2` 触发 `AssertionError: 升版后 version_no 是 1，不是 2 —— 更新没生效`，**0030 的教训被钉住**）；⑤ **去掉降级护栏** → 1 条红（`test_downgrade_refuses_when_version_is_not_2`）；⑥ **库里 Prompt 塞未知规则码 `TABLE_FOOTER`** → 3 条红（`test_ac_425_prompt_has_no_unknown_rule_code`）。**降级护栏实跑验证**：手工把 `version_no` 改成 3 后跑 `downgrade 0039` → **报错拒绝**，原文「拒绝降级（防覆盖人工改过的 Prompt）」，**正文未被覆盖**。**两个实跑踩坑登记**：① 在父进程里跑 alembic 会让 `migrations/env.py` 的 `fileConfig()` **重置全局 logging**（`disable_existing_loggers` 默认 True），把 `match_context` 的 logger 禁用 → 后续用例的 `caplog` 断言（如 AC-422 的「保守回退必须打 WARNING」）**假红**；改用**子进程**跑 alembic 后解决。② 变异脚本改「库里的 Prompt」时，必须**删掉该关键词的全部出现处**（「代码块说明行」在 Prompt 里出现**两次**：抽取口径段 + 规则码段），只替第一处会漏判。 |
 | T256 | `pytest tests/incremental/test_matcher_guards.py -k "run_log or run_match"`（T256.1）/ `pytest tests/incremental/test_match_semantic.py`（T256.2）/ `pytest tests/incremental` / `pytest`（全量，干净库 `aitest_copilot_clean`，串行）/ `var/mutation_t256.py`（变异测试） | **T256.1**：`test_matcher_guards.py` + `test_match_api.py` + `test_match_drafts.py` + `test_match_run_logs_api.py` **112 passed / 0 failures**。**T256.2**：新增 **27 passed / 0 failures**（AC-426 / AC-427 + 护栏 10 条 + 留痕 2 条 + 只调 1 次）。`tests/incremental` **1296 passed / 0 failures**（T255 的 1269 + 本期 27，零回归）。后端全量 **2777 passed / 1 failed / 0 errors**（T255 的 2751 + 本期 26，耗时 12m25s）。**唯一红 = 已登记存量 flaky** `tests/automation/test_runner.py::test_ac_185_timeout_kills_the_child_process`（**单跑即绿**，已实测；T255 那轮它未复现、本轮复现——**flaky 特征确认**）。迁移 head 仍 **0040**（本期不加迁移） | 本期纯后端，**无需前台验证**。**变异测试七连全红**（`var/mutation_t256.py`，恢复后全绿）：① **`run_match` 又写回留痕** → 18 条红（含 `test_run_match_does_not_write_run_log`）；② **留痕 `call_count` 改成只算匹配调用**（不含补全）→ 1 条红（`test_execute_match_run_writes_run_log`）；③ **index 越界也接受**（范围检查 + 键存在性检查**两道一起删**）→ 1 条红（`test_complete_descriptions_drops_out_of_range_index`）；④ **非数组也接受** → 1 条红（`test_complete_descriptions_handles_non_array_payload`）；⑤ **空描述也接受** → 1 条红（`test_complete_descriptions_rejects_empty_description`）；⑥ **provider 异常向上抛**（不吞）→ 1 条红（`test_complete_descriptions_swallows_provider_error`）；⑦ **补全失败也写 `generated`** → 1 条红（`test_ac_427_provider_error_falls_back`）。**两个实跑踩坑登记**：① 变异③ 首版**只删了范围检查**（`0 <= index < total`）→ 用例仍绿——因为 `index not in result` 这道**键存在性检查**也挡住了越界；改成**两道一起删**才红。② 越界用例首版只断言「`result[1] is None`」→ 抓不到「写到 `result[99]`」的变异；补了**键集相等**断言（`set(result) == {0, 1}`）才红。 |
-| T257 | | | |
+| T257 | `npm run build` / `npm run lint` / `scripts/check_frontend_contract.py` / `scripts/run_e2e.py -k "ac_428"` / `scripts/run_e2e.py -k "match"`（**串行**）/ `pytest tests/incremental` / `pytest`（全量，干净库 `aitest_copilot_clean`，串行） | **T257.1**：`pytest tests/incremental/test_impact_api.py` **22 passed / 0 failures**（既有 20 条零回归 + 本期 2 条新增：有指针 / 无指针都要如实透出）。**T257.2**：新增 e2e **4 passed / 0 failed**（AC-428 三段可见 / unavailable 橙色 Alert / 存量草稿禁用 + Tooltip / 关闭抽屉后滚动位置不变）；**全部 match 相关 e2e 32 passed / 0 failed**（既有 28 条零回归 + 本期 4 条）；build 零报错；lint **33 warnings / 0 errors**（零新增）；`tests/incremental` **1298 passed / 0 failures**（T256 的 1296 + 本期 2 条，零回归）；**契约脚本前后端字段与路径全部一致**（T254/T255/T256 连续三轮登记的那 1 处预期红**本次消除**，锚点仍是 16 / 25 属 T258）；后端全量 **2779 passed / 1 failed / 0 errors**（T256 的 2777 + 本期 2 条，耗时 12m49s）。**唯一红 = 已登记存量红** `tests/automation/test_runner.py::test_ac_185_timeout_kills_the_child_process`（**stash 掉本期全部改动后单跑仍红**，实测 `1 failed in 5.99s` → 确认为非本期引入）。迁移 head 仍 **0040**（本期不加迁移） | 截图落 `.screenshots/T257/`（4 张，文件名含 AC 编号）。逐张看了 4 处：① 抽屉三段**逐个可见**——① 原文上下文含【表头】`接口名 \| 方法 \| 变更类型 \| 说明` + 两行接口（**换行与竖线都保留**，实测原文 3 行）、② AI 语义补全显示「分页查询回收站文件列表…」（**不是原文照抄**）、③ 模型判定理由「文档中新增了回收站相关的接口，基线里没有对应功能。」；② `ai_status=unavailable` 时 AI 段是**橙色 Alert**（`ant-alert-warning`）+ 固定兜底文案「原文档未提供业务描述，建议人工核实」+ 一行说明「这不是匹配失败」——**不是空白**；③ 存量草稿（「存量草稿」行）的【详情】**置灰**，另两条可点——描述列可见灰字描述 + 灰色「AI 推导」标签；④ 关闭抽屉后回到表格，`scrollY` 前后**完全一致**。**实跑踩坑登记**：Tab ② 是 `disabled: !tree`——**批次树没加载完时它是禁用的**，首版点它无效、面板不渲染（3 条红，报 `element(s) not found`）；改等 `match-stats` 可见（它是「`tree` 已加载」的可靠信号）后全绿。**契约脚本本期从「预期红 1 处」转为全绿**。 |
 | T258 | | | |
 
 ---
@@ -840,12 +846,30 @@ AC 文本**未做任何改动**。
 
 ### T256（后端：留痕上移 + AI 语义补全）
 
+#### 规格澄清（**不是偏差**，2026-12-16 用户确认）
+
+> **`ai_status` 的三态口径（`generated` / `unavailable` / `skipped`）。**
+>
+> **spec §3.7 列了三个取值，但没说各自何时出现——这是规格的空白，实现填补了它。**
+>
+> | 取值 | 何时出现 | 语义 |
+> |---|---|---|
+> | `generated` | 进过补全清单**且**模型补出来了 | 「模型确实给了一句业务描述」 |
+> | `unavailable` | 进过补全清单**但**没补出来（调用失败 / 返回非 JSON / 描述为空） | 「问了模型，它没给出可用描述」→ 带固定兜底文案 |
+> | `skipped` | **根本没进清单**（普通中文功能名，没浪费一次调用） | 「压根没问模型」 |
+>
+> 三态分得清「模型补不出来」与「压根没问模型」——前端据此决定
+> **显示橙色兜底提示**（`unavailable`）还是**留空**（`skipped`）。
+> 与 T252 的 `is_root` 口径同类：**规格没说清的地方，实现定死并登记**。
+
+#### 实施偏差
+
 | # | 偏差 | 为什么 |
 |---|---|---|
-| 1 | **语义补全的 System Prompt 放模块常量**，**不进 `prompt_templates`** | 模板表里放的是「匹配助手」的 Prompt（讲 modify / depend / null 的判定），语义补全问的是**另一个问题**。新增一条模板要**加一个迁移（0041）**——而本期任务清单里没有这一项。「改文案不用发版」的好处在这里让位给「本期范围可控」。**代价**：文案改动要发版（不是数据迁移）。若后续要调文案，可登记 16 期迁进模板表。 |
-| 2 | **`ai_status` 实现成三态**（`generated` / `unavailable` / `skipped`） | spec §3.7 只列了三个取值，但没说什么时候是哪个。实现成：**进过补全清单且补出来了** → `generated`；**进过清单但没补出来** → `unavailable`（带固定兜底文案）；**根本没进清单**（普通中文功能名，没浪费一次调用）→ `skipped`（描述留空）。三态分得清「模型补不出来」与「压根没问模型」——前端据此决定显示兜底提示还是留空。 |
+| 1 | **语义补全的 System Prompt 放模块常量**，**不进 `prompt_templates`** | 模板表里放的是「匹配助手」的 Prompt（讲 modify / depend / null 的判定），语义补全问的是**另一个问题**。新增一条模板要**加一个迁移（0041）**——而本期任务清单里没有这一项。「改文案不用发版」的好处在这里让位给「本期范围可控」。**代价**：文案改动要发版（不是数据迁移）。**后续触发条件（2026-12-16 用户确认）**：若要支持**文案热改**（管理员在系统设置页改补全 Prompt，不用发版），需**加 0041 迁移**把 `MATCH_SEMANTIC_SYSTEM_PROMPT` 移入 `prompt_templates`——这是 16 期的明确触发条件，不是本期欠账。 |
+| 2 | **`ai_status` 实现成三态**（`generated` / `unavailable` / `skipped`） | **规格澄清项，不是偏差**——见上方「规格澄清」整节。实现口径：**进过补全清单且补出来了** → `generated`；**进过清单但没补出来** → `unavailable`（带固定兜底文案）；**根本没进清单**（普通中文功能名，没浪费一次调用）→ `skipped`（描述留空）。 |
 | 3 | **Mock 的 `[MATCH_SEMANTIC]` 分支默认返回**空数组** | Mock 说不了业务语义，编一个假描述出来只会让 e2e 与单测「看起来成功」。空数组 = 「模型没给出描述」→ 调用方写兜底文案。需要「补出描述」的场景用 `MockProvider(queue=[...])` 显式喂。 |
-| 4 | **触发判据排除「通用品类词」与「列名」**（表格末列） | spec §3.7 的触发条件是「该行没有可用描述」。表格末列若是 `新增`（变更类型）或 `变更类型`（列名），**有中文但不描述业务**——拿它当「已有描述」会让补全**不触发**，用户看到的还是「新增」这种废话。实现成**列举 + 长度门槛双保险**：`_GENERIC_CELL_VALUES` 列举已知品类词，末列**短于 6 字**一律不算描述（业务描述通常是一句话）。 |
+| 4 | **触发判据排除「通用品类词」与「列名」**（表格末列） | spec §3.7 的触发条件是「该行没有可用描述」。**理由**：表格末列若是 `新增`（变更类型）或 `变更类型`（列名），**虽有中文但不构成业务描述**——**表格末列是列名或品类词时，不能当作「已有描述」**：拿它当「已有描述」会让补全**不触发**，用户看到的还是「新增」这种废话。实现成**列举 + 长度门槛双保险**：`_GENERIC_CELL_VALUES` 列举已知品类词，末列**短于 6 字**一律不算描述（业务描述通常是一句话）。 |
 | 5 | **普通中文功能名不触发补全** | spec §3.7 的触发条件是「接口路径 **或** 表格行」。普通功能名（`回收站列表`）**本身就是中文**，模型补不出比原文更好的话——纯浪费一次调用（每批 +20~60 秒）。实现严格按 spec 的两类触发，不扩大。 |
 | 6 | **`index` 的护栏做成「两道」**（范围检查 + 键存在性检查） | 范围检查（`0 <= index < total`）挡越界；键存在性检查（`index not in result`）挡越界 + 重复。**只做一道**的话另一道会兜住——变异测试首版就撞上了这个（§5 已登记）。两道都做，语义也更清楚。 |
 | 7 | **重复 index「第一条有效值胜出」** | spec 没写重复怎么办。取**第一条**而不是最后一条：模型输出顺序即它的推理顺序，先写的更可信；后写的视为重复噪声。 |
@@ -854,6 +878,26 @@ AC 文本**未做任何改动**。
 | 10 | **T256.1 与 T256.2 拆两个提交**，`service.py` 在两个提交里都改 | 任务清单要求拆两个提交。`service.py` 的两处改动（留痕上移 / 语义补全接线）在**同一个函数体内**，无法用 `git add -p` 干净拆分。做法：T256.1 提交时**临时回退** T256.2 的 service.py 部分（用备份文件），T256.2 提交时再恢复——**两个提交各自都是完整可跑的状态**（T256.1 提交后 `test_match_api` / `test_match_drafts` / `test_match_run_logs_api` 112 条全绿）。 |
 | 11 | **留痕常量 `MATCH_RUN_LOG_TASK_TYPE` 留在 `matcher.py`** | plan §2.6 第 3 条要求「常量保留在 `matcher.py`，由 `service.py` 引用，避免两处字面量」。虽然写入点搬到了 service，**常量没搬**——搬了就变成两处出处。 |
 | 12 | **变异测试脚本落在 `var/mutation_t256.py`**（不入版本库） | 与 T254 / T255 同款处置。 |
+
+### T257（前端：Tab ② 详情抽屉 + 草稿描述回显）
+
+> **拆两个提交**：T257.1（后端读路径，4 文件）/ T257.2（前端 + e2e，4 文件）——
+> 各 ≤5，满足 R12。T257.1 必须先落：**前端要靠 `source_match_result_id`
+> 才能定位详情**，没有它抽屉拿不到数据。
+
+| # | 偏差 | 为什么 |
+|---|---|---|
+| 1 | **T257.1 补了后端读路径**（`new_drafts.py` / `schemas.py` / `impact_router.py` 3 处），**任务卡原以为纯前端** | 任务卡只列了 4 个前端文件，但**「草稿 → 匹配结果行」的指针从未暴露给前端**：`NewDraftOut` 无此字段、`list_drafts` 也不返回。而 `GET /match-results` 按 AC-394 只收 `changed/affected`，前端拿不到 `new` 行 —— **没有任何纯前端路径能拿到这个 id**。抽屉的数据源必须由后端提供。**2026-12-16 用户拍板**：走「最小读路径改动 + 拆两提交」。 |
+| 2 | **R1 / R4 由「机械检查非空」改为「意图口径」** | R1（`impact_router.py` 零改动）与 R4（`new_drafts.py` 零改动）的**意图**是「**旧链路行为零改动**」与「**写路径零改动**」，不是「这两个文件一个字节都不能碰」。本次改动**只做加法式响应字段**：`new_drafts.py` 只在 `list_drafts`（**只读**）多返回一行；`create_draft` / `update_draft` / `skip_draft` / `adopt_draft`（**写路径**）**一个字节都没动**。**用户 2026-12-16 评审确认**：机械检查非空会让「加一个只读字段」这种零风险改动也红线告警——**红线要守的是意图，不是文件路径**。 |
+| 3 | **红线 #15「既有测试仅 3 条改动」→ **第 4 条** | `tests/incremental/test_impact_api.py::test_new_drafts_list_pagination` 是**严格集合相等**断言（`set(item) == {...}`），响应加字段必然转红——与 15 期 T246 加 `parent_module_name`（迁移 0038）、T253 加 `source_match_result_id`（迁移 0039）时的处理**完全同款**，是**预期更新**不是缺陷。spec §7.1 的三条是**「需要主动说明的既有断言变更」**，本期这条属**同类**（已在提交说明与本文登记）。 |
+| 4 | **`NewDraftOut` 的 3 处构造（列表 / 编辑 / 丢弃）全部补了该字段** | 列表走 `NewDraftOut(**item)`（`list_drafts` 的 dict），编辑 / 丢弃是**逐字段手写构造**——三处口径必须一致，否则同一个字段在不同端点有不同的值（前端 PATCH 后的返回值与列表值不一致会让人以为「字段被清空了」）。**加法式**，旧字段零改动。 |
+| 5 | **描述列的「AI 推导」标签用**普通灰色** Tag**，不用醒目色** | 描述**可能是用户编辑过的**（T256 只在创建时写初值，之后以用户值为准）——标成醒目色会误导用户以为「这条是 AI 的、别信」。灰字 + 灰色标签 = 「提示」而非「警告」。**标签只在「有描述且有指针」时显示**：没描述（`—`）或存量草稿（无指针）都不该挂这个标签。 |
+| 6 | **AI 段的三态各有各的展示**（`generated` 正文 / `unavailable` 橙色 Alert / `skipped` 占位文案） | AC-428 只钉住 `unavailable` 必须是橙色 Alert，但**三态混成一种展示**会丢掉「压根没问模型」与「问了但没补出」的区分——前者不该让用户以为是模型失败。`skipped` 用中性灰 Tag + 一句说明（实体名本身是中文描述，无需补全）。 |
+| 7 | **抽屉按 `key={detailDraft?.id}` 重挂载** | 切草稿时若不重挂载，抽屉里的 `detail` 状态会**留着上一条**——用户点第二条、看到的还是第一条的上下文（**串味比空白更糟**）。`key` 变化 → 组件重挂载 → state 自然清空。 |
+| 8 | **原文段用 `monospace` + `pre-wrap` + `word-break: break-all`** | 上下文是**逐行原文**（表格行带 `【表头】` 与 `|`）。默认字体 + 折叠会让**表格的列对应关系彻底丢失**——用户读不出「哪一列是说明」。`pre-wrap` 保留换行，`word-break` 防长接口路径撑破抽屉。 |
+| 9 | **e2e 新建独立文件** `test_match_draft_detail_ui.py` | 与 T250 / T252 同款理由（验证约定 §4.4.1）：`test_match_batch_view_ui.py` 是 T247 的 AC-399/400/401 回归防线、`test_match_aggregate_view_ui.py` 是 T250 的防线——**那些断言不许被本期改动碰**。 |
+| 10 | **e2e 造数走**手写 SQL**（不用 `seed_match_results` / `seed_new_draft`） | 两个 helper 都**不支持 `context_text` / `source_match_result_id` 列**（15.5 期 T254 / T253 才加的），而本用例要的就是「抽屉里能看到原文上下文」+「草稿回指结果行」。**helper 是通用造数，不该为单个用例加参数**。 |
+| 11 | **e2e 里等 `match-stats` 可见再切 Tab ②** | Tab ② 是 `disabled: !tree` ——**批次树没加载出来时它是禁用的**，点击无效、面板不渲染（首版实跑报 `element(s) not found`，3 条红）。`match-stats` 是「`tree` 已加载」的可靠信号（它在 `tree && viewMode==='batch'` 条件下渲染）。**这条坑与 §4.4.1.2 是同一类**：等「依赖加载完成」的信号，不要等「目标元素」。 |
 
 
 
