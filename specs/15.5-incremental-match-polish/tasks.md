@@ -13,7 +13,7 @@
 | 本期目标 head | **`0040`**（`0039` 两列；`0040` Prompt 升版）——**已达**（T255 落库，五库齐平） |
 | 任务号区间 | **T247 ~ T258**（15 期收尾 T246） |
 | AC 区间 | **AC-399 ~ AC-432**（15 期收尾 AC-398；AC-430~432 为评审追加） |
-| 后端全量基线 | **2751 passed / 0 failed**（15.5 期 T255 实跑，2026-12-16；**T247 以来第一次全绿**，T254 之前的「2674 passed / 1 failed」那条存量 flaky `test_ac_185_timeout_kills_the_child_process` 在 T255 这轮**未复现**）——**T257 后更新为 2779 条（见 §5）** |
+| 后端全量基线 | **2783 passed / 0 failed**（15.5 hotfix 实跑，2026-12-16，**零红**）—— **15.5 期最终基线**（T255 的 2751 → T257 的 2779 → hotfix 的 2783） |
 | e2e 基线 | **120 passed / 2 failed**（2 条为已知存量红：`ac_31_lifecycle` / `ac_33_34_archived`） |
 | 前端基线 | `npm run build` 零报错；`npm run lint` **33 warnings / 0 errors**（T244 后），本期**零新增** |
 | 契约脚本基线 | `EXPECTED_ENDPOINTS = 16`、`EXPECTED_PAIRS = 25`（本期改为 **19 / 31**：PAIRS +4、PAGE_PAIRS +2）——**T257 已把「预期红 1 处」消除**（前端 `MatchEntityDetail` 补了三字段），锚点仍是 16 / 25，**属 T258** |
@@ -27,7 +27,7 @@
 |---|---|---|
 | R1 | 旧链路 3 个路由文件零改动 | `git diff --stat app/incremental/{router,impact_router,links_router}.py` 为空 |
 | R2 | 4 张旧结果表零改动 | `git diff app/models/incremental.py` 只含 `context_text` |
-| R3 | `matcher.py` **L2 词表与判定顺序**零改动（**允许** `run_match` 去掉 5 个留痕参数这一处签名改动，P0-3） | `git diff -U0 app/incremental/matcher.py`：改动行只落在 `run_match` 形参与 `record_run` 调用段；`evaluate_entity` / 三张词表的 diff 为空 |
+| R3 | `matcher.py` **L2 词表与判定顺序**零改动（**允许** `run_match` 去掉 5 个留痕参数这一处签名改动，P0-3）——**⚠️ 15.5 hotfix 破例**（见 §6 hotfix #1） | `git diff -U0 app/incremental/matcher.py`：改动行只落在 `run_match` 形参与 `record_run` 调用段；`evaluate_entity` / 三张词表的 diff 为空。**破例范围**：护栏 ③「约束词强制 modify」的行为（改判 → 仅提示）**改了**；**三张 L2 词表与判定顺序仍零改动** |
 | R4 | 写路径零改动（`apply.py` / `new_drafts.py`） | `git diff` 为空 |
 | R5 | 错误码零新增 | `git diff app/common/errors.py` 为空 |
 | R6 | 进度模块零改动 | `git diff app/common/progress.py` 为空 |
@@ -618,7 +618,7 @@ T258（收尾）依赖以上全部
 |---|---|---|
 | 1 | 旧路由零改动 | `git diff --stat app/incremental/{router,impact_router,links_router}.py` 为空 —— **T257 起改为「意图口径」**：`impact_router.py` 允许**加法式响应字段**（旧链路行为零改动），见 §6 T257 #2 |
 | 2 | 旧结果表零改动 | `git diff app/models/incremental.py` 只含 `context_text` |
-| 3 | `matcher.py` L2 词表/判定顺序零改动（**允许** `run_match` 去参这一处，见 R3） | `git diff -U0 app/incremental/matcher.py` 改动只在 `run_match` 形参与 `record_run` 段 |
+| 3 | `matcher.py` L2 词表/判定顺序零改动（**允许** `run_match` 去参这一处，见 R3）——**⚠️ 15.5 hotfix 破例**：护栏 ③「约束词强制 modify」降级为「仅提示」（§6 hotfix #1），**三张词表与判定顺序仍零改动** | `git diff -U0 app/incremental/matcher.py` 改动只在 `run_match` 形参与 `record_run` 段 + 护栏 ③ 的行为 |
 | 4 | 写路径零改动 | `git diff app/incremental/apply.py` 为空；`app/baselines/new_drafts.py` **允许只读路径（`list_drafts`）加返回字段**（`create/update/skip/adopt` 仍须零改动），见 §6 T257 #2 |
 | 5 | 错误码零新增 | `git diff app/common/errors.py` 为空 |
 | 6 | `progress.py` 零改动 | `git diff` 为空 |
@@ -655,6 +655,7 @@ T258（收尾）依赖以上全部
 | T255 | `scripts/check_migrations.py` / `alembic upgrade head` → `downgrade 0039` → `upgrade head`（**往返**）/ `pytest tests/incremental/test_match_prompt_alignment.py -k "ac_425"` / `-k "ac_429"` / `pytest tests/incremental/test_match_prompt_alignment.py tests/incremental/test_match_prompt.py tests/incremental/test_match_noise_and_context.py` / `pytest`（全量，干净库 `aitest_copilot_clean`，串行）/ `var/mutation_t255.py`（变异测试） | `check_migrations.py` **0 ERROR / 17 WARN**（全是 0007 / 0008 / 0015 / 0016 / 0028 存量，**0040 零新增**）；**AC-425 5 passed / 0 failures** + **AC-429 8 passed / 0 failures**（两条完成判据同时绿）；三文件合跑 **129 passed / 0 failures**（含既有 `test_match_prompt.py` 零回归 + T254 的 58 条）；后端全量 **2751 passed / 0 failed / 0 errors**（T254 的 2728 + 本期 23 条，**零红**，耗时 10m45s）。**迁移往返干净**：`upgrade head` → head=`0040` / 模板 `version_no=2` / 正文 3547 字符 / 含【实体抽取口径】段 / 前缀 `[MATCH_SYSTEM]` 逐字不变 → `downgrade 0039` → head=`0039` / `version_no=1` / 正文 1628 字符（与 V1 一致）/ 抽取口径段消失 → `upgrade head` 再次回 V2。**五库 head 全部到 `0040`**（local-clean / local-v2 / local-e2e / remote-v2 / remote-test，**逐库串行**执行），模板 `version_no` 全部 = 2 | 本期纯后端（迁移 + 单测），**无需前台验证**。**变异测试六连全红**（`var/mutation_t255.py`，恢复后全绿）：① **删掉规则码 `CODE_BLOCK_LEAD`** → 1 条红（`test_ac_425_noise_rule_codes_are_exact`）；② **库里 Prompt 删掉「代码块说明行」关键词** → 3 条红（含 `test_ac_425_prompt_contains_every_title_keyword`）；③ **库里 Prompt 删掉 `- TABLE_HEADER：` 那一行** → 4 条红（含 `test_ac_425_every_rule_code_has_a_matching_prompt_line`）；④ **迁移的 UPDATE 加 `AND version_no = 99`（模拟「静默不更新」）** → 8 条红（迁移内 `assert after_version == 2` 触发 `AssertionError: 升版后 version_no 是 1，不是 2 —— 更新没生效`，**0030 的教训被钉住**）；⑤ **去掉降级护栏** → 1 条红（`test_downgrade_refuses_when_version_is_not_2`）；⑥ **库里 Prompt 塞未知规则码 `TABLE_FOOTER`** → 3 条红（`test_ac_425_prompt_has_no_unknown_rule_code`）。**降级护栏实跑验证**：手工把 `version_no` 改成 3 后跑 `downgrade 0039` → **报错拒绝**，原文「拒绝降级（防覆盖人工改过的 Prompt）」，**正文未被覆盖**。**两个实跑踩坑登记**：① 在父进程里跑 alembic 会让 `migrations/env.py` 的 `fileConfig()` **重置全局 logging**（`disable_existing_loggers` 默认 True），把 `match_context` 的 logger 禁用 → 后续用例的 `caplog` 断言（如 AC-422 的「保守回退必须打 WARNING」）**假红**；改用**子进程**跑 alembic 后解决。② 变异脚本改「库里的 Prompt」时，必须**删掉该关键词的全部出现处**（「代码块说明行」在 Prompt 里出现**两次**：抽取口径段 + 规则码段），只替第一处会漏判。 |
 | T256 | `pytest tests/incremental/test_matcher_guards.py -k "run_log or run_match"`（T256.1）/ `pytest tests/incremental/test_match_semantic.py`（T256.2）/ `pytest tests/incremental` / `pytest`（全量，干净库 `aitest_copilot_clean`，串行）/ `var/mutation_t256.py`（变异测试） | **T256.1**：`test_matcher_guards.py` + `test_match_api.py` + `test_match_drafts.py` + `test_match_run_logs_api.py` **112 passed / 0 failures**。**T256.2**：新增 **27 passed / 0 failures**（AC-426 / AC-427 + 护栏 10 条 + 留痕 2 条 + 只调 1 次）。`tests/incremental` **1296 passed / 0 failures**（T255 的 1269 + 本期 27，零回归）。后端全量 **2777 passed / 1 failed / 0 errors**（T255 的 2751 + 本期 26，耗时 12m25s）。**唯一红 = 已登记存量 flaky** `tests/automation/test_runner.py::test_ac_185_timeout_kills_the_child_process`（**单跑即绿**，已实测；T255 那轮它未复现、本轮复现——**flaky 特征确认**）。迁移 head 仍 **0040**（本期不加迁移） | 本期纯后端，**无需前台验证**。**变异测试七连全红**（`var/mutation_t256.py`，恢复后全绿）：① **`run_match` 又写回留痕** → 18 条红（含 `test_run_match_does_not_write_run_log`）；② **留痕 `call_count` 改成只算匹配调用**（不含补全）→ 1 条红（`test_execute_match_run_writes_run_log`）；③ **index 越界也接受**（范围检查 + 键存在性检查**两道一起删**）→ 1 条红（`test_complete_descriptions_drops_out_of_range_index`）；④ **非数组也接受** → 1 条红（`test_complete_descriptions_handles_non_array_payload`）；⑤ **空描述也接受** → 1 条红（`test_complete_descriptions_rejects_empty_description`）；⑥ **provider 异常向上抛**（不吞）→ 1 条红（`test_complete_descriptions_swallows_provider_error`）；⑦ **补全失败也写 `generated`** → 1 条红（`test_ac_427_provider_error_falls_back`）。**两个实跑踩坑登记**：① 变异③ 首版**只删了范围检查**（`0 <= index < total`）→ 用例仍绿——因为 `index not in result` 这道**键存在性检查**也挡住了越界；改成**两道一起删**才红。② 越界用例首版只断言「`result[1] is None`」→ 抓不到「写到 `result[99]`」的变异；补了**键集相等**断言（`set(result) == {0, 1}`）才红。 |
 | T257 | `npm run build` / `npm run lint` / `scripts/check_frontend_contract.py` / `scripts/run_e2e.py -k "ac_428"` / `scripts/run_e2e.py -k "match"`（**串行**）/ `pytest tests/incremental` / `pytest`（全量，干净库 `aitest_copilot_clean`，串行） | **T257.1**：`pytest tests/incremental/test_impact_api.py` **22 passed / 0 failures**（既有 20 条零回归 + 本期 2 条新增：有指针 / 无指针都要如实透出）。**T257.2**：新增 e2e **4 passed / 0 failed**（AC-428 三段可见 / unavailable 橙色 Alert / 存量草稿禁用 + Tooltip / 关闭抽屉后滚动位置不变）；**全部 match 相关 e2e 32 passed / 0 failed**（既有 28 条零回归 + 本期 4 条）；build 零报错；lint **33 warnings / 0 errors**（零新增）；`tests/incremental` **1298 passed / 0 failures**（T256 的 1296 + 本期 2 条，零回归）；**契约脚本前后端字段与路径全部一致**（T254/T255/T256 连续三轮登记的那 1 处预期红**本次消除**，锚点仍是 16 / 25 属 T258）；后端全量 **2779 passed / 1 failed / 0 errors**（T256 的 2777 + 本期 2 条，耗时 12m49s）。**唯一红 = 已登记存量红** `tests/automation/test_runner.py::test_ac_185_timeout_kills_the_child_process`（**stash 掉本期全部改动后单跑仍红**，实测 `1 failed in 5.99s` → 确认为非本期引入）。迁移 head 仍 **0040**（本期不加迁移） | 截图落 `.screenshots/T257/`（4 张，文件名含 AC 编号）。逐张看了 4 处：① 抽屉三段**逐个可见**——① 原文上下文含【表头】`接口名 \| 方法 \| 变更类型 \| 说明` + 两行接口（**换行与竖线都保留**，实测原文 3 行）、② AI 语义补全显示「分页查询回收站文件列表…」（**不是原文照抄**）、③ 模型判定理由「文档中新增了回收站相关的接口，基线里没有对应功能。」；② `ai_status=unavailable` 时 AI 段是**橙色 Alert**（`ant-alert-warning`）+ 固定兜底文案「原文档未提供业务描述，建议人工核实」+ 一行说明「这不是匹配失败」——**不是空白**；③ 存量草稿（「存量草稿」行）的【详情】**置灰**，另两条可点——描述列可见灰字描述 + 灰色「AI 推导」标签；④ 关闭抽屉后回到表格，`scrollY` 前后**完全一致**。**实跑踩坑登记**：Tab ② 是 `disabled: !tree`——**批次树没加载完时它是禁用的**，首版点它无效、面板不渲染（3 条红，报 `element(s) not found`）；改等 `match-stats` 可见（它是「`tree` 已加载」的可靠信号）后全绿。**契约脚本本期从「预期红 1 处」转为全绿**。 |
+| **15.5 hotfix** | `pytest tests/incremental/test_matcher_guards.py` / `pytest tests/incremental` / `pytest`（全量，干净库 `aitest_copilot_clean`，串行）/ `var/mutation_hotfix.py`（变异测试）/ `npm run build` / `npm run lint` / `scripts/check_frontend_contract.py` / `scripts/run_e2e.py -k "match or incremental_legacy"` | `test_matcher_guards.py` **54 passed / 0 failures**（T257 基线 51 + 本期 3 条新增，零回归）；`tests/incremental` **1301 passed / 0 failures**（T257 的 1298 + 本期 3 条）；**后端全量 2783 passed / 0 failed / 0 errors**（T257 的 2779 + 本期 4 条，耗时 12m49s，**零红**——已登记存量红 `test_ac_185_timeout_kills_the_child_process` 本轮**未复现**）；build 零报错；lint **33 warnings / 0 errors**（零新增）；契约脚本**前后端字段与路径全部一致**（无新增红）；e2e `-k "match or incremental_legacy"` **45 passed / 0 failed**（match 32 + legacy 13，**零回归**——2 条已登记存量红本轮未复现）。迁移 head 仍 **0040**（**不加迁移**：Prompt 正文未改，0040 逐字有效，见 §6 hotfix #11） | **变异测试三连全红**（`var/mutation_hotfix.py`，恢复后全绿）：① **把「仅提示」改回「改判」** → **6 条红**（`assert 'changed' == 'new'` ×3 + `assert 'changed' == 'affected'` + 提示码不符 ×2）；② **提示码换成旧的改判码** → **2 条红**（`assert 'forced_modify...aint_keyword' not in ...` + 字面量断言）；③ **删掉提示留痕**（只判断、不写 `guard_note`）→ **6 条红**（`assert None == 'constraint_keyword_hint'`）。**变异脚本首版自身有 bug**：数失败条数用「解析统计行」+ 命令行又给了 `-q`（`addopts` 已含 `-q` → 变 `-qq` → **统计行被吞**）→ 数到「0 条红」→ **三处变异全部误报漏抓**。修正为**数 `FAILED` 行 + 退出码兜底**后才拿到真实数字——**这条坑已写进 `验证约定.md` §3.7 新增铁律四**。**e2e 事故用例的 oracle 已换契约**（`test_incremental_legacy_migrated_ui.py`）：原「changed > 0 + 每条带改判留痕」→ 新「changed **恒为 0** + 约束词实体落在 `new` 里且带 `constraint_keyword_hint` 提示留痕」，**新增 `_hinted_rows()` helper**（查库拿留痕原文）。 |
 | T258 | | | |
 
 ---
@@ -898,6 +899,55 @@ AC 文本**未做任何改动**。
 | 9 | **e2e 新建独立文件** `test_match_draft_detail_ui.py` | 与 T250 / T252 同款理由（验证约定 §4.4.1）：`test_match_batch_view_ui.py` 是 T247 的 AC-399/400/401 回归防线、`test_match_aggregate_view_ui.py` 是 T250 的防线——**那些断言不许被本期改动碰**。 |
 | 10 | **e2e 造数走**手写 SQL**（不用 `seed_match_results` / `seed_new_draft`） | 两个 helper 都**不支持 `context_text` / `source_match_result_id` 列**（15.5 期 T254 / T253 才加的），而本用例要的就是「抽屉里能看到原文上下文」+「草稿回指结果行」。**helper 是通用造数，不该为单个用例加参数**。 |
 | 11 | **e2e 里等 `match-stats` 可见再切 Tab ②** | Tab ② 是 `disabled: !tree` ——**批次树没加载出来时它是禁用的**，点击无效、面板不渲染（首版实跑报 `element(s) not found`，3 条红）。`match-stats` 是「`tree` 已加载」的可靠信号（它在 `tree && viewMode==='batch'` 条件下渲染）。**这条坑与 §4.4.1.2 是同一类**：等「依赖加载完成」的信号，不要等「目标元素」。 |
+
+### 15.5 hotfix · L2 约束词护栏从「改判」降级为「仅提示」
+
+> **触发**：15.5 收尾前在**真实文档**上发现真 bug。
+>
+> **现象**：全新功能「文件分享」（链接携带 6 位提取码，可设置有效期
+> 1/7/30 天或永久、访问上限不限/5 次/20 次）——
+> - 模型判定 `match="null"`（新增），**理由写得完全正确**：
+>   「候选基线中不存在文件分享、外链分享或分享权限管理功能；
+>   该需求属于新增的业务功能，而非对候选基线既有功能规则的修改或扩展」；
+> - **但 L2 护栏的「约束词强制 modify」因为描述里含「有效期」「访问上限」
+>   → 强制改判为 `category=changed`**；
+> - 结果：全新功能被判成「变更」，还匹配到了不相干的基线
+>   「功能点 · 拖动本地文件到网盘窗口」。
+>
+> **根因**：L2 护栏「约束词强制 modify」**无条件生效**——不管模型判了什么，
+> 只要约束词命中就改判。① **越权**：模型已看过候选清单、语义判定为 null
+> （全新功能），护栏无视这个语义判定；② **不区分**：「约束是已有功能的
+> 规则改动」（登录失败次数从 5 改 10）vs「约束是新功能的一部分」
+> （文件分享链接有效期 7 天）——词表区分不了，一律判 modify。
+>
+> **护栏的意图是对的**（12.10 期为了解决「参数 / 阈值类改动被模型误判为
+> null」），**但实现越权了**。
+
+| # | 偏差 | 为什么 |
+|---|---|---|
+| 1 | **R3 红线破例**：`matcher.py` 的 L2 护栏「约束词强制 modify」**从「改判」降级为「仅提示」** | **2026-12-16 用户拍板**。R3「`matcher.py` L2 词表与判定顺序零改动」本期破例——**理由是发现真 bug，不修的话所有「新功能带约束词」的实体都会被误判成「变更」**（本期的 Prompt 升版 T255 让模型判得更准，反而暴露了这条护栏的越权）。**破例的范围严格限定**：只改护栏 ③ 的**行为**（改判 → 提示），**三张 L2 词表（约束词 / 运维侧词 / 入口词）与判定顺序一个字节没动**。 |
+| 2 | **护栏 ③ 不再改判 `category`**，改为**只写提示留痕** `constraint_keyword_hint` | **两条理由**：① **词表判据太粗糙**——同一个词在两种语境里含义完全不同，靠词表**不可能**区分（这是根因，不是实现瑕疵）；② **改判后用户无法纠正**——主表的 `changed` 行**没法改成 `new`**，那比「模型判错」更严重（用户被锁死在错误结论里）。**降级为提示后，用户在 Tab ② 的草稿队列里能直接看到并处理**，改判造成的「死局」消失了。 |
+| 3 | **提示码用新码 `constraint_keyword_hint`**，**不复用旧的 `forced_modify_by_constraint_keyword`** | 旧码的语义是「**强制改判**」——「forced_modify」这个词在新行为下**不成立**。复用旧码会让前端把「仅提示」渲染成「护栏改判」（用户以为结论被程序动过）。**旧码常量保留但不再写入**：库里**已有**的历史行带着它（前端要能把它渲染成「护栏改判」而不是裸码），删掉常量会让「这个码从哪来」失去出处。 |
+| 4 | **新增提示码 `GUARD_CONSTRAINT_HINT`**（`app/incremental/matcher.py`），**不放 `match_prompt.py`** | 提示码是**护栏留痕**（写 `guard_note`），与 `MATCH_LOW_CONFIDENCE` / `MATCH_CANDIDATE_OPS_SIDE` 同一族——它们都在 `matcher.py`。`match_prompt.py` 放的是**词表**（`CONSTRAINT_KEYWORDS` 等），提示码放那儿会与「词表 vs 留痕」的分层混掉。 |
+| 5 | **候选清单为空时不再按越界丢弃**（原来「约束词实体强制改判为变更，但候选清单为空，无法确定目标」） | 护栏**不再需要兜底目标**（不改判了）→ 没有目标就不需要兜底 → **正常落库**。原逻辑是「改判需要目标，目标来自候选清单」——前提没了，丢弃也就没了。**新增用例覆盖**。 |
+| 6 | **前端【来源】列从 2 种变 4 种**（护栏改判 / 护栏提示 / 待人工确认 / 模型判定） | **留痕 ≠ 改判**。原实现只要 `guard_note` 有值就显示紫色「护栏改判」——那会把**低置信标记**也说成「改判」（低置信**没动**结论）。降级后**必须**把「提示」与「改判」分开渲染，否则用户看到「护栏改判」会以为模型判的东西被程序动了。新增 `guardNoteSource()`（`matchMeta.ts`），**优先级：改判 > 提示 > 低置信**（改判最需要被看见）。 |
+| 7 | **详情抽屉的段标题从「护栏改判 / 剔除留痕」改为「护栏留痕（改判 / 提示 / 剔除）」**，空态文案从「无护栏改判 / 剔除留痕」改为「无护栏留痕」 | 同 #6：段标题必须涵盖它现在装的**全部三类**留痕。**既有 e2e 断言同步更新**（`test_match_analysis_ui.py` 断言的是那句文案）。 |
+| 8 | **e2e 事故用例的 oracle 换契约**（`test_incremental_legacy_migrated_ui.py`） | 原 oracle 是「**changed 条数 > 0** + 每条带 `forced_modify_by_constraint_keyword` 留痕」——那是**改判**时代的契约（还专门解释过「为什么 changed 不能断言 0 条」）。新契约：**changed 恒为 0 条**（Mock 默认 `match="null"`）+ 约束词实体**落在 `new` 里**且**带 `constraint_keyword_hint` 提示留痕。**新增 `_hinted_rows()` helper**（查库拿留痕原文——页面上只有一个 Tag）。 |
+| 9 | **`test_ac_378_constraint_entity_forced_to_changed` 改名**为 `test_ac_378_constraint_entity_is_hinted_not_forced_to_changed` | 用例的**语义完全反转**（原：判 null + 约束词 → 强制 changed；新：判 null + 约束词 → 仍 new + 提示）。**改名是必须的**：名字与断言相反会让人**误以为测试没生效**（读代码的人会按名字理解行为）。**AC-378 的原文（15 期 spec）已被本期 hotfix 推翻**——见下方「规格变更登记」。 |
+| 10 | **`GUARD_FORCED_MODIFY` 常量保留**（不再被写入） | 见 #3。**删掉它会让库里历史行的留痕码失去出处**，且 `matchMeta.ts` 仍要按它渲染历史行。**不删、不写**——两种状态都合法。 |
+| 11 | **Prompt 正文未改**（迁移 0040 仍逐字有效） | 核对过：0040 的 Prompt 里**已经**写了正确口径——「参数/约束类变更判定：当新需求实体是规则（如限制次数、时效）时，一律判 modify（changed），不是 new。**只有该功能本身在候选基线里不存在时，才判 new**。」模型**判对了**（文件分享判 null），是**护栏无视了它的正确判定**。**改 Prompt 反而会引入 0041 迁移 + 破坏 T255 的 V2 逐字锚定**——**根因在护栏，不在 Prompt**。 |
+
+#### 规格变更登记（**AC-378 的原文已被本期 hotfix 推翻**）
+
+| 项 | 内容 |
+|---|---|
+| 原 AC-378（15 期 spec §7.3） | 「给定一个**参数 / 阈值 / 次数类**需求实体（名含「次数」「上限」「时长」「阈值」「有效期」「频率」「重试」「超时」「锁定」）且模型判 `match="null"` / 当执行 L2 护栏 / 则该条被**强制改判**为 `category='changed'`，`guard_note='forced_modify_by_constraint_keyword'`，**不判为新增**」 |
+| 现行口径（15.5 hotfix） | 同一条输入 / 当执行 L2 护栏 / 则该条**保持模型判定**（`match="null"` → `category='new'`），**并**在 `guard_note` 留 `constraint_keyword_hint` 提示（建议人工确认），**不改判**。 |
+| 变更原因 | 真 bug（见上方现象）：约束词护栏**越权**推翻模型的语义判定，且**改判后用户无法纠正**。 |
+| 影响面 | `app/incremental/matcher.py` 护栏 ③；`web/src/pages/{matchMeta.ts,MatchEntityTable.tsx,MatchTraceDrawer.tsx}`；`tests/incremental/test_matcher_guards.py`；`tests/e2e/{test_incremental_legacy_migrated_ui.py,test_match_analysis_ui.py}`。**L2 三张词表与判定顺序零改动**（R3 的其余部分仍守住）。 |
+| 代价（登记） | 「真的只是规则改动、却被模型误判为 null」这类**漏判**不再被护栏兜住——由**人工确认**兜（模型判 null 时实体进 Tab ②，用户在草稿队列里能直接看到）。**这个代价是有意的**：护栏越权造成的误伤（本次真 bug）**比**漏判更严重——漏判用户能发现并处理，越权改判用户**改不回来**。 |
+
+
 
 
 
