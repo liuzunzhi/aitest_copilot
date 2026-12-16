@@ -24,16 +24,30 @@ ROOT = Path(__file__).resolve().parent.parent
 # ---- 期望数量锚点（§3.7 铁律二）----
 # 解析数少于这个值说明解析器瞎了，而不是「恰好都对」。
 # **本期新增端点 / 类型时必须同步改这两个常量。**
-EXPECTED_ENDPOINTS = 16  # 13 期 T197~T199：impact / review / changed-entities
+EXPECTED_ENDPOINTS = 19  # 13 期 T197~T199：impact / review / changed-entities
 #                        / new-drafts / patch / adopt / skip / settle
 #                        + 14 期 T227 补引用边：PATCH links/{id}、GET links/{id}/history
 #                        + 15 期 T243 补新链路 5 个：scope-run / scope-progress
 #                        / match-results / match-results/{id} / match-results/apply
 #                        + 15 期 T245 补运行留痕：GET analyses/{id}/run-logs
-EXPECTED_PAIRS = 25  # 11 个实体 schema + 2 个分页信封（13.5 期 T204 加 BaselineContentOut）
+#                        + 15.5 期 T248/T249/T251 补 3 个：**这三个挂在
+#                        /incremental/ 下、不在 /analyses/ 下**——
+#                        GET match-batches / GET match-aggregate
+#                        / GET match-analyzed-chapters
+EXPECTED_PAIRS = 31  # 11 个实体 schema + 2 个分页信封（13.5 期 T204 加 BaselineContentOut）
 #                      + 14 期 T227 补 ChapterLinkOut / ChapterLinkHistoryItem
 #                      + 15 期 T243 补新链路 8 对（见 PAIRS 末尾）
 #                      + 15 期 T245 补 MatchRunLogOut + MatchRunLogPageOut
+#                      + **15.5 期 T258 补 6 对**：PAIRS +4（MatchBatchOut /
+#                      MatchBatchTraceOut / MatchAggregateRowOut /
+#                      MatchAnalyzedChapterOut）+ PAGE_PAIRS +2
+#                      （MatchBatchPageOut / MatchAnalyzedChapterPageOut）
+#
+# **为什么是 6 而不是 4**：spec §5 写「PAIRS +4、PAGE_PAIRS +2」，
+# **实测 6 对全部字段一致**（`var/probe_pairs.py` 穷举后端 21 个 `Match*`
+# schema × 前端 18 个 `Match*` 接口，逐对比对得出）。**漏配一对 = 少查一处**——
+# 契约脚本的价值就在于「字段名对不上要等到运行时才发现」，
+# 所以宁可**多配**（多一对 = 多一处字段核对，零成本）不可**漏配**。
 
 # 端点 → (后端 schema 名, 前端 TS 接口名)
 PAIRS = [
@@ -123,6 +137,8 @@ PAIRS = [
         "status",
         "adopted_entity_type",
         "adopted_entity_id",
+        # 15.5 期 T257.1：草稿**回指**产生它的匹配结果行（可为空 = 存量草稿）
+        "source_match_result_id",
         "created_at",
     ),
     ("ImpactReviewOut", "ImpactReviewResult", "reviewed_count", "skipped_missing"),
@@ -247,6 +263,11 @@ PAIRS = [
         "baseline_revision_version",
         "document_name",
         "document_version_no",
+        # 15.5 期 T254/T256：原文上下文 + AI 语义补全三字段
+        # （详情抽屉的①段 / ②段的数据源）
+        "raw_context",
+        "ai_description",
+        "ai_status",
     ),
     # 左树节点（类别角标**只读**，点它不改变勾选状态——AC-371）
     (
@@ -293,6 +314,71 @@ PAIRS = [
         "error_message",
         "created_at",
     ),
+    # ---- 15.5 期 T248/T249/T251：批次 / 累加 / 已分析章节 ----
+    #
+    # **批次**（一个批次 = 一次【开始分析】= 一条 `incremental_analyses`）。
+    # 批次号由**后端**编（前端不自己算，两端各算一次早晚对不上）。
+    (
+        "MatchBatchOut",
+        "MatchBatch",
+        "analysis_id",
+        "batch_no",
+        "created_at",
+        "finished_at",
+        "status",
+        "root_chapter_ids",
+        "root_count",
+        "active_count",
+        "error_code",
+        "error_message",
+    ),
+    # **历史轨迹**（累加视图里一个实体在各批次的判定，**含 `new`**——
+    # 「B1 变更 → B2 新增 → B3 变更」是用户判断「它到底怎么了」的唯一依据）。
+    (
+        "MatchBatchTraceOut",
+        "MatchBatchTrace",
+        "analysis_id",
+        "batch_no",
+        "category",
+        "created_at",
+    ),
+    # **累加视图的一行**（跨批次去重后的代表实体）。
+    (
+        "MatchAggregateRowOut",
+        "MatchAggregateRow",
+        "entity_type",
+        "entity_name",
+        "latest_result_id",
+        "latest_analysis_id",
+        "category",
+        "impact_level",
+        "confidence",
+        "low_confidence",
+        "matched_target_type",
+        "matched_target_id",
+        "matched_target_name",
+        "reasons",
+        "guard_note",
+        "graph_path",
+        "source_document_id",
+        "source_document_name",
+        "source_document_version_id",
+        # 【来源版本】的标签（`V{version_no}`，D8）
+        "source_document_version_label",
+        "source_chapter_id",
+        "source_chapter_title",
+        "batch_count",
+        "batches",
+    ),
+    # **已分析章节**（左树「已分析 ×N」角标的数据源，
+    # **只统计 `succeeded` 的批次**——口径 B）。
+    (
+        "MatchAnalyzedChapterOut",
+        "MatchAnalyzedChapter",
+        "chapter_id",
+        "batch_count",
+        "last_analyzed_at",
+    ),
 ]
 
 # 分页信封的字段（前后端各一份，但字段名固定）
@@ -304,6 +390,10 @@ PAGE_PAIRS = (
     ("NewDraftPageOut", "NewDraftPage"),
     # 15 期 T245：运行留痕分页信封（`MatchRunLogPageOut(Page[MatchRunLogOut])`）
     ("MatchRunLogPageOut", "MatchRunLogPage"),
+    # 15.5 期 T248：批次列表分页信封
+    ("MatchBatchPageOut", "MatchBatchPage"),
+    # 15.5 期 T251：已分析章节分页信封（**端点不分页**，但信封口径统一）
+    ("MatchAnalyzedChapterPageOut", "MatchAnalyzedChapterPage"),
 )
 
 
@@ -475,6 +565,17 @@ _MATCH_ANALYSIS_PATH = re.compile(
     r"^/api/projects/\{X\}/incremental/analyses/\{X\}/"
     r"(scope-run|scope-progress|scope-tree|run-logs|match-results|match-results/\{X\}|match-results/apply)$"
 )
+# 15.5 期 T248/T249/T251：批次 / 累加 / 已分析章节——**挂在 `/incremental/` 下，
+# 不在 `/incremental/analyses/` 下**（它们是**项目级**的，不是某一次分析的）。
+#
+# **必须单独收**：`_MATCH_ANALYSIS_PATH` 要求路径里有 `analyses/{X}/`，
+# 这三个端点**没有**那一段 → 用旧判据**前后端都会漏收** →
+# 集合比对「一致」但**一个都没查**（假绿）。这正是 §3.7 铁律一说的
+# 「没找到 ≠ 全都对」。
+_MATCH_PROJECT_PATH = re.compile(
+    r"^/api/projects/\{X\}/incremental/"
+    r"(match-batches|match-aggregate|match-analyzed-chapters)$"
+)
 
 
 def is_tracked_endpoint(method: str, path: str) -> bool:
@@ -490,6 +591,9 @@ def is_tracked_endpoint(method: str, path: str) -> bool:
     normalized = normalize_backend(path)
     # 15 期 T243：新链路的 5 个分析端点（**方法不限**——有 GET 也有 POST）
     if _MATCH_ANALYSIS_PATH.match(normalized):
+        return True
+    # 15.5 期 T248/T249/T251：批次 / 累加 / 已分析章节（**项目级**，不在 analyses 下）
+    if _MATCH_PROJECT_PATH.match(normalized):
         return True
     if method == "PATCH":
         return bool(_CHAPTER_LINK_EDIT.match(normalized))
