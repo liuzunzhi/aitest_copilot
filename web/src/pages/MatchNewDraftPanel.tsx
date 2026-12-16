@@ -7,6 +7,7 @@ import {
   Space,
   Table,
   Tag,
+  Tooltip,
   Typography,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
@@ -21,6 +22,7 @@ import {
 } from '../api'
 import type { BaselineModule, NewDraft } from '../api'
 import { errorMessage } from '../api/client'
+import MatchDraftDetailDrawer from './MatchDraftDetailDrawer'
 
 interface Props {
   projectId: number
@@ -107,6 +109,14 @@ export default function MatchNewDraftPanel({
   const [parents, setParents] = useState<Record<number, ParentChoice>>({})
   /** 递增触发重拉（保存 / 采纳后刷新列表，**不刷新页面**）。 */
   const [reloadToken, setReloadToken] = useState(0)
+  /**
+   * 正在查看详情的草稿（**只放 id**——抽屉自己拉详情）。
+   *
+   * **为什么放 id 不放整行对象**：抽屉要按 `source_match_result_id`
+   * 调 `GET /match-results/{id}` 取上下文——**只有列表行里那个指针**
+   * 能定位到它。
+   */
+  const [detailDraft, setDetailDraft] = useState<NewDraft | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -403,13 +413,30 @@ export default function MatchNewDraftPanel({
             data-testid={`match-draft-desc-${row.id}`}
           />
         ) : (
-          <Typography.Text
-            type={row.description ? undefined : 'secondary'}
-            ellipsis
-            style={{ maxWidth: 320, display: 'inline-block' }}
-          >
-            {row.description || '—'}
-          </Typography.Text>
+          <Space direction="vertical" size={2} style={{ maxWidth: 320 }}>
+            {/*
+             * **AI 推导标识**（15.5 期 T257 · AC-428）：
+             * 描述是 AI 从原文补出来的时，**灰字**显示 + 一个「AI 推导」标签，
+             * 让用户一眼看出「这句不是原文里写的」。
+             *
+             * **不做成醒目色**：描述本身可能是**用户编辑过**的
+             * （T256 只在创建时写初值，之后以用户值为准）——
+             * 标成醒目色会误导用户以为「这条是 AI 的、别信」。
+             */}
+            <Typography.Text
+              type={row.description ? undefined : 'secondary'}
+              ellipsis
+              style={{ display: 'inline-block' }}
+              data-testid={`match-draft-description-${row.id}`}
+            >
+              {row.description || '—'}
+            </Typography.Text>
+            {row.description && row.source_match_result_id != null ? (
+              <Tag color="default" style={{ marginInlineEnd: 0 }}>
+                AI 推导
+              </Tag>
+            ) : null}
+          </Space>
         ),
     },
     {
@@ -439,6 +466,35 @@ export default function MatchNewDraftPanel({
           </Space>
         ) : (
           <Space size={4}>
+            {/*
+             * 【详情】（15.5 期 T257 · AC-428）：打开草稿详情抽屉。
+             *
+             * **存量草稿禁用 + Tooltip**：`source_match_result_id` 为 null
+             * = 这条草稿来自 15.5 之前，**没有原文上下文可看**。
+             *
+             * **Tooltip 必须挂外层 `span`**：antd 的 `disabled` 按钮
+             * **不派发鼠标事件**，直接挂在按钮上 Tooltip 永远不弹
+             * （`specs/验证约定.md` §4.4.2）。
+             */}
+            <span>
+              <Tooltip
+                title={
+                  row.source_match_result_id == null
+                    ? '该草稿来自 15.5 之前，没有原文上下文'
+                    : undefined
+                }
+              >
+                <Button
+                  size="small"
+                  type="link"
+                  disabled={row.source_match_result_id == null}
+                  onClick={() => setDetailDraft(row)}
+                  data-testid={`match-draft-detail-${row.id}`}
+                >
+                  详情
+                </Button>
+              </Tooltip>
+            </span>
             <Button
               size="small"
               disabled={!canWrite}
@@ -507,6 +563,23 @@ export default function MatchNewDraftPanel({
           清空选择
         </Button>
       </Space>
+
+      {/*
+       * 详情抽屉（15.5 期 T257 · AC-428）。
+       *
+       * **按 `key` 重挂载**：切草稿时组件重新挂载，
+       * 抽屉里的 `detail` 状态自然清空——**不会把上一条的上下文
+       * 显示成这一条的**（那种「串味」比空白更糟）。
+       */}
+      <MatchDraftDetailDrawer
+        key={detailDraft?.id ?? 'none'}
+        open={detailDraft != null}
+        projectId={projectId}
+        analysisId={analysisId}
+        draftName={detailDraft?.name ?? ''}
+        resultId={detailDraft?.source_match_result_id ?? null}
+        onClose={() => setDetailDraft(null)}
+      />
     </div>
   )
 }

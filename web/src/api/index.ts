@@ -1902,6 +1902,13 @@ export interface NewDraft {
   status: NewDraftStatus
   adopted_entity_type: string | null
   adopted_entity_id: number | null
+  /**
+   * 产生这条草稿的**匹配结果行 id**（15.5 期 T257.1）。
+   *
+   * **为 `null`** = 这条草稿来自 15.5 之前（迁移 0039 才加的列），
+   * 没有原文上下文 → 前端【详情】按钮**禁用**。
+   */
+  source_match_result_id: number | null
   created_at: string
 }
 
@@ -2144,6 +2151,20 @@ export interface MatchEntityDetail extends MatchEntity {
   baseline_revision_version: string | null
   document_name: string | null
   document_version_no: number | null
+  /**
+   * **原文上下文**（15.5 期 T254 采集 · T256 补全）。
+   *
+   * 命中行 ±3 行的原文；表格行以 `【表头】` 开头。
+   * **解析失败时后端整段透出原文**（读侧容错，绝不 500）。
+   */
+  raw_context: string
+  /** **AI 语义补全**的描述（≤200 字）。 */
+  ai_description: string
+  /**
+   * 补全状态：`generated`（补出来了）/ `unavailable`（问了但没补出，
+   * 带固定兜底文案）/ `skipped`（压根没问模型）。
+   */
+  ai_status: string
 }
 
 /** 章节树的一个节点（左树）。 */
