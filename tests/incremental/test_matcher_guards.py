@@ -7,8 +7,8 @@
 2. **三条硬丢弃**（AC-375/376/377）：越界 / 无理由 / 自相矛盾。
    按 plan §7.2 铁律写**三段式**断言：①该丢的确实丢了 ②丢的是那条
    ③不该丢的没丢；丢弃码**同时断言字面量**（改常量也全绿的假绿防线）。
-3. **L2 护栏**（AC-378/379/380）：约束词强制改判 / 运维侧候选剔除 /
-   入口类候选降权剔除。
+3. **L2 护栏**（AC-378/379/380）：约束词**仅提示不改判**（15.5 hotfix）/
+   运维侧候选剔除 / 入口类候选降权剔除。
 4. **判定顺序不可换**（spec §3.2.1）：越界优先于无理由——同一条坏输出
    同时命中两条规则时，必须报**越界**。
 5. **实体上限 100**（spec §3.6）：截断 + `stats.match_entity_truncated`。
@@ -31,6 +31,7 @@ from app.incremental.match_context import (
 )
 from app.incremental.match_prompt import MatchCandidate, RequirementEntity, make_candidate
 from app.incremental.matcher import (
+    GUARD_CONSTRAINT_HINT,
     GUARD_FORCED_MODIFY,
     LOW_CONFIDENCE_THRESHOLD,
     MATCH_BAD_OUTPUT,
@@ -340,8 +341,16 @@ def test_target_resolved_by_unique_id_when_type_missing():
 
 
 # ---------------------------------------------------------------- L2 · 约束词（AC-378）
-def test_ac_378_constraint_entity_forced_to_changed():
-    """模型判 null，但实体名含约束词「次数」→ 强制改判 changed。"""
+def test_ac_378_constraint_entity_is_hinted_not_forced_to_changed():
+    """**15.5 hotfix**：约束词命中 → **仅提示**，**不改判**。
+
+    **这是「文件分享」真 bug 的回归防线**：全新功能（链接有效期 7 天、
+    访问上限 20 次）被模型判 `null`（新增），却被护栏强改成 `changed`
+    并匹配到不相干的基线。
+
+    **现在**：模型判 `null` → `category='new'`（不变），
+    `guard_note` 里留一条**提示**（不改判留痕）。
+    """
     entity = RequirementEntity(
         entity_type="function",
         name="登录失败次数限制",
@@ -355,29 +364,115 @@ def test_ac_378_constraint_entity_forced_to_changed():
     )
 
     assert isinstance(outcome, MatchOutcome)
+    # **不改判**：仍是新增（护栏无权推翻模型的语义判定）
+    assert outcome.category == "new"
+    # **不改判就没有匹配目标**（新增类的目标恒为空）
+    assert outcome.matched_target_id is None
+    assert outcome.matched_target_type is None
+    # **留痕是提示，不是改判**
+    assert outcome.guard_note == GUARD_CONSTRAINT_HINT
+    # **不是旧的改判码**
+    assert GUARD_FORCED_MODIFY not in (outcome.guard_note or "")
+
+
+def test_constraint_hint_code_is_literal():
+    """提示码是**对外契约**（前端按它渲染文案）——断言字面量。"""
+    assert GUARD_CONSTRAINT_HINT == "constraint_keyword_hint"
+
+
+def test_constraint_entity_with_new_feature_stays_new():
+    """**真 bug 的原样复现**：新功能带约束词属性 → 仍判 new。
+
+    **用真实文档上出问题的那个实体**：名字是普通中文功能名，
+    **描述里**含「有效期」「访问上限」——护栏当年就是被描述里的
+    约束词触发的。
+    """
+    entity = RequirementEntity(
+        entity_type="function",
+        name="文件分享",
+        chapter_id=31,
+        chapter_title="3 文件分享",
+        excerpt=(
+            "文件列表与预览区新增「分享」入口，链接携带 6 位提取码，"
+            "可设置有效期（1 天、7 天、30 天、永久）与访问上限"
+            "（不限、5 次、20 次）。"
+        ),
+    )
+
+    outcome = evaluate_entity(
+        entity, CANDIDATES, _payload(match="null", impact_level="none", matched_target_id=None)
+    )
+
+    assert isinstance(outcome, MatchOutcome)
+    assert outcome.category == "new"
+    assert outcome.guard_note == GUARD_CONSTRAINT_HINT
+    # **绝不匹配到不相干的基线**（当年被强改到「拖动本地文件到网盘窗口」）
+    assert outcome.matched_target_id is None
+
+
+def test_constraint_entity_with_modify_stays_changed():
+    """模型判 `modify` + 约束词命中 → **仍是 changed**（护栏原意图保留）。
+
+    **「仅提示」不等于「不管」**：模型的判定不受护栏影响，
+    护栏只在旁边留一条提示。
+    """
+    entity = RequirementEntity(
+        entity_type="function",
+        name="登录失败次数上限",
+        chapter_id=22,
+        chapter_title="2.2 登录方式",
+    )
+
+    outcome = evaluate_entity(
+        entity,
+        CANDIDATES,
+        _payload(match="modify", impact_level="low", matched_target_id=12),
+    )
+
+    assert isinstance(outcome, MatchOutcome)
     assert outcome.category == "changed"
-    assert outcome.guard_note == GUARD_FORCED_MODIFY
-    # 改判必须落在真实候选上，且不能再是 none（主表里 none 显示 `—`）
-    assert outcome.matched_target_id in {12, 13}
-    assert outcome.impact_level != "none"
+    assert outcome.matched_target_id == 12
+    # **同样留提示**——「这条含约束词，建议人工确认」对 changed 行也有意义
+    assert outcome.guard_note == GUARD_CONSTRAINT_HINT
 
 
-def test_ac_378_guard_note_is_literal():
-    assert GUARD_FORCED_MODIFY == "forced_modify_by_constraint_keyword"
+def test_constraint_entity_with_depend_stays_affected():
+    """模型判 `depend` + 约束词命中 → **仍是 affected**。"""
+    entity = RequirementEntity(
+        entity_type="function",
+        name="登录失败次数上限",
+        chapter_id=22,
+        chapter_title="2.2 登录方式",
+    )
+
+    outcome = evaluate_entity(
+        entity,
+        CANDIDATES,
+        _payload(match="depend", impact_level="medium", matched_target_id=13),
+    )
+
+    assert isinstance(outcome, MatchOutcome)
+    assert outcome.category == "affected"
+    assert outcome.guard_note == GUARD_CONSTRAINT_HINT
 
 
-def test_constraint_guard_needs_a_candidate():
-    """候选清单为空时不硬造目标：按越界丢弃。"""
+def test_constraint_guard_no_longer_discards_when_candidates_empty():
+    """候选清单为空时**不再按越界丢弃**（护栏不再需要兜底目标）。
+
+    **当年**：候选为空 → 护栏要「强制改判」却找不到目标 → 按越界丢弃。
+    **现在**：护栏不改判了，没有目标就不需要兜底 → **正常落库**。
+    """
     entity = RequirementEntity(
         entity_type="function", name="登录失败次数限制", chapter_id=22
     )
 
-    verdict = evaluate_entity(
+    outcome = evaluate_entity(
         entity, [], _payload(match="null", impact_level="none", matched_target_id=None)
     )
 
-    assert isinstance(verdict, DiscardRecord)
-    assert verdict.code == MATCH_TARGET_OUT_OF_CANDIDATES
+    assert isinstance(outcome, MatchOutcome)
+    assert outcome.category == "new"
+    assert outcome.guard_note == GUARD_CONSTRAINT_HINT
 
 
 def test_business_entity_null_stays_new():
@@ -490,7 +585,8 @@ def test_low_confidence_boundary_is_inclusive():
     assert below.low_confidence is True
 
 
-def test_forced_modify_and_low_confidence_notes_coexist():
+def test_constraint_hint_and_low_confidence_notes_coexist():
+    """约束词提示与低置信留痕**并存**（两条留痕用 `;` 连接）。"""
     entity = RequirementEntity(
         entity_type="function", name="登录失败次数上限", chapter_id=22
     )
@@ -502,7 +598,7 @@ def test_forced_modify_and_low_confidence_notes_coexist():
     )
 
     assert isinstance(outcome, MatchOutcome)
-    assert outcome.guard_note == f"{GUARD_FORCED_MODIFY};{MATCH_LOW_CONFIDENCE}"
+    assert outcome.guard_note == f"{GUARD_CONSTRAINT_HINT};{MATCH_LOW_CONFIDENCE}"
 
 
 def test_confidence_out_of_range_is_bad_output():

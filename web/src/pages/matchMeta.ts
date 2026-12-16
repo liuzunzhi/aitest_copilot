@@ -213,11 +213,44 @@ export const MATCH_DEGRADED_REASON_LABEL: Record<string, string> = {
  * L2 护栏留痕码 → 中文（`guard_note` 用 `;` 连接多个码）。
  *
  * **文案只说事实**：低置信不是丢弃，是「标记待人工确认」。
+ *
+ * **15.5 hotfix**：约束词护栏从「改判」降级为「仅提示」——
+ * `constraint_keyword_hint` 是**提示**（不改判），`forced_modify_by_constraint_keyword`
+ * 是**改判**（hotfix 之前的历史留痕，库里仍有这样的行）。
+ * 两者**必须分开渲染**：把提示说成「护栏改判」会让用户以为结论被改过。
  */
 export const MATCH_GUARD_NOTE_LABEL: Record<string, string> = {
+  constraint_keyword_hint:
+    '约束词提示：含约束词（有效期 / 次数 / 上限…），可能是已有功能的规则改动，建议人工确认（不改判）',
   forced_modify_by_constraint_keyword:
     '约束词护栏：参数 / 阈值类实体强制改判为「变更」',
   MATCH_LOW_CONFIDENCE: '低置信：低于阈值，仅标记待人工确认，不自动写入基线',
+}
+
+/**
+ * 主表【来源】列的标签（`guard_note` 有值时显示什么）。
+ *
+ * **为什么要分三类**：留痕**不等于**改判——
+ * - `forced_modify_by_constraint_keyword`：护栏**真的改判了** → 紫色「护栏改判」；
+ * - `constraint_keyword_hint`：护栏**只提示**（15.5 hotfix） → 橙色「护栏提示」；
+ * - `MATCH_LOW_CONFIDENCE`：**低置信标记**，没改判 → 黄色「待人工确认」；
+ * - 都没有 → 灰色「模型判定」。
+ *
+ * **混成一种会让用户误判结论的来源**：看到「护栏改判」他会以为
+ * 模型判的东西被程序动了——但低置信 / 提示都**没动**结论。
+ */
+export type MatchGuardSource = 'none' | 'forced' | 'hint' | 'lowconf'
+
+export function guardNoteSource(
+  note: string | null | undefined,
+): MatchGuardSource {
+  if (!note) return 'none'
+  const codes = note.split(';').map((item) => item.trim())
+  // **优先级：改判 > 提示 > 低置信**——改判是最需要被看见的那件事。
+  if (codes.includes('forced_modify_by_constraint_keyword')) return 'forced'
+  if (codes.includes('constraint_keyword_hint')) return 'hint'
+  if (codes.includes('MATCH_LOW_CONFIDENCE')) return 'lowconf'
+  return 'none'
 }
 
 /**

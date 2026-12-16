@@ -2,12 +2,12 @@
 
 **判定顺序写死在 `evaluate_entity` 里**（spec §3.2.1，不散落）：
 
-    越界 → 自相矛盾 → 规则改判 → 无理由 → 低置信标记
+    越界 → 自相矛盾 → 约束词提示 → 无理由 → 低置信标记
 
 为什么顺序不能换：越界（模型选了一个不在候选清单里的 id）是**最硬的错**，
-先判它才能保证后面「改判 / 低置信」永远作用在**真实存在的目标**上；
-「无理由」放在改判之后，是为了让「被护栏改判过的条」仍然要求模型给出理由
-（改判不是给模型免费放行的理由）。
+先判它才能保证后面「提示 / 低置信」永远作用在**真实存在的目标**上；
+「无理由」放在提示之后，是为了让「被护栏提示过的条」仍然要求模型给出理由
+（提示不是给模型免费放行的理由）。
 
 **低置信不是丢弃**：`confidence < 0.70` 照常落库，只打
 `guard_note='MATCH_LOW_CONFIDENCE'` 标记「待人工确认」，**不自动写标签**
@@ -21,11 +21,14 @@
 **只有 `match != "null"` 时才要求它**；`null` 时忽略。
 （登记在 `tasks.md` §6 偏差。）
 
-**改判时目标怎么来**：模型判 `null` 时不带目标，但约束词护栏要求
-「参数 / 阈值类一律 changed」。此时取**过滤后候选清单里的第一条**
-（按 `(target_type, target_id)` 确定性排序），并把 `impact_level`
-从 `none` 抬到 `low`（参数 / 阈值类改动属于低风险变更，plan §3.1）。
-候选清单为空则不硬造目标——按越界丢弃。
+**约束词护栏：从「改判」降级为「仅提示」**（15.5 hotfix，见
+`GUARD_CONSTRAINT_HINT` 的注释）：护栏的**意图**是对的（12.10 期为了
+解决「参数 / 阈值类改动被模型误判为 null」），但**无条件改判越权了**——
+模型已看过候选清单、语义判定为 null（全新功能）也被无视。
+现在 **`category` 完全由模型决定**，护栏只在 `guard_note` 里留一条提示，
+建议人工确认。**代价**：「真的只是规则改动、却被模型误判为 null」这类
+漏判不再被护栏兜住——但那本来就该由**人工确认**兜（模型判 null 时
+实体进 Tab ②，用户在草稿队列里能直接看到并处理）。
 """
 
 from __future__ import annotations
@@ -94,7 +97,46 @@ MATCH_CANDIDATE_ENTRY = "MATCH_CANDIDATE_ENTRY"
 MATCH_BAD_OUTPUT = "MATCH_BAD_OUTPUT"
 
 # 护栏留痕（写 `incremental_match_results.guard_note`）
+#
+# **历史码（15.5 hotfix 前写的行里还有它）**：`forced_modify_by_constraint_keyword`
+# 是**改判**留痕——护栏当时把 `match=null` 强改成 `changed` 留下的痕迹。
+# **新代码不再写这个码**（约束词已降级为仅提示，见 `GUARD_CONSTRAINT_HINT`）。
+#
+# **为什么保留常量而不是删掉**：库里**已有**的历史行带着这个码
+# （前端要能把它渲染成「护栏改判」而不是裸码）。删掉常量会让
+# 「这个码从哪来」失去出处。**它不再被写入**。
 GUARD_FORCED_MODIFY = "forced_modify_by_constraint_keyword"
+
+# ---------------------------------------------------------------- 约束词提示（15.5 hotfix）
+#
+# **15.5 收尾前的真 bug**：约束词护栏**无条件改判**——不管模型判了什么，
+# 只要实体名 / 描述命中约束词就强制改成 `category='changed'`。
+#
+# **后果（真实文档上复现）**：全新功能「文件分享」（链接有效期 7 天、
+# 访问上限 20 次）被模型判 `null`（新增，理由写得完全正确），
+# 却被护栏改判成「变更」，还匹配到了不相干的基线
+# 「功能点 · 拖动本地文件到网盘窗口」。
+#
+# **为什么不能靠词表区分**：同一个词在两种语境里含义完全不同——
+# - 「登录失败**次数**从 5 改成 10」→ 已有功能的**规则改动**（该 modify）；
+# - 「文件分享链接**有效期** 7 天」→ **新功能的属性**（该 null）。
+# 词表看不出这个差别，改判就是**越权**。
+#
+# **为什么「仅提示」比「加前置条件」更对**：加前置条件（只在
+# `match != "null"` 时改判）仍会留下「模型判 null 就一定是新增」的
+# 假设——但模型判 null 也可能是**漏判**（真的只是规则改动）。
+# 而**改判后用户无法纠正**：主表的 `changed` 行没法改成 `new`
+# （那比「模型判错」更严重——用户被锁死在错误结论里）。
+#
+# **降级为仅提示**：`category` 完全由模型决定（null → new，
+# modify → changed，depend → affected），护栏只在 `guard_note` 里
+# 留一条提示，**建议人工确认**。
+#
+# **提示码的命名**：`constraint_keyword_hint`（不是 `forced_modify_*`）——
+# 「forced_modify」这个词已经**不成立**了（不再强制改判），
+# 留着旧码会让前端把「仅提示」渲染成「护栏改判」。
+GUARD_CONSTRAINT_HINT = "constraint_keyword_hint"
+
 
 
 # ---------------------------------------------------------------- 数据结构
@@ -319,13 +361,6 @@ def _resolve_target(
     return None
 
 
-def _forced_target(candidates: Sequence[MatchCandidate]) -> MatchCandidate | None:
-    """约束词改判时用的兜底目标：过滤后清单的第一条（确定性排序）。"""
-    if not candidates:
-        return None
-    return sorted(candidates, key=lambda item: (item.target_type, item.target_id))[0]
-
-
 def _merge_note(note: str | None, extra: str) -> str:
     return extra if not note else f"{note};{extra}"
 
@@ -389,23 +424,21 @@ def evaluate_entity(
             target_id=resolved[1] if resolved else None,
         )
 
-    # ③ 规则改判：参数 / 阈值 / 次数类实体不许判「新增」
-    if category == "new" and (
-        has_constraint_keyword(entity.name) or has_constraint_keyword(entity.excerpt)
-    ):
-        fallback = _forced_target(candidates)
-        if fallback is None:
-            return _discard(
-                entity,
-                MATCH_TARGET_OUT_OF_CANDIDATES,
-                "约束词实体强制改判为变更，但候选清单为空，无法确定目标",
-            )
-        category = "changed"
-        resolved = (fallback.target_type, fallback.target_id)
-        # 参数 / 阈值类改动属于低风险变更；none 在主表里是「无影响等级」，
-        # 留着它会让一条 changed 行在影响等级列显示 `—`。
-        impact_level = "low" if impact_level == "none" else impact_level
-        guard_note = GUARD_FORCED_MODIFY
+    # ③ 约束词**仅提示**（15.5 hotfix）：**不改判 category**
+    #
+    # **护栏的意图是对的**（12.10 期为了解决「参数 / 阈值类改动被模型
+    # 误判为 null」），但**实现越权了**：无条件改判 → 模型已看过候选清单、
+    # 语义判定为 null（全新功能）也被无视。
+    #
+    # **现在的口径**：`category` 完全由模型决定；约束词命中**只留提示**，
+    # 建议人工确认。**理由**（两条）：
+    # 1. **词表太粗糙**——同一个词在「已有功能的规则改动」与「新功能的属性」
+    #    两种语境里含义不同，靠词表区分不了；
+    # 2. **改判后用户无法纠正**——主表的 changed 行没法改成 new，
+    #    那比「模型判错」更严重。
+    if has_constraint_keyword(entity.name) or has_constraint_keyword(entity.excerpt):
+        # **不改判**：只追加一条提示留痕（`;` 连接，与低置信留痕同一套口径）。
+        guard_note = _merge_note(guard_note, GUARD_CONSTRAINT_HINT)
 
     # ④ 无理由不接受
     if not reasons:
@@ -561,6 +594,7 @@ def run_match(
 
 __all__ = [
     "ALLOWED_IMPACT_LEVELS",
+    "GUARD_CONSTRAINT_HINT",
     "GUARD_FORCED_MODIFY",
     "LOW_CONFIDENCE_THRESHOLD",
     "MATCH_BAD_OUTPUT",

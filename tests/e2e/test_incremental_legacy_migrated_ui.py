@@ -229,6 +229,39 @@ def _changed_rows(api, project_id: int) -> list[dict]:
         session.close()
 
 
+def _hinted_rows(api, project_id: int) -> list[dict]:
+    """该项目下**带约束词提示留痕**的结果行（15.5 hotfix 的 oracle）。
+
+    **查库而不是看页面**：提示留痕只在 Tooltip / 详情抽屉里，
+    主表只显示一个 Tag（「护栏提示」）——断言留痕原文必须查库。
+    """
+    from sqlalchemy import text
+
+    from tests.e2e.support import _session
+
+    session = _session()
+    try:
+        rows = session.execute(
+            text(
+                "SELECT r.entity_name, r.category, r.guard_note"
+                " FROM incremental_match_results r"
+                " JOIN incremental_analyses a ON a.id = r.analysis_id"
+                " JOIN prompt_templates t ON t.id = a.template_id"
+                " JOIN projects p ON p.id = a.project_id"
+                " WHERE p.id = :pid AND t.name = '增量分析·匹配助手·防呆'"
+                " AND r.status = 'active'"
+                " AND r.guard_note LIKE '%constraint_keyword_hint%'"
+            ),
+            {"pid": project_id},
+        ).all()
+        return [
+            {"entity_name": row[0], "category": row[1], "guard_note": row[2]}
+            for row in rows
+        ]
+    finally:
+        session.close()
+
+
 def _prepare(api, make_user, prefix: str = "legacy") -> dict:
     """造一个带文档 / 快照 / 分析记录 / 匹配结果行的项目。"""
     project = api.create_project(_name(prefix))
@@ -368,15 +401,20 @@ def test_ac_286_289_incident_scenario_ui(
     | 类别 | 期望 | 依据 |
     |---|---|---|
     | `affected`（受影响） | **0 条** | 模型默认判「新增」，「受影响」只能来自 `match="depend"`——Mock 不产出 |
-    | `changed`（变更） | **仅限约束词强制改判** | AC-378 的 L2 护栏：命中「次数/上限/时长/阈值/有效期/频率/重试/超时/锁定」的实体**强制改判**为 `changed` |
+    | `changed`（变更） | **0 条** | **15.5 hotfix 后**：约束词护栏**只提示不改判**，Mock 默认 `match="null"` → 全是新增 |
     | `new`（新增） | 其余全部 | Mock 默认 `match="null"` |
 
-    **为什么「变更」不能断言 0 条**：护栏**主动**把约束词实体改成「变更」，
-    这是 AC-378 要求的正确行为（阈值类改动不许当新增）。
-    断言「0 条变更」会把**正确实现判成失败**——本用例第一版就踩了这个坑
-    （文档里写了「连续 5 次…锁定」，命中约束词「次数」「锁定」→ 被改判为 changed）。
-    故 oracle 精确到「**affected 为 0**」+「**changed 的每一行都必须带
-    强制改判留痕**」——既守住事故本身，又不误伤正确行为。
+    **15.5 hotfix 的口径变更**（2026-12-16）：原先这条 oracle 要求
+    「changed 条数 > 0 且每条带强制改判留痕」——那是**改判**时代的契约。
+    现在护栏**只提示不改判**，Mock 默认判 null → **changed 恒为 0 条**。
+    **「changed = 0」正是 hotfix 要的结果**：约束词实体（「连续 5 次…锁定」）
+    不再被强改成「变更」。
+
+    **新的 oracle**（守住 hotfix 的两条）：
+    ① `affected` 恒为 0（**原事故本身**，不变）；
+    ② 约束词实体**落在 `new` 里**（不是 changed），且**带提示留痕**
+    （`constraint_keyword_hint`）——**提示必须在**（否则用户看不到
+    「这条含约束词，建议人工确认」）。
     """
     ctx = _prepare(api, make_user, "legacy-incident")
     project_id = ctx["project"]["id"]
@@ -410,29 +448,34 @@ def test_ac_286_289_incident_scenario_ui(
     )
     print("[断言] 核心 oracle：无关章节 → 受影响 0 条")
 
-    # ---- 核心 oracle ②：出现「变更」时，每一条都**必须带强制改判留痕** ----
+    # ---- 核心 oracle ②：约束词实体**不得**被改成「变更」（15.5 hotfix）----
     #
-    # **这一条才是真正的防线**：护栏失效时，模型说「变更」就落「变更」，
-    # 而留痕是「护栏改判」的**唯一可观测证据**——没有留痕 = 不是护栏改的
-    # = 模型自己认的亲戚 = 事故复现。
+    # **这一条才是 hotfix 的防线**：护栏若还在改判，这条就会红。
+    # Mock 默认 `match="null"` → 全部新增；文档里的「连续 5 次…锁定」
+    # 命中约束词「次数」「锁定」——**当年就是它被强改成 changed 的**。
     #
-    # **必须同时断言「变更条数 > 0」**：文档里放了约束词实体
-    # （「连续 5 次…锁定」命中约束词「次数」「锁定」），
-    # 护栏**一定**会把它改判成「变更」。若条数为 0，说明护栏整条没生效
-    # ——后面的「每条都有留痕」就成了 **0 → 0 的假断言**（12.9 期 T242 踩过）。
+    # **断言「changed = 0」而不是「changed 有留痕」**：hotfix 之后
+    # 护栏不再改判，所以 changed 恒为 0；断言「有留痕」会要求
+    # 改判**继续存在**——那正是我们要去掉的东西。
     changed_rows = _changed_rows(api, project_id)
-    assert len(changed_rows) > 0, (
-        "约束词实体（连续 5 次…锁定）必须被护栏改判为「变更」，"
-        "实测 0 条——护栏没生效，下面的留痕断言会变成 0 → 0 的假断言"
+    assert len(changed_rows) == 0, (
+        "约束词实体（连续 5 次…锁定）**不该**被护栏改判为「变更」"
+        f"（15.5 hotfix：护栏只提示不改判），实测 {len(changed_rows)} 条："
+        f"{[row['entity_name'] for row in changed_rows]}"
     )
-    for row in changed_rows:
-        assert "forced_modify_by_constraint_keyword" in (row["guard_note"] or ""), (
-            f"「{row['entity_name']}」被判为变更却没有强制改判留痕——"
-            f"这是模型自己认的亲戚（事故形态），guard_note={row['guard_note']!r}"
-        )
+
+    # ---- 核心 oracle ③：约束词实体落在「新增」里，**且带提示留痕**----
+    #
+    # **提示必须在**：否则用户看不到「这条含约束词，建议人工确认」——
+    # hotfix 的价值就在这个提示上（不改判，但**让人知道该看哪里**）。
+    hinted_rows = _hinted_rows(api, project_id)
+    assert len(hinted_rows) > 0, (
+        "约束词实体必须带 constraint_keyword_hint 提示留痕——"
+        "实测 0 条（护栏整条没生效，下面的断言就成了 0 → 0 的假断言）"
+    )
     print(
-        f"[断言] 核心 oracle：{len(changed_rows)} 条「变更」全部带强制改判留痕"
-        "（护栏在工作，不是模型乱认）"
+        f"[断言] 核心 oracle：changed 0 条（护栏不再改判）· "
+        f"{len(hinted_rows)} 条带约束词提示留痕"
     )
 
     # ---- 丢弃明细：说明「没匹配上」有留痕，不是静默为空 ----

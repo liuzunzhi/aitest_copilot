@@ -485,7 +485,7 @@ def test_ac_397_drawer_four_sections_ui(
 
     summary = wide_admin_page.get_by_test_id("match-trace-section-summary")
     expect(summary).to_contain_text("密码错误次数的阈值由 3 次调整为 5 次")
-    expect(summary).to_contain_text("无护栏改判 / 剔除留痕")
+    expect(summary).to_contain_text("无护栏留痕")
     expect(wide_admin_page.get_by_test_id("match-trace-hunk-0")).to_be_visible()
 
     # ④ 段：可读章节名链（不是裸 id）

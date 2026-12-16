@@ -302,7 +302,7 @@ export default function MatchTraceDrawer({
                 <Typography.Text type="secondary">模型没有给出理由</Typography.Text>
               )}
 
-              <Typography.Title level={5}>护栏改判 / 剔除留痕</Typography.Title>
+              <Typography.Title level={5}>护栏留痕（改判 / 提示 / 剔除）</Typography.Title>
               {guardNotes.length ? (
                 guardNotes.map((note) => (
                   <Typography.Paragraph
@@ -323,7 +323,7 @@ export default function MatchTraceDrawer({
                   </Typography.Paragraph>
                 ))
               ) : (
-                <Typography.Text type="secondary">无护栏改判 / 剔除留痕</Typography.Text>
+                <Typography.Text type="secondary">无护栏留痕</Typography.Text>
               )}
             </div>
 

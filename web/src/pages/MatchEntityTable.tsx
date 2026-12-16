@@ -9,6 +9,7 @@ import {
   MATCH_IMPACT_ORDER,
   batchTraceLabel,
   collapseReason,
+  guardNoteSource,
   matchedTargetLabel,
 } from './matchMeta'
 import type { MatchTableRow } from './matchMeta'
@@ -253,14 +254,34 @@ export default function MatchEntityTable({
       title: '来源',
       key: 'source',
       width: 100,
-      render: (_: unknown, row) =>
-        row.guard_note ? (
-          <Tooltip title={row.guard_note}>
-            <Tag color="purple">护栏改判</Tag>
-          </Tooltip>
-        ) : (
-          <Tag color="default">模型判定</Tag>
-        ),
+      // **四种来源要分开说**（15.5 hotfix）：
+      // 留痕**不等于**改判——把「提示 / 低置信」也标成「护栏改判」，
+      // 用户会以为模型判的结论被程序动过。
+      render: (_: unknown, row) => {
+        const source = guardNoteSource(row.guard_note)
+        if (source === 'forced') {
+          return (
+            <Tooltip title={row.guard_note}>
+              <Tag color="purple">护栏改判</Tag>
+            </Tooltip>
+          )
+        }
+        if (source === 'hint') {
+          return (
+            <Tooltip title={row.guard_note}>
+              <Tag color="orange">护栏提示</Tag>
+            </Tooltip>
+          )
+        }
+        if (source === 'lowconf') {
+          return (
+            <Tooltip title={row.guard_note}>
+              <Tag color="warning">待人工确认</Tag>
+            </Tooltip>
+          )
+        }
+        return <Tag color="default">模型判定</Tag>
+      },
     },
     // ---- 累加视图专属两列（批次视图不渲染）----
     ...(readOnly
