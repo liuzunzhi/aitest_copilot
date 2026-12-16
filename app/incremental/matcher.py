@@ -31,13 +31,10 @@
 from __future__ import annotations
 
 import logging
-import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any
-
-from sqlalchemy.orm import Session
 
 from app.baselines import constants as baselines_constants
 from app.incremental.match_prompt import (
@@ -47,7 +44,6 @@ from app.incremental.match_prompt import (
     has_constraint_keyword,
     is_ops_side_text,
 )
-from app.llm import run_log
 from app.llm.json_utils import parse_llm_json
 from app.llm.schemas import LLMRequest
 
@@ -55,6 +51,9 @@ logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------- 常量
 # 运行留痕的 task_type（迁移 0037 已把该值加进 `llm_run_logs` 的 CHECK）
+#
+# **15.5 期 T256.1**：留痕的**写入点**上移到 `service.execute_match_run`，
+# 但**常量留在这里**——`service.py` 反向引用它，避免两处各写一个字面量。
 MATCH_RUN_LOG_TASK_TYPE = "incremental_match"
 
 # 单次分析的最大实体数（spec §3.6）：超限截断 + `stats.match_entity_truncated`
@@ -485,23 +484,26 @@ def run_match(
     candidates: Sequence[MatchCandidate],
     system_prompt: str,
     user_prompt: str,
-    session: Session | None = None,
-    project_id: int | None = None,
-    analysis_id: int | None = None,
-    template_id: int | None = None,
-    template_version: int | None = None,
     progress_callback: Callable[[int, int], None] | None = None,
 ) -> MatchRunResult:
     """逐实体调用模型并汇总结果（**不写结果表**——落库归 T236 的服务层）。
 
     - 单实体调用失败 / 输出坏掉 → 只丢该条，其余继续（plan §5.3）；
-    - 传了 `session` 时写一条 `task_type='incremental_match'` 的运行留痕
-      （只 add + flush，事务边界归调用方）；
     - `progress_callback(done, total)` 每处理完一个实体回调一次（T236 接进度）。
-    """
-    started_at = time.monotonic()
-    calls_before = run_log.call_count(provider)
 
+    **15.5 期 T256.1 · P0-3 修正：不写留痕**。
+
+    留痕（原 `session` / `project_id` / `analysis_id` / `template_id` /
+    `template_version` 五个参数）**上移到 `execute_match_run`**——
+    语义补全（T256.2）发生在本函数**返回之后**，留痕若还在这里写，
+    那次补全调用就**进不了 `call_count`**。
+
+    「跑前记基线、跑完相减」的口径也一并上移：差值天然含
+    「匹配 N 次 + 补全 1 次」。
+
+    **L2 词表与判定顺序零改动**（本期红线 R3）——本函数只改**签名**，
+    `evaluate_entity` 与三张词表一个字节都没动。
+    """
     all_entities = list(entities)
     trimmed = all_entities[:MAX_ENTITIES]
     truncated = len(all_entities) > MAX_ENTITIES
@@ -553,20 +555,7 @@ def run_match(
         truncated=truncated,
     )
 
-    if session is not None:
-        run_log.record_run(
-            session,
-            task_type=MATCH_RUN_LOG_TASK_TYPE,
-            provider=provider,
-            calls=max(0, run_log.call_count(provider) - calls_before),
-            started_at=started_at,
-            status="succeeded",
-            project_id=project_id,
-            analysis_id=analysis_id,
-            template_id=template_id,
-            template_version=template_version,
-        )
-
+    # **15.5 期 T256.1**：留痕已上移到 `execute_match_run`（见函数 docstring）。
     return MatchRunResult(outcomes=outcomes, discarded=discarded, stats=stats)
 
 

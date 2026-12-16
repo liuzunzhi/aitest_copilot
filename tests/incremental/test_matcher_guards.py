@@ -696,7 +696,19 @@ def test_run_match_stats_counts_categories():
     assert result.stats["match_discarded_count"] == 0
 
 
-def test_run_match_writes_run_log(db):
+def test_run_match_does_not_write_run_log(db):
+    """**15.5 期 T256.1 · P0-3 修正**：`run_match` **不再**写留痕。
+
+    留痕从 `run_match` **上移到 `execute_match_run`**——因为语义补全
+    （T256.2）发生在 `run_match` **返回之后**，留痕若还在 `run_match` 里写，
+    那次补全调用就**进不了 `call_count`**（差值天然含「匹配 N 次 + 补全 1 次」）。
+
+    **spec §7.1 #3 登记的测试改写**：本用例由
+    `test_run_match_writes_run_log` 改名而来——语义从「写了留痕」
+    翻转为「**不写**留痕」。配套的新用例
+    `test_execute_match_run_writes_run_log`（在 `test_match_semantic.py`）
+    断言「`execute_match_run` 在补全之后写**一条**留痕」。
+    """
     provider = MockProvider()
     run_match(
         provider=provider,
@@ -704,18 +716,13 @@ def test_run_match_writes_run_log(db):
         candidates=CANDIDATES,
         system_prompt="[MATCH_SYSTEM] 你是测试基线匹配助手。",
         user_prompt="[MATCH_USER] 请判断。",
-        session=db,
-        project_id=None,
     )
 
     row = db.scalar(
         select(LLMRunLog).where(LLMRunLog.task_type == MATCH_RUN_LOG_TASK_TYPE)
     )
 
-    assert row is not None
-    assert MATCH_RUN_LOG_TASK_TYPE == "incremental_match"
-    assert row.call_count == 1
-    assert row.status == "succeeded"
+    assert row is None, "run_match 不该再写留痕（留痕上移到 execute_match_run）"
 
 
 def test_run_match_progress_callback_reports_each_entity():

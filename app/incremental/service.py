@@ -2603,6 +2603,13 @@ def execute_match_run(
     template = _load_match_template(session)
     upstream_config = match_config.load_upstream_config(session)
 
+    # **15.5 期 T256.1 · P0-3 修正**：留痕的「跑前基线」在这里取。
+    # 留痕从 `run_match` 上移到本函数——语义补全（T256.2）发生在
+    # `run_match` **返回之后**，留痕若还在 `run_match` 里写，
+    # 那次补全调用就**进不了 `call_count`**。
+    calls_before = run_log.call_count(provider)
+    started_at = time.monotonic()
+
     scope = match_scope.expand_scope(
         session,
         target_graph_snapshot_id=analysis.target_graph_snapshot_id,
@@ -2650,11 +2657,6 @@ def execute_match_run(
             candidates=candidates,
             system_prompt=template.system_prompt,
             user_prompt=template.user_prompt,
-            session=session,
-            project_id=analysis.project_id,
-            analysis_id=analysis.id,
-            template_id=template.id,
-            template_version=template.version_no,
             progress_callback=_on_progress,
         )
 
@@ -2739,6 +2741,28 @@ def execute_match_run(
         stats["match_cleaned_count"] = dict(cleaned_counts)
         analysis.stats = stats
         session.flush()
+
+        # **15.5 期 T256.1 · P0-3 修正**：留痕在**这里**写——
+        # 在「匹配 + 语义补全」**全部完成之后**，写**一条**。
+        #
+        # **为什么不在 `run_match` 里写**：语义补全（T256.2）发生在
+        # `run_match` **返回之后**，留痕若在 `run_match` 里写，
+        # 那次补全调用就**进不了 `call_count`**。
+        # 「跑前记基线、跑完相减」的差值天然含「匹配 N 次 + 补全 1 次」。
+        #
+        # **只 add + flush**，事务边界归调用方（与既有留痕口径一致）。
+        run_log.record_run(
+            session,
+            task_type=matcher.MATCH_RUN_LOG_TASK_TYPE,
+            provider=provider,
+            calls=max(0, run_log.call_count(provider) - calls_before),
+            started_at=started_at,
+            status="succeeded",
+            project_id=analysis.project_id,
+            analysis_id=analysis.id,
+            template_id=template.id,
+            template_version=template.version_no,
+        )
     except AppError as exc:
         _finish_match_progress(
             progress_task_id,
