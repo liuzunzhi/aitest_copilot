@@ -528,7 +528,7 @@ service.py → 校验 label_type ∈ (changed, affected)  → 400 INVALID_IMPACT
 |---|---|
 | 把上游钳制从 `1~2` 改成 `1~5` | `test_..._upstream_hops_clamped_to_two` |
 | 把降级阈值从 2000 改成 999999 | `test_..._long_text_degrades_to_paragraph_compare` |
-| 把 L2 护栏的「约束词强制 modify」去掉 | `test_..._constraint_entity_forced_to_changed` |
+| 把 L2 护栏的「约束词强制 modify」去掉 | `test_..._constraint_entity_forced_to_changed` —— ⚠️ **用例已于 15.5 hotfix 改名并反转语义**（`test_..._constraint_entity_is_hinted_not_forced_to_changed`），现行变异是「把「仅提示」改回「改判」」 |
 | 把 L2 护栏的「运维词剔除候选」去掉 | `test_..._ops_candidate_removed` |
 | 把 L2 护栏的「入口类降权剔除」去掉 | `test_..._entry_candidate_downgraded` |
 | 把「越界丢弃」去掉 | `test_..._out_of_candidate_is_discarded` |

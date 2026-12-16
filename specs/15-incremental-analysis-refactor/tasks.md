@@ -293,11 +293,11 @@
 **实现要点**：
 - 逐实体调用模型（复用 `get_provider` / `parse_llm_json` / `record_run`）；
 - 解析输出契约 `{match, has_history, impact_level, confidence, reasons}`；
-- **L2 护栏判定顺序固定**：`越界 → 自相矛盾 → 规则改判 → 无理由 → 低置信标记`；
+- **L2 护栏判定顺序固定**：`越界 → 自相矛盾 → 规则改判 → 无理由 → 低置信标记` —— ⚠️ **15.5 hotfix 后第三道改为「约束词提示」**（现行：`越界 → 自相矛盾 → 约束词提示 → 无理由 → 低置信标记`），**其余四道不变**；
 - 三分类：`modify→changed` / `depend→affected` / `null→new`；
 - **词表定义在 `match_prompt.py`**（与护栏**同源**——两份各自维护必然漂移），护栏从那里 import；
 - 丢弃码（**不是 HTTP 错误码**，不进 `errors.py`）：`MATCH_TARGET_OUT_OF_CANDIDATES` / `MATCH_CONTRADICTORY` / `MATCH_NO_REASON` / `MATCH_LOW_CONFIDENCE`；
-- `guard_note` 记录改判 / 剔除留痕（如 `forced_modify_by_constraint_keyword`）；
+- `guard_note` 记录改判 / 剔除留痕（如 `forced_modify_by_constraint_keyword`）—— ⚠️ **15.5 hotfix 后约束词这一路写的是提示码 `constraint_keyword_hint`（仅提示、不改判）**，旧码只留在**历史行**里；
 - 复用 06 期 `get_provider` / `parse_llm_json` / `record_run` 基础设施，**不修改 `app/llm/` 既有行为**；
 - 实体数上限 **100**，超限截断 + `stats.match_entity_truncated`；
 - **留痕用 `task_type='incremental_match'`**（T230 已扩 CHECK）；
@@ -311,11 +311,11 @@
 **实跑核对点**：
 - **AC-372 / AC-373 / AC-374**：`modify` / `depend` / `null` 三类落库正确；
 - **AC-375 / AC-376 / AC-377**：越界 / 无理由 / 自相矛盾三条各自丢弃；
-- **AC-378**：约束词实体被**强制改判**为 `changed`（不是 `new`），`guard_note` 有值；
+- **AC-378**：约束词实体被**强制改判**为 `changed`（不是 `new`），`guard_note` 有值 —— ⚠️ **15.5 hotfix 后此项口径已变**：约束词实体**保持模型判定**（判 `null` 仍 `new`），`guard_note` 留**提示码** `constraint_keyword_hint`（仅提示、不改判）；
 - **AC-379**：运维侧候选被剔除；
 - **AC-380**：入口类候选被降权剔除；
 - **丢弃类断言按 §3.8 铁律写**（① 该丢的确实丢了 ② 丢的是那条 ③ 不该丢的没丢）；
-- **变异测试**（必做，5 处）：去掉约束词强制 modify / 去掉运维词剔除 / 去掉入口类降权 / 去掉越界丢弃 / 去掉无理由丢弃 —— 每处**必须变红**；恢复后转绿；
+- **变异测试**（必做，5 处）：去掉约束词强制 modify / 去掉运维词剔除 / 去掉入口类降权 / 去掉越界丢弃 / 去掉无理由丢弃 —— 每处**必须变红**；恢复后转绿 —— ⚠️ **第一处的变异方向已于 15.5 hotfix 反转**：现行是「把「仅提示」**改回**「改判」」（见 `var/mutation_hotfix.py`，三处变异先红后绿）；
 - **判据解耦**：断言里出现丢弃码常量时，**同时断言字面量**（`assert CODE == "MATCH_NO_REASON"`），避免"改常量也全绿"的假绿。
 
 **红线自检**：R17（`errors.py` 未动）、R13。
@@ -1124,6 +1124,11 @@ T230（迁移 0037 + 扩 CHECK + 播种模板）
 > **T240 起，每行必须含「前台」部分**（§1.3 三层）：① e2e 用例结果 ② 一次性截图核对
 > （路径 + 逐张看过的结论）③ 红线专项（R11 / R13 / R14 等）的实测值。
 > 只写「e2e 通过」不算——**必须写清截图落哪、看了哪几处、看到了什么**。
+>
+> ⚠️ **本表是历史记录，不回改**——T234 那行的「AC-378 强制改判」是**当时**的
+> 实跑结果，**已被 15.5 hotfix 推翻**（约束词护栏降级为「仅提示」）。
+> **现行口径见 spec.md §3.2.2 与 15.5 期 tasks.md §6「15.5 hotfix」。**
+> 历史记录照旧保留——**它证明的是「当时确实这么实现、这么验证过」**。
 
 | Task | 命令 | 真实结果 | 日期 |
 |---|---|---|---|
