@@ -316,7 +316,7 @@ def complete_descriptions(*, provider, items: list[SemanticItem], system_prompt:
 |---|---|---|
 | Z1 | `app/incremental/router.py` / `impact_router.py` / `links_router.py` | `git diff --stat` 为空 |
 | Z2 | 4 张旧结果表模型（`incremental_conclusions` / `decisions` / `conflicts` / `labels`） | `git diff app/models/incremental.py` 只含 `context_text` |
-| Z3 | `app/incremental/matcher.py` 的 **L2 词表与判定顺序**（**允许** `run_match` 去掉 5 个留痕参数这一处签名改动） | `git diff -U0 app/incremental/matcher.py` 的改动行**只能**落在 `run_match` 的形参列表与 `record_run` 调用段；`CONSTRAINT_KEYWORDS` / `OPS_SIDE_KEYWORDS` / `ENTRY_KEYWORDS` / `evaluate_entity` 的 diff 必须为空 |
+| Z3 | `app/incremental/matcher.py` 的 **L2 词表与判定顺序**（**允许** `run_match` 去掉 5 个留痕参数这一处签名改动）——**⚠️ 15.5 hotfix 破例**：护栏 ③「约束词强制 modify」**改了 `evaluate_entity` 的行为**（改判 → 仅提示），**三张词表与判定顺序仍零改动** | `git diff -U0 app/incremental/matcher.py` 的改动行**只能**落在 `run_match` 的形参列表与 `record_run` 调用段；`CONSTRAINT_KEYWORDS` / `OPS_SIDE_KEYWORDS` / `ENTRY_KEYWORDS` 的 diff 必须为空；**`evaluate_entity` 的 diff 允许落在护栏 ③ 的行为上**（hotfix 实跑 hunk：`@@ -392,17 +427,15 @@ def evaluate_entity`）——**破例范围严格限定为护栏 ③**，见 tasks.md §6「15.5 hotfix」#1 与 15 期 spec §3.2.2 |
 | Z4 | `app/incremental/apply.py` / `app/baselines/new_drafts.py` 的写路径 | `git diff` 为空 |
 | Z5 | `app/common/errors.py`（零新增错误码） | `git diff` 为空 |
 | Z6 | `app/common/progress.py` | `git diff` 为空 |
