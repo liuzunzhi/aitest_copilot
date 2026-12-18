@@ -1375,14 +1375,22 @@ def clear_label(
     actor: User,
     clear_reason: str | None,
     clear_note: str | None,
+    skip_permission_check: bool = False,
 ) -> BaselineLabel:
     """清除标签。
 
     行不删除：状态置 `cleared` 并记清除人/时间/原因，
     这样「谁在什么时候因为什么清掉了这个标签」可追溯。
+
+    **`skip_permission_check`**（15.6 期 T265 · AC-433）：默认 `False` =
+    **既有行为逐字不变**（仍限项目管理员）。增量分析的「撤销」端点
+    口径是「**成员可写**、访客 403」——与 `_ensure_admin` 冲突，
+    由端点层先判权限、再传 `True` 绕过一次 `_ensure_admin`，
+    **其余逻辑（状态机 / 原因校验 / 依赖测试点标记 / 审计）逐字复用**。
     """
     _ensure_writable_project(session, project_id)
-    _ensure_admin(session, project_id=project_id, actor=actor)
+    if not skip_permission_check:
+        _ensure_admin(session, project_id=project_id, actor=actor)
 
     if not clear_reason:
         raise ClearReasonRequired("请选择清除原因")

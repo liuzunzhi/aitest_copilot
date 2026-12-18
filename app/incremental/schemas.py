@@ -51,6 +51,7 @@ __all__ = [
     "MatchEntityOut",
     "MatchProgressLogOut",
     "MatchProgressOut",
+    "MatchRevokeOut",
     "MatchScopeRunIn",
     "MatchScopeRunOut",
     "MatchScopeTreeOut",
@@ -780,6 +781,24 @@ class MatchEntityDetailOut(MatchEntityOut):
     raw_context: str = ""
     ai_description: str = ""
     ai_status: str = "skipped"
+
+
+class MatchRevokeOut(BaseModel):
+    """【撤销】单条匹配结果的结果（15.6 期 T265 · AC-433）。
+
+    **为什么响应这么小**：撤销后前端要做的只是**刷新主表**（该行会消失），
+    **不渲染标签对象**——响应形状与 `apply` 的 `ImpactReviewOut` 同款极简。
+
+    | 字段 | 含义 |
+    |---|---|
+    | `revoked` | 恒为 `True`（失败会抛错，不会走到这里） |
+    | `result_id` | 被撤销的匹配结果行 id |
+    | `label_id` | 被清除的基线标签 id（审计与排障用） |
+    """
+
+    revoked: bool
+    result_id: int
+    label_id: int
 
 
 class MatchChapterNodeOut(BaseModel):

@@ -13,6 +13,7 @@
 - `GET  /analyses/{analysis_id}/scope-tree`  章节树（类别聚合 + 扩散徽标）
 - `GET  /analyses/{analysis_id}/run-logs`    模型运行留痕（`llm_run_logs`，只读）
 - `POST /analyses/{analysis_id}/match-results/apply`  **【应用变更】**（成员可写）
+- `POST /analyses/{analysis_id}/match-results/{result_id}/revoke`  **【撤销】**（成员可写）
 
 **既有端点零改动**：本文件是**独立路由文件**，`router.py` 的 10 个端点、
 `impact_router.py` 的 8 个端点、`links_router.py` 的 9 个端点**一个字节都没动**
@@ -20,7 +21,7 @@
 
 **权限口径**：建记录与 `scope-run` 限**项目管理员**（写操作）；
 `scope-progress` / 四个读端点成员可读（含访客，读端点不含写动作）；
-`match-results/apply` 成员可写（访客 403）。
+`match-results/apply` 与 `match-results/{id}/revoke` 成员可写（访客 403）。
 
 **为什么建记录要限管理员**：它会写一条 `incremental_analyses` 行、绑图快照、
 写审计——是写操作。旧链路的 `POST /analyses` 同样限管理员，口径一致。
@@ -53,6 +54,7 @@ from app.incremental.schemas import (
     MatchEntityOut,
     MatchProgressLogOut,
     MatchProgressOut,
+    MatchRevokeOut,
     MatchRunLogPageOut,
     MatchScopeRunIn,
     MatchScopeRunOut,
@@ -465,6 +467,40 @@ def get_match_result(
             result_id=result_id,
         )
     )
+
+
+@router.post(
+    "/analyses/{analysis_id}/match-results/{result_id}/revoke",
+    response_model=MatchRevokeOut,
+)
+def revoke_match_result(
+    project_id: int,
+    analysis_id: int,
+    result_id: int,
+    session: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> MatchRevokeOut:
+    """【撤销】一条匹配结果（15.6 期 T265 · AC-433 ~ AC-438、AC-457）。
+
+    **成员可写、访客 403**（与【应用变更】口径一致）。
+
+    撤销 = 标签失效（`cleared`，原因 `misjudged`）+ 结果行归档（`archived`）。
+    **`category` 不改**（D6：结果行是「模型当时判成什么」的历史事实）。
+
+    **幂等**：再撤一次 → **409 `LABEL_ALREADY_CLEARED`**（不是 200、不是 500）。
+
+    **事务边界**：**先归档结果行 → 再 `clear_label`**，靠 `clear_label`
+    内部那一次 `session.commit()` 把两者一起提交——**不存在「标签清了但行还
+    active」的中间态**（AC-457）。
+    """
+    payload = service.revoke_match_result(
+        session,
+        project_id=project_id,
+        analysis_id=analysis_id,
+        result_id=result_id,
+        actor=user,
+    )
+    return MatchRevokeOut(**payload)
 
 
 @router.get(

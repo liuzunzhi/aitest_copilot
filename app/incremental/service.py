@@ -65,6 +65,7 @@ from app.common.errors import (
     TemplateNotFound,
 )
 from app.baselines import new_drafts as drafts_service
+from app.baselines import service as baseline_service
 from app.common.graph_snapshot import (
     content_hash,
     create_or_reuse,
@@ -3106,6 +3107,128 @@ def apply_match_results(
     return impact_engine.review_entities(
         session, project_id=project_id, analysis=analysis, actor=actor, items=cleaned
     )
+
+
+def revoke_match_result(
+    session: Session,
+    *,
+    project_id: int,
+    analysis_id: int,
+    result_id: int,
+    actor: User,
+) -> dict:
+    """【撤销】一条匹配结果：标签失效 + 结果行归档（15.6 期 T265 · AC-433 ~ AC-438、AC-457）。
+
+    **校验顺序（逐条钉住，顺序错了用户会收到指不到真因的错误码）**：
+
+    1. 项目不存在 → 404；项目归档 → 409；
+    2. 权限：**成员可写、访客 403**（复用 `ensure_match_member_writable`
+       ——与【应用变更】口径一致，不是管理员专属）；
+    3. 分析记录不存在 / 不属于本项目 → 404；
+    4. 结果行不存在 / 不属于本分析 → 404；
+    5. **类别前置校验**（评审修订 P1-5）：`category` 只允许
+       `changed` / `affected`——主表只收这两类，新增类走 Tab ② 的草稿通道，
+       **没有「受影响」映射可撤**。不前置校验的话会一路走到
+       「查不到映射 → 404」，**文案误导用户**（以为映射丢了）；
+    6. 查不到映射行 → 404（该行没有可撤销的「受影响」映射）。
+
+    **③ 先归档结果行 → ④ 再 `clear_label`**（AC-457 · 顺序不可换）：
+    `clear_label` 内部会 `session.commit()`，commit 的**就是调用方传进来的
+    那个 session** → 归档排在它**之前**，两者进**同一个事务**，
+    不存在「标签清了但行还 active」的中间态。
+    归档排在它**之后**就落进下一个事务，中间态真实存在。
+
+    **不改 `category`**（D6）：结果行是「模型当时判成什么」的历史事实，
+    改成 `new` 等于篡改历史。撤销 = 「我不同意这个结论」→
+    标签失效（`cleared`）+ 行归档（`archived`），**事实不变**。
+
+    **映射行保留**（选项 i）：`incremental_labels` 行**不删**——
+    与既有 `settle_round` / `clear_previous` 的口径完全一致（它们也只置标签、
+    不删映射行）。「这一轮曾经产出过这条标签」由映射行回答，
+    「标签是不是还生效」由 `baseline_labels.status` 回答。
+
+    **审计**：写**独立 action** `incremental.match.revoke`（与「评审回写」
+    `incremental.impact.review` 区分）。它在 `clear_label` 的 commit **之后**
+    写（`after_data` 需要 `label.status`），因此**单独提交一次**。
+    残余窗口：这一步失败时**业务状态仍完全正确**（标签已清 + 行已归档），
+    **只丢留痕**。
+    """
+    permissions.ensure_writable_project(session, project_id, action="撤销匹配结果")
+    ensure_match_member_writable(session, project_id=project_id, actor=actor)
+    load_analysis(session, project_id=project_id, analysis_id=analysis_id)
+
+    row = session.scalar(
+        select(IncrementalMatchResult).where(
+            IncrementalMatchResult.id == result_id,
+            IncrementalMatchResult.analysis_id == analysis_id,
+        )
+    )
+    if row is None:
+        raise IncrementalAnalysisNotFound("匹配结果不存在")
+
+    # ⑤ 类别前置校验（评审修订 P1-5）——**必须排在查映射之前**
+    if row.category not in _MATCH_MAIN_TABLE_CATEGORIES:
+        raise IncrementalAnalysisNotFound(
+            "该行是新增类（new），不在主表，无可撤销的『受影响』映射"
+        )
+
+    # ⑥ 查映射行：**只撤与该行 category 一致的标签**
+    #    （`label_type` 与 `row.category` 相同 → 变更撤变更、受影响撤受影响）
+    mapping = session.scalar(
+        select(IncrementalLabel).where(
+            IncrementalLabel.analysis_id == analysis_id,
+            IncrementalLabel.target_type == row.matched_target_type,
+            IncrementalLabel.target_id == row.matched_target_id,
+            IncrementalLabel.label_type == row.category,
+        )
+    )
+    if mapping is None:
+        raise IncrementalAnalysisNotFound("该行没有可撤销的「受影响」映射")
+
+    # ③ **先归档结果行**（不改 category，D6）
+    #    ——**必须排在 ④ 之前**：④ 内部的 commit 会把两者一起提交，
+    #    消除「标签清了但行还 active」的中间态（AC-457）。
+    before = {
+        "category": row.category,
+        "matched_target_type": row.matched_target_type,
+        "matched_target_id": row.matched_target_id,
+        "confidence": float(row.confidence) if row.confidence is not None else None,
+        "reasons": list(row.reasons or []),
+        "guard_note": row.guard_note,
+    }
+    row.status = "archived"
+    session.flush()
+
+    # ④ 走既有 `clear_label`（D5：`misjudged`）
+    #    权限已在 ① 判过（成员可写），传 `skip_permission_check=True`
+    #    绕过 `_ensure_admin`——**其余逻辑逐字复用**（状态机 / 原因校验 /
+    #    依赖测试点标记 / `baseline.label.clear` 审计）。
+    label = baseline_service.clear_label(
+        session,
+        project_id=project_id,
+        label_id=mapping.baseline_label_id,
+        actor=actor,
+        clear_reason="misjudged",
+        clear_note=None,
+        skip_permission_check=True,
+    )
+
+    # ⑤ 独立审计（**在 clear_label 的 commit 之后** → 需要再提交一次）
+    write_audit(
+        session,
+        "incremental.match.revoke",
+        actor_id=actor.id,
+        actor_role=actor.global_role,
+        project_id=project_id,
+        target_type="incremental_match_result",
+        target_id=row.id,
+        before_data=before,
+        after_data={"label_status": label.status, "result_status": row.status},
+        reason="misjudged",
+    )
+    session.flush()
+    session.commit()
+    return {"revoked": True, "result_id": row.id, "label_id": label.id}
 
 
 def _draft_description(row: IncrementalMatchResult) -> str | None:
