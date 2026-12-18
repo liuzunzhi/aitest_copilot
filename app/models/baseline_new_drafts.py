@@ -129,6 +129,11 @@ class BaselineNewDraft(Base):
         nullable=True,
         comment="功能草稿的归属模块名（15 期 T246；为空=留给用户填；采纳时同名复用，否则自动新建）",
     )
+    module_name_source: Mapped[str | None] = mapped_column(
+        String(16),
+        nullable=True,
+        comment="所属模块名的来源：ai_suggested（模型推导）/ confirmed（用户采纳时确认）；为空=未填",
+    )
     label_type: Mapped[str] = mapped_column(
         String(16),
         nullable=False,

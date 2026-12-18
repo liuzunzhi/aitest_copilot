@@ -327,7 +327,11 @@ def test_ac_429_downgrade_upgrade_round_trip(migration_0040):
         current = connection.execute(
             text("SELECT version_num FROM alembic_version")
         ).scalar()
-    assert current == "0040", f"库里 head 是 {current}，本用例假定 0040 已应用"
+    # **用「不低于」口径**（`tests/common/migration_head.py` 的统一约定）：
+    # 本用例要断言的是「`0040` 已应用」，**不是**「全局 head 恰好是 0040」。
+    # 写死等值 = 每加一期迁移就要手改这里（15.6 期加 `0041` 时它就红了）
+    # ——它测的根本不是自己的业务，而是全局迁移指针。
+    assert int(current) >= 40, f"库里 head 是 {current}，本用例假定 0040 已应用"
 
     down = _alembic("downgrade", "0039")
     assert down.returncode == 0, f"downgrade 失败：{down.stdout}\n{down.stderr}"

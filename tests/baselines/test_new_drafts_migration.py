@@ -1,6 +1,6 @@
 """迁移 `0033` 的数据库层断言（13 期 T188 · `baseline_new_drafts`）。
 
-覆盖：表真的建出来了；25 列的列名集合与 spec §4.1 一致；
+覆盖：表真的建出来了；26 列的列名集合与 spec §4.1 一致；
 4 个 CHECK 分别拒绝非法值（MySQL 3819）；`status` 默认 `'pending'`、
 `label_type` 默认 `'new'`；4 个索引都在；`analysis_id` 外键带 CASCADE。
 
@@ -12,6 +12,9 @@
 
 **15.5 期 T253 又改了列数**：新增 `source_match_result_id`（迁移 0039），
 24 列 → 25 列。
+
+**15.6 期 T268 再改了列数**：新增 `module_name_source`（迁移 0041），
+25 列 → 26 列。
 """
 
 import uuid
@@ -51,6 +54,8 @@ EXPECTED_COLUMNS = {
     "suspected_target_id",
     # 15.5 期 T253：草稿回指产生它的匹配结果行（不建外键）
     "source_match_result_id",
+    # 15.6 期 T268：所属模块名的来源（ai_suggested / confirmed / NULL）
+    "module_name_source",
     "source",
     "status",
     "adopted_entity_type",
@@ -107,16 +112,17 @@ def test_ac_301_table_exists(engine: Engine):
     assert TABLE in names
 
 
-def test_ac_301_table_has_exactly_25_columns(engine: Engine):
-    """表结构与 spec §4.1 的字段表**逐列一致**（25 列）。
+def test_ac_301_table_has_exactly_26_columns(engine: Engine):
+    """表结构与 spec §4.1 的字段表**逐列一致**（26 列）。
 
     用「列名集合相等」而不是「列数相等」——
     集合相等能同时锁住「不多不少」和「没有拼错名字」。
 
     **这里保持严格相等是对的**（与「既有表加列」的情形不同）：
     `baseline_new_drafts` 是 13 期**新建**的表，此后只加过 15 期 T246 的
-    `parent_module_name`（迁移 0038）与 15.5 期 T253 的
-    `source_match_result_id`（迁移 0039）两列。
+    `parent_module_name`（迁移 0038）、15.5 期 T253 的
+    `source_match_result_id`（迁移 0039）与 **15.6 期 T268** 的
+    `module_name_source`（迁移 0041）三列。
     如果将来给它加列，这条断言转红正是**想要的效果**——
     提醒人同步更新 spec §4.1 的字段表。
     真正脆弱的是「既有表加列」场景（见
@@ -125,7 +131,7 @@ def test_ac_301_table_has_exactly_25_columns(engine: Engine):
     """
     columns = _columns(engine)
     assert set(columns) == EXPECTED_COLUMNS
-    assert len(EXPECTED_COLUMNS) == 25
+    assert len(EXPECTED_COLUMNS) == 26
 
 
 def test_ac_301_status_defaults_to_pending(engine: Engine):

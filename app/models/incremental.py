@@ -557,12 +557,26 @@ class IncrementalMatchResult(Base):
             name="fk_imatchresults_chapter",
         ),
         # 按**实体**去重，不含 root_chapter_id（详见类 docstring）
+        #
+        # **含 `id`**（15.6 期 T265）：原键是
+        # `(analysis_id, entity_type, entity_name, status)`，而 `status` 只有
+        # `active` / `archived` 两态 → 同一实体的**第二条 archived 行**必然撞键
+        # （撤销端点归档一行时，若该分析此前已有同实体名的 archived 行，
+        # 就会撞 1062）。加上 `id`（自增主键，每行都不同）后
+        # **归档与重跑永不撞键**。
+        #
+        # **为什么不用「再加一列轮次号」**：那要多一列 + 改落库代码；
+        # `id` 已经在表里，加进索引是**零新增 DDL**（只改索引的列清单）。
+        #
+        # **为什么不影响既有查询**：唯一键**不被任何业务查询依赖**
+        # （去重在 `match_context.extract_entities` 里做，靠 `seen` 集合）。
         Index(
             "uk_imatchresults_unique",
             "analysis_id",
             "entity_type",
             "entity_name",
             "status",
+            "id",
             unique=True,
         ),
         Index("idx_imatchresults_category", "analysis_id", "category"),
@@ -652,13 +666,80 @@ class IncrementalMatchResult(Base):
     context_text: Mapped[str | None] = mapped_column(
         MEDIUMTEXT,
         nullable=True,
-        comment="新增类实体的原文上下文（JSON 信封：raw_lines + ai_status；仅 category=new 写，其余为空）",
+        comment="实体的原文上下文（JSON 信封：raw_context / context_lines / ai_description / ai_status / ai_model；所有类别都写，AI 两段仅新增类有值）",
+    )
+    hop_confidence: Mapped[list | None] = mapped_column(
+        JSON,
+        nullable=True,
+        comment="传导链逐跳置信度（[{chapter_id, confidence, direction}]；无扩散时为 NULL）",
+    )
+    hit_line_index: Mapped[int | None] = mapped_column(
+        INTEGER(unsigned=True),
+        nullable=True,
+        comment="命中行在 raw_context 块内的行号（1-based；定位不到为 NULL）",
     )
     status: Mapped[str] = mapped_column(
         String(16),
         nullable=False,
         server_default=text("'active'"),
         comment="结果状态：active 有效 / archived 已归档（行仍在）",
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DATETIME(fsp=3),
+        nullable=False,
+        server_default=text("CURRENT_TIMESTAMP(3)"),
+        comment="创建时间",
+    )
+
+
+class IncrementalMatchCandidate(Base):
+    """匹配候选清单存档（15.6 期 T259/T260 · D1 方案 B「每轮一份」）。
+
+    **为什么单独一张表，而不是把清单塞进结果行**：候选清单是
+    「**这一轮的模型输入**」，不是「某一行的证据」——
+    一轮 100 个实体共用同一份清单（60~80 条）。按行存 = 8000 条
+    **逐字节相同**的副本。落**每轮一份** → 1 份，
+    且「这行到底看到了什么」**可回答**（详情接口按 `analysis_id` 同源 join）。
+
+    | 列 | 语义 |
+    |---|---|
+    | `analysis_id` | 归属分析记录；**唯一索引** → 一轮只能存一份 |
+    | `payload` | 候选清单的 JSON 数组（**存档格式冻结**，见 `match_context.serialize_candidates`） |
+    | `candidate_count` | 本轮候选数（= `payload` 数组长度） |
+
+    **重跑语义**：同一 `analysis_id` 再跑一次会撞唯一索引 →
+    落库前**先删该 `analysis_id` 的旧行**（只删存档行，不是业务数据）。
+    """
+
+    __tablename__ = "incremental_match_candidates"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["analysis_id"],
+            ["incremental_analyses.id"],
+            name="fk_imatchcand_analysis",
+            ondelete="CASCADE",
+        ),
+        # **一轮一份**（D1）：`analysis_id` 唯一索引
+        Index("uk_imatchcand_analysis", "analysis_id", unique=True),
+        Index("idx_imatchcand_count", "candidate_count"),
+        _TABLE_OPTS,
+    )
+
+    id: Mapped[int] = mapped_column(BIGINT(unsigned=True), primary_key=True, autoincrement=True)
+    analysis_id: Mapped[int] = mapped_column(
+        BIGINT(unsigned=True),
+        nullable=False,
+        comment="归属的增量分析记录（分析记录删除时级联删除）",
+    )
+    payload: Mapped[str] = mapped_column(
+        MEDIUMTEXT,
+        nullable=False,
+        comment="候选清单 JSON 数组（存档格式冻结：字段集手写，不随代码漂移）",
+    )
+    candidate_count: Mapped[int] = mapped_column(
+        INTEGER(unsigned=True),
+        nullable=False,
+        comment="本轮候选数（等于 payload 数组长度）",
     )
     created_at: Mapped[datetime] = mapped_column(
         DATETIME(fsp=3),
@@ -682,6 +763,7 @@ __all__ = [
     "IncrementalConflict",
     "IncrementalDecision",
     "IncrementalLabel",
+    "IncrementalMatchCandidate",
     "IncrementalMatchResult",
     "MATCH_RESULT_CATEGORIES",
     "MATCH_RESULT_ENTITY_TYPES",
