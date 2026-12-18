@@ -1,0 +1,713 @@
+# 15.6 期 · 增量分析「精准比对」证据与纠错闭环 · 任务拆分（tasks）
+
+> 配套 `spec.md`（范围与 AC-433 ~ AC-457）、`plan.md`（技术方案）。
+> **执行约定**：引用 `specs/验证约定.md`（不重复展开）。铁律逐条遵守，尤其 §2 DoD、§3.5 全量命令、§3.6 迁移改写、§3.7 / §3.8 校验与丢弃类逻辑、§4 Playwright 约定。
+> **15 条决策点已由用户于 2026-12-17 全部拍板**（spec §3.0.1）——执行期**不再征询**。
+
+---
+
+## 0. 前置条件与基线
+
+| 项 | 值 |
+|---|---|
+| 迁移 head（本期开始前） | **0040** |
+| 本期目标 head | **`0041`**（一条迁移吃三组：D12） |
+| 任务号区间 | **T259 ~ T271 + T261.1**（15.5 期收尾 T258；**T261.1 是 2026-12-18 评审新增的子任务**，见 §6.1） |
+| AC 区间 | **AC-433 ~ AC-457**（15.5 期收尾 AC-432；**AC-457** = 2026-12-17 Review 追加的「撤销同事务」断言） |
+| 后端全量基线 | **2783 passed / 0 failed**（15.5 期收官实跑 2026-12-16，干净库 `aitest_copilot_clean`，串行 11m47s）—— **15.6 期起始基线** |
+| e2e 基线 | **144 条**（PROGRESS §4 登记：15.5 期收官 22 条 + 历史 122 条），存量红 **2 条**（`ac_31_lifecycle` / `ac_33_34_archived`） |
+| 前端基线 | `npm run build` 零报错；`npm run lint` **33 warnings / 0 errors**，本期**零新增** |
+| 契约脚本基线 | `EXPECTED_ENDPOINTS = 19`、`EXPECTED_PAIRS = 31` —— 本期改为 **20 / 32** |
+| 干净库 | `aitest_copilot_clean`（全量回归必须用它） |
+| e2e 库 | `aitest_copilot_e2e`（`scripts/run_e2e.py` 自动处理） |
+| 已知存量红 | ① e2e `test_ac_31_lifecycle` ② e2e `test_ac_33_34_archived` ③ 后端 `tests/automation/test_runner.py::test_ac_185_timeout_kills_the_child_process`（**stash 复核过** → 非本期引入；**不修、不阻塞交付**） |
+
+### 0.1 本期总红线（每个 Task 都要守）
+
+| # | 红线 | 怎么验 |
+|---|---|---|
+| R1 | **不新建基线写路径**（撤销只置 `cleared`，不写新标签） | `git diff | Select-String "BaselineLabel\("` 只命中既有 `apply.py` 的那处（`apply.py` 本身零改动） |
+| R2 | **不新增错误码** | `git diff app/common/errors.py` 为空 |
+| R3 | **不物理删除业务行**（标签 / 结论 / 草稿 / 结果行） | 全量 diff 无 `DELETE FROM`（**候选清单存档表的删除豁免**，见 R3 备注） |
+| R4 | **4 张旧结果表零改动** | `git diff app/models/incremental.py` 只含**新表 + 两列** |
+| R5 | **`context_text` 的语义放宽只影响新批次** | 存量行 `NULL` 的读侧容错用例通过（AC-444） |
+| R6 | **候选清单「每轮一份」**（不是每行一份） | 迁移后跑一轮 → 清单表**恰好 1 行**（AC-439） |
+| R7 | **`hop_confidence` 与 `graph_path` 一一对应** | 单测断言两者长度相等 + 章节 id 逐位相等（AC-442） |
+| R8 | **撤销不改 `category`** | 用例断言撤销前后 `category` 全等（`changed` 仍是 `changed`） |
+| R9 | **撤销写独立审计 action** | 审计表 `action='incremental.match.revoke'`（AC-438） |
+| R10 | **不新增 npm 依赖** | `git diff web/package.json` 为空 |
+| R11 | **既有 testid 不改名** | `git diff -U0 web/src/pages/Match*.tsx | Select-String "data-testid"` 只应出现新增行 |
+| R12 | **单任务（含子任务）改动文件数 ≤ 5** | 逐提交 `git diff --stat` 核对 |
+| R13 | **契约锚点同步** | `EXPECTED_PAIRS = 32`（T262）+ `EXPECTED_ENDPOINTS = 20`（**T266**）+ **`_MATCH_ANALYSIS_PATH` 正则同步扩**（T266）+ 变异测试报红 |
+| R14 | **新表进 e2e 清理清单** | `cleanup_e2e_data` 含 `incremental_match_candidates`（含**孤儿行分支**——`FOREIGN_KEY_CHECKS=0` 时 CASCADE 不生效） |
+| R15 | **15.5 的护栏口径零改动** | `git diff -U0 app/incremental/matcher.py` 为空（**本期 `matcher.py` 零改动**） |
+| **R16** | **（D1）候选清单按 `analysis_id` 查，不按行查** | 详情接口取 `candidate_snapshot` 只走 `incremental_match_candidates.analysis_id`；用例断言「同分析下两条结果行的 `candidate_snapshot` 逐字节相同」 |
+| **R17** | **（D3b）两条阈值不混用、都由后端下发** | 前端源码里**零硬编码** `0.5` / `0.7`（grep 断言，**零例外**——T264 顺带清掉 `?? 0.7` 兜底）；行级 Tag 读 `low_confidence_threshold`，逐跳标红读后端下发的 `path_confidence_threshold` |
+| **R18** | **`clear_label` 的既有行为逐字不变** | `git diff -U0 app/baselines/service.py` 只有 2 处 hunk（签名 + 一个 `if`）；**`skip_permission_check` 默认值必须是 `False`**（变异测试钉住） |
+| **R19** | **既有测试只改 1 条** | `git diff tests/` 只含 spec §7.1 #1（`test_ac_424_changed_row_context_text_is_null`）+ 新建文件 |
+| **R20** | **聚合 / 产出段 / 配置口径零改动** | `git diff app/incremental/{aggregate,apply,diffusion_config,match_config}.py` 均为空 |
+| **R21** | **（P0-3）`graph_walk.py` 只允许加字段，不改算法** | `git diff -U0 app/incremental/graph_walk.py` **只有 2 处 hunk**（`hop_confidences` 字段声明 + `walk` 里那一行 append）；**`new_confidence` 计算式 / `global_visited` 剪枝 / `cycle_cut_count` 计数 / `threshold` 过滤逐行未变** |
+| **R22** | **（P0-1）`context_lines` 必须在详情端点返回** | 契约脚本跑绿（`MatchEntityDetailOut` ↔ 前端 `MatchEntityDetail` 字段名一致）；AC-440 断言 `context_lines.start` / `.end` 非零 |
+| **R23** | **（P0-2）`hit_line_index` 是「`raw_context` 块内行号」** | 用例断言：普通行与**表格行**各一条；**与 `context_lines.start` 不得混用**（两个坐标系不同） |
+| **R24** | **（P2-6）`module_name_source` 三态** | `git diff -U0 app/baselines/new_drafts.py` **只有 `adopt_draft` 那一行**；`update_draft` **未改**；无 `user_typed` |
+| **R25** | **（P1-4）契约正则含 `match-results/\{X\}/revoke`** | grep 断言正则里有这条分支（`{X}` 是**数字 id**）；**删掉它 → 脚本报红「实际 19 个」** |
+| **R26** | **（P1-5）撤销端点有 `row.category` 前置校验** | AC-435（new 行 → 404 + 专属文案） |
+
+> **R3 备注**：候选清单存档表**允许**「同 `analysis_id` 重跑前先删旧行」——
+> 它是**纯派生存档**（重跑会重新生成），删旧的**不丢任何事实**。
+> **其余所有表零 `DELETE FROM`**。
+
+---
+
+## 1. 执行约定
+
+引用 `specs/验证约定.md`。**六条最常踩的**：
+
+1. 后端全量**必须串行**（`-n auto` → Deadlock / SAVEPOINT 不存在）；
+2. 全量命令**不加 `-q`**（`addopts` 已含 `-q`，重复会吞统计行）；
+3. 改迁移必跑 `scripts/check_migrations.py`（静态）+ `scripts/check_migration.py`（结构）+ 往返；
+4. **任何连库的命令先显式设 `$env:DB_DSN`**（不设 = 默认连远程库，见 §3.5 铁律四）；
+5. **连库的迁移命令必须串行**（两条 `--column` 并行会撞 DDL，见 §3.6 铁律六）；
+6. 判定「存量红还是本期引入」用 **`git stash` 复核**（见 §3.5 存量红判定口径）。
+
+### 1.1 交付节奏（细颗粒度红线）
+
+**每个 Task 完成后停下汇报并等待确认**，禁止一次性做完。每个 Task = 一个提交。
+
+### 1.2 提交范围纪律
+
+只提交**本次 Task 改动的文件**；工作区里属于其他任务或用户手写的未提交文件
+（`PROGRESS.md` 与 15.5 期的 `收官总结.md` 除外——T271 专管）一律留在工作区。
+
+### 1.3 前台验证约定（本期涉及 5 个前端 Task）
+
+**三层验证，缺一不可**：
+
+| 层 | 做什么 | 落在哪 |
+|---|---|---|
+| ① e2e 用例 | 断言写进 `tests/e2e/test_match_evidence_ui.py`（T263 / T264 / T265 / T266 / T267 共用，但**各自独立函数**） | 随各 Task 逐步长出来 |
+| ② 一次性截图核对 | 起环境跑完整链路，**逐张看截图** | `.screenshots/<任务号>/`，文件名含 AC 编号 |
+| ③ 红线专项 | 行高 ≤ 40px、表头单行、`scrollWidth > clientWidth` 无横向溢出、两个按钮不合并、词汇零残留 | 每个前端 Task 的「实跑核对点」 |
+
+**② 的执行方式**：
+
+```powershell
+.\.venv\Scripts\python.exe scripts\run_e2e.py --keep -k "match_evidence"
+# 端点：后端 8001 / 前端 5174；先过 dev_check.py --expect-db e2e
+```
+
+**造数登记**：会写库的验证先造隔离数据，**立即登记**「项目 ID / 批次 ID / 用途」并告知用户。
+
+**收尾清场**：`incremental_match_candidates` **必须**加进 `cleanup_e2e_data`
+（**含孤儿行分支**——15 期实测 `FOREIGN_KEY_CHECKS=0` 时 CASCADE 不生效，漏加 → 孤儿行）。
+
+---
+
+## 2. 任务拆分
+
+### T259 · 迁移 `0041`（新表 + 两列 + 注释放宽 + 草稿一列 + 模板播种）
+
+**前置**：无（纯迁移，可最先做）。
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `migrations/versions/0041_match_evidence_and_remedy.py` | **新建**：① 新表 `incremental_match_candidates`（`uk_imatchcand_analysis` 唯一索引 + `fk_imatchcand_analysis` FK CASCADE）；② `incremental_match_results` 加 `hop_confidence` JSON + `hit_line_index` INT UNSIGNED；③ `MODIFY COLUMN context_text`（**重复三属性**：`existing_type=MEDIUMTEXT` / `nullable=True` / `comment=…`）；④ `baseline_new_drafts` 加 `module_name_source` VARCHAR(16)（**不加 CHECK**，D9；**三态** `ai_suggested` / `confirmed` / NULL，**评审修订 P2-6**）；⑤ 播种模板「增量分析·语义补全·防呆」（`task_type='incremental'`，**不改 CHECK**，D11），正文 = `MATCH_SEMANTIC_SYSTEM_PROMPT` 的**逐字副本**（首行保留 `[MATCH_SEMANTIC]` 前缀） |
+| `app/models/incremental.py` | 改：加 `IncrementalMatchCandidate` 模型；`IncrementalMatchResult` 加两列 |
+| `app/models/baseline_new_drafts.py` | 改：加 `module_name_source` 列 |
+| `tests/incremental/test_match_evidence.py` | **新建**（迁移部分）：AC-454 / AC-455 / AC-456 |
+
+**验证命令**
+
+```powershell
+$env:DB_DSN="mysql+pymysql://aitest:aitestpass123@127.0.0.1:3306/aitest_copilot_clean?charset=utf8mb4"
+.\.venv\Scripts\python.exe scripts\check_migrations.py
+.\.venv\Scripts\alembic.exe upgrade head
+.\.venv\Scripts\alembic.exe downgrade 0040
+.\.venv\Scripts\alembic.exe upgrade head
+.\.venv\Scripts\python.exe scripts\check_migration.py --table incremental_match_candidates
+.\.venv\Scripts\python.exe scripts\check_migration.py --column incremental_match_results.hop_confidence
+.\.venv\Scripts\python.exe scripts\check_migration.py --column incremental_match_results.hit_line_index
+.\.venv\Scripts\python.exe scripts\check_migration.py --column baseline_new_drafts.module_name_source
+.\.venv\Scripts\python.exe -m pytest tests/incremental/test_match_evidence.py -k "migration" --junitxml=var/pytest-t259.xml
+```
+
+**实跑核对点**
+
+| 项 | 判据 |
+|---|---|
+| 静态检查 | `check_migrations.py` **0 ERROR**（WARN 全是存量，0041 零新增） |
+| 往返 | `upgrade head` → head=`0041` + 新表存在 + 两列存在 + 模板存在；`downgrade 0040` → **新表 / 两列 / 草稿列 / 模板行全部消失**，**但草稿行、结果行、批次行一个不少**（AC-455）；再 `upgrade head` 回来 |
+| 结构零漂移 | 4 条 `check_migration.py` 全部「[ OK ] 与 ORM 一致（无漂移）」 |
+| 模板正文零漂移 | 模板 `system_prompt` 与 `MATCH_SEMANTIC_SYSTEM_PROMPT` **逐字一致**（AC-454）+ `version_no=1` + 首行以 `[MATCH_SEMANTIC]` 开头 |
+| 注释 | `context_text` 的注释已是「所有类别都写」的新口径 |
+| ORM 一致 | 新表 / 两列 / 草稿列的 ORM 定义与迁移**逐字对齐**（`check_migration.py` 已覆盖） |
+
+---
+
+### T260 · 候选清单装配与落库（每轮一份）
+
+**前置**：T259。
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `app/incremental/match_context.py` | 改：新增 `serialize_candidates(candidates) -> str`（**手写 9 个字段**，不 `asdict`——见 plan §2.2.2） |
+| `app/incremental/match_prompt.py` | 改：`MatchCandidate` **零改动**（字段已齐）；只加 `serialize_candidates` 的类型导入（如需要） |
+| `app/incremental/service.py` | 改：`execute_match_run` 里装配完 `candidates` 后**落一行**到 `incremental_match_candidates`（**重跑时先删同 `analysis_id` 的旧行**，只删存档行） |
+| `app/models/incremental.py` | （若 T259 未加全）改 |
+| `tests/incremental/test_match_evidence.py` | 改：AC-439 / AC-446 的落库部分 |
+
+**验证命令**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/incremental/test_match_evidence.py -k "candidate" --junitxml=var/pytest-t260.xml
+.\.venv\Scripts\python.exe -m pytest tests/incremental -k "match" --junitxml=var/pytest-match.xml
+```
+
+**实跑核对点**
+
+| 项 | 判据 |
+|---|---|
+| **恰好 1 行** | 跑一轮匹配 → 清单表 `COUNT(*) == 1`（R6 / AC-439） |
+| 候选数一致 | `candidate_count` == `len(candidates)` == payload 数组长度 |
+| 字段齐全 | payload 每条含 **9 个字段**（`target_type` / `target_id` / `name` / `description` / `function_name` / `module_name` / `source_chapter` / `is_entry` / `is_ops_side`） |
+| **与 Prompt 同源** | payload 的 `name` / `description` 与 `match_prompt._render_candidate` 渲染的**逐字一致**（同一份 `MatchCandidate` 装配出来） |
+| 重跑不撞键 | 同一 `analysis_id` **跑两次** → 清单表仍 **1 行**（不是 2 行、不是报错） |
+| 存储量 | payload 约 16KB 量级（80 候选），**不是** 8000 条副本 |
+
+---
+
+### T261.1 · 引擎层：逐跳置信度（**评审修订 P0-3 新增的子任务**）
+
+**前置**：无（纯引擎层，**不连库**）。
+**为什么拆出来**：P0-3 拍板要改 `graph_walk.py`——若并进 T261，
+那个 Task 会有 **6 个文件**（match_context / match_prompt / match_scope / graph_walk / service / 既有测试）
+→ **破 R12「单任务 ≤ 5 文件」**。拆成两个 Task 后各自 ≤ 4 个文件。
+
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `app/incremental/graph_walk.py` | 改（**加法式**）：`WalkPath` 加 `hop_confidences: tuple[Decimal, ...] = ()`（**带默认值放末尾** → 既有构造点零改动）；`walk` 里**只加一行** `new_hop_confidences = hop_confidences + (new_confidence,)`。**BFS / 断环 / 连乘 / 剪枝零改动**（Z6 / Z21） |
+| `app/incremental/match_scope.py` | 改：`ScopeExpansion` 加逐跳映射 + `hops_for(chapter_id)`（每跳带 `chapter_id` / `confidence`（累计连乘值）/ `direction`）；`_merge_best` **多合并一个结构**，**不改遍历逻辑** |
+| `tests/incremental/test_graph_walk.py` | 改（或新建）：断言 `len(hop_confidences) == hops` 且 `hop_confidences[-1] == path_confidence`（**引擎层**，AC-442 的一半） |
+
+**验证命令**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/incremental/test_graph_walk.py --junitxml=var/pytest-t2611.xml
+.\.venv\Scripts\python.exe -m pytest tests/incremental -k "walk or scope" --junitxml=var/pytest-walk.xml
+```
+
+**实跑核对点**
+
+| 项 | 判据 |
+|---|---|
+| **逐跳长度** | `len(path.hop_confidences) == path.hops` |
+| **末位 == 既有连乘值** | `path.hop_confidences[-1] == path.path_confidence`（**既有语义不变**） |
+| **首值 == 首边置信度** | `path.hop_confidences[0] == path.chain[0].confidence` |
+| **算法零改动** | `git diff -U0 app/incremental/graph_walk.py` **只有 2 处 hunk**（字段声明 + 一行 append）；`new_confidence` 的计算式 / `global_visited` 剪枝 / `cycle_cut_count` 计数 / `threshold` 过滤**逐行未变**（Z21） |
+| **既有用例零改动** | `test_graph_walk.py` 的既有断言**全绿**（新字段带默认值，不影响既有构造点） |
+| **变异测试** | `hop_confidences` 少一个元素 → 上面第 1 条红；`hop_confidences` 末位算错 → 第 2 条红 |
+
+---
+
+### T261 · 结果行落库（`context_text` 放宽 + `hit_line_index` + `hop_confidence`）
+
+**前置**：T259 + **T261.1**（逐跳值来自 `WalkPath.hop_confidences`）。
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `app/incremental/match_context.py` | 改：`build_context` 返回值扩为 `(text, start, end, hit_index)`——**`hit_index` = 命中行在 `raw_context` 块内的 1-based 行号**（**评审修订 P0-2：不是原文行号**；函数内部构造 `parts` 时**顺手记下**命中行的段号 → **统一公式，表格行无需特判**；被 `CONTEXT_MAX_LENGTH` 截断时返回 `0`） |
+| `app/incremental/match_prompt.py` | 改：`RequirementEntity` 加 `hit_line_index: int = 0`（**带默认值放末尾** → 既有构造点零改动） |
+| `app/incremental/service.py` | 改：`context_text` 写入放宽到**所有类别**（AI 两段对 changed/affected 恒空）；落 `hit_line_index` / `hop_confidence`（逐跳值取自 `scope.hops_for`） |
+| `tests/incremental/test_match_noise_and_context.py` | **改 1 条**：`test_ac_424_changed_row_context_text_is_null` → 断言 `changed` 行 `context_text` **非空**且 `ai_status=='skipped'`（**spec §7.1 #1，汇报里必须说明**） |
+| `tests/incremental/test_match_evidence.py` | 改：AC-440 ~ AC-443 的落库部分 |
+
+**验证命令**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/incremental/test_match_noise_and_context.py --junitxml=var/pytest-t261a.xml
+.\.venv\Scripts\python.exe -m pytest tests/incremental/test_match_evidence.py -k "context or hop" --junitxml=var/pytest-t261.xml
+.\.venv\Scripts\python.exe -m pytest tests/incremental -k "match" --junitxml=var/pytest-match.xml
+```
+
+**实跑核对点**
+
+| 项 | 判据 |
+|---|---|
+| **放宽生效** | `changed` / `affected` 行的 `context_text` **非空**、`raw_context` 有 ±3 行原文、`ai_description==''`、`ai_status=='skipped'` |
+| `new` 行不变 | `new` 行信封**仍是 5 个字段**（`raw_context` / `context_lines` / `ai_description` / `ai_status` / `ai_model`） |
+| **命中行（块内行号）** | `hit_line_index` 指向 **`raw_context` 块内**的**那一行**（普通行与**表格行**各一条用例——表格行表头被挪到最前，**偏移与普通行不同**，正是 P0-2 要钉的） |
+| **两个坐标系不混** | `context_lines.start/end` = **原文**窗口范围；`hit_line_index` = **块内**行号——**用例分别断言两者**（防止后人用 `context_lines` 去高亮） |
+| **逐位对应** | `len(hop_confidence) == len(graph_path)` 且 `hop_confidence[i].chapter_id == graph_path[i]`（R7 / AC-442） |
+| 无扩散 | `graph_path` 为 `None` 时 `hop_confidence` **也是 `None`**（不是 `[]`，AC-443） |
+| 方向正确 | 逐跳的 `direction` 与链的方向一致（`downstream` 根→章 / `upstream` 引用方→根） |
+
+---
+
+### T262 · 详情端点加 5 个字段 + 契约脚本同步
+
+**前置**：T260 + T261。
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `app/incremental/schemas.py` | 改：`MatchEntityDetailOut` 加 `candidate_snapshot` / `hit_line_index` / `hop_confidence` / `path_confidence_threshold` / **`context_lines`**（**评审修订 P0-1：此前根本没返回——本期必须补上**）；新增 `MatchRevokeOut`（`revoked` / `result_id` / `label_id`） |
+| `app/incremental/service.py` | 改：`_match_context_fields` **加解 `context_lines`**（从 `context_text` 信封解出 `{start, end}`；**坏信封时给 `None`，不 500**）+ `get_match_result` 取清单（**按 `analysis_id` 查**，R16）+ 下发 `path_confidence_threshold`（按 `hop_confidence[i].direction` 取对应方向的闸② 实际值） |
+| `scripts/check_frontend_contract.py` | 改：`EXPECTED_PAIRS` 31 → **32**（`MatchEntityDetailOut` 加 **5** 个字段，同名字段组 **+1**）。**端点数本 Task 不动**（仍 19）——前端开始调 revoke 是 T266 |
+| `web/src/api/index.ts` | 改：`MatchEntityDetail` 加 **5** 个字段 + 新增 `MatchCandidateSnapshotItem` / `MatchHopConfidence` 类型 |
+| `tests/incremental/test_match_evidence.py` | 改：AC-440 ~ AC-444 |
+
+**验证命令**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/incremental/test_match_evidence.py -k "detail" --junitxml=var/pytest-t262.xml
+.\.venv\Scripts\python.exe scripts\check_frontend_contract.py
+```
+
+**实跑核对点**
+
+| 项 | 判据 |
+|---|---|
+| 字段返回 | 详情响应含 **5** 个新字段，类型正确（`hop_confidence` 可为 `None`） |
+| **`context_lines` 返回** | `context_lines` **非空且有 `start` / `end`**（**P0-1：此前根本没返回**）；**坏信封时给 `None` 且不 500**（读侧容错） |
+| **同源 join** | 同分析的**两条**结果行的 `candidate_snapshot` **逐字节相同**（R16） |
+| 阈值下发 | `path_confidence_threshold` = 该行方向的闸② 实际值（下游 `None` 或配置值；上游 `0.50`）；**不是** `0.70` |
+| 契约脚本 | **19 端点 / 32 字段组**全绿（端点数在 **T266** 才变 20——前端开始调 revoke 那一刻） |
+| **变异测试** | ① 前端多一个字段 → 脚本报红「`MatchEntityDetailOut` ↔ `MatchEntityDetail` 字段不一致」；② **`_match_context_fields` 不解 `context_lines`** → **AC-440 红** + 契约脚本报红 |
+
+> **⚠️ 本 Task 只加「读」字段**；revoke 端点本身在 T265、前端调用在 T266。
+> **契约脚本核对的是「前端调用的端点在后端存在」**——
+> 前端还没调 revoke（那是 T266），端点集合**仍是 19**。
+> **→ 本 Task 的锚点：端点仍 19，字段组 31 → 32。**
+> **端点数 19 → 20 与 `_MATCH_ANALYSIS_PATH` 正则的扩，放到 T266**（前端真正调用的那一刻）。
+
+---
+
+### T263 · 前端：抽屉③段重做（原文高亮 + 候选清单折叠/高亮）
+
+**前置**：T262。
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `web/src/pages/MatchTraceDrawer.tsx` | 改：③段加「需求侧原文」块（`match-trace-context-raw`）+ **命中行高亮**（`match-trace-context-hit-line`，**用 `hit_line_index`（块内行号），不用 `context_lines.start`**——P0-1 / P0-2）+ 候选清单折叠区（`match-trace-candidates-toggle` / `match-trace-candidate-count` / `match-trace-candidate-{type}-{id}`，命中的那条加 `match-trace-candidate-hit`）；**空态**：无原文 → 「无上下文（该批次之前的结果）」；无清单 → 「本批无候选清单存档」 |
+| `web/src/api/index.ts` | 改（若 T262 未改全）：类型补齐 |
+| `tests/e2e/test_match_evidence_ui.py` | **新建**：AC-445 |
+| `tests/e2e/support.py` | 改：新增 `seed_match_candidates(...)` 造数helper + 新表进清理清单（R14） |
+
+**验证命令**
+
+```powershell
+cd web; npm run build; npm run lint; cd ..
+.\.venv\Scripts\python.exe scripts\run_e2e.py -k "match_evidence and candidate"
+```
+
+**🖥 前台验证**
+
+| 项 | 内容 |
+|---|---|
+| 前台路径 | 登录 `admin` → 项目 → 增量分析（精准比对）→ 主表点【详情】→ 看③段 |
+| 截图 | `.screenshots/T263/`（`ac445-*.png`） |
+| 断言哪几处 | ① ③段出现「需求侧原文」块且**命中行有高亮背景**（不是整段高亮；**高亮的是块内第 `hit_line_index` 行**）；② 候选清单**默认折叠**、显示「模型这一轮看到的候选清单（N 条）· 展开」；③ 点展开 → 候选逐条列出、**匹配到的那条高亮**；④ 抽屉**不溢出**（`scrollWidth <= clientWidth`）；⑤ 存量批次（无清单）→ 显示「本批无候选清单存档」**且不白屏**；⑥ **表格行**的命中行高亮在**正确的那一行**（表头被挪到最前，偏移不同——P0-2） |
+
+---
+
+### T264 · 前端：抽屉④段逐跳置信度（阈值后端下发）
+
+**前置**：T262。
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `web/src/pages/MatchTraceDrawer.tsx` | 改：④段每个 Tag 后挂置信度（`match-trace-hop-confidence-{index}`）；低于 `path_confidence_threshold` 的跳**标红**；阈值 `None` → **一律不标红** |
+| `web/src/pages/MatchAnalysisPanel.tsx` | 改：**去掉 `?? 0.7` 兜底**（R17 的 grep 断言要**零例外**——tree 没加载时主表本来就没数据） |
+| `web/src/api/index.ts` | 改（若 T262 未改全）：类型补齐 |
+| `tests/e2e/test_match_evidence_ui.py` | 改：AC-446 |
+
+**验证命令**
+
+```powershell
+cd web; npm run build; npm run lint; cd ..
+.\.venv\Scripts\python.exe scripts\run_e2e.py -k "match_evidence and hop"
+# R17 的 grep 断言（零例外）：
+Select-String -Path web/src/pages/Match*.tsx -Pattern "0\.5|0\.7"
+```
+
+**🖥 前台验证**
+
+| 项 | 内容 |
+|---|---|
+| 前台路径 | 登录 `admin` → 项目 → 增量分析 → 主表点【详情】→ 看④段 |
+| 截图 | `.screenshots/T264/`（`ac446-*.png`） |
+| 断言哪几处 | ① 每个跳的 Tag 后有置信度数值；② 低置信的跳**标红**（与行级 Tag 的红色**不是同一个**）；③ **阈值 `None` 时全部不标红**；④ **行级「⚠ 待人工确认」Tag 的阈值与逐跳阈值不是同一个数**（0.70 vs 0.50） |
+
+---
+
+### T265 · 后端：撤销端点（+ 审计 + 幂等）
+
+**前置**：**无**（不依赖 0041）——**建议提到最前面做**，「用户有撤销入口」最早能兑现。
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `app/baselines/service.py` | 改：`clear_label` 加 `skip_permission_check: bool = False`（**默认 `False`** → 既有行为逐字不变）；**只加这一个参数 + 一个 `if`**（R18） |
+| `app/incremental/service.py` | 改：新增 `revoke_match_result(...)`（校验顺序见 plan §2.1.3，**含 P1-5 的 `row.category` 前置校验**）+ 独立审计 `incremental.match.revoke` |
+| `app/incremental/match_router.py` | 改：新增 `POST .../match-results/{result_id}/revoke` |
+| `app/incremental/schemas.py` | 改：`MatchRevokeOut` |
+| `tests/incremental/test_match_revoke_api.py` | **新建**：AC-433 ~ AC-438 + **AC-457**（同事务断言） |
+
+> **⚠️ 契约脚本本 Task 不动**（锚点仍 **19 / 32**）：
+> 契约脚本核对的是「**前端调用的端点**在端存在」——
+> 前端还没调 revoke（那是 T266），脚本**不会**因为后端多一个端点而报红。
+> **端点数 19 → 20 与 `_MATCH_ANALYSIS_PATH` 正则的扩，放到 T266**（前端真正调用的那一刻）。
+
+**验证命令**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/incremental/test_match_revoke_api.py --junitxml=var/pytest-t265.xml
+.\.venv\Scripts\python.exe -m pytest tests/incremental -k "match or revoke" --junitxml=var/pytest-match.xml
+```
+
+**实跑核对点**
+
+| 项 | 判据 |
+|---|---|
+| **标签失效** | `baseline_labels.status == 'cleared'` + `clear_reason == 'misjudged'` |
+| **映射行仍在** | `incremental_labels` 行**未被删**（AC-433 / plan §5.3 选项 i） |
+| **行归档** | `incremental_match_results.status == 'archived'` |
+| **`category` 不变** | 撤销前后**逐字相等**（`changed` 仍是 `changed`）——**R8** |
+| **幂等** | 第二次调用 → **409 `LABEL_ALREADY_CLEARED`**（不是 200、不是 500） |
+| **权限** | 访客 403 / 非成员 403 / 归档项目 409 / 不属于本分析 404；**普通成员可撤销** |
+| **审计** | `action == 'incremental.match.revoke'`；`before_data` 含 `category` / `matched_target_*` / `confidence` / `reasons` / `guard_note`；`after_data` 含 `cleared` / `archived` |
+| **无映射** | 该行没有可撤销的映射 → 404 `INCREMENTAL_ANALYSIS_NOT_FOUND` |
+| **new 类前置校验** | **P1-5**：传一条 `category='new'` 的结果行 → **404** + 文案「该行是新增类（new），不在主表，无可撤销的『受影响』映射」（**不是**「映射不存在」的错误文案） |
+| **同事务** | **AC-457**：撤销返回后**标签 `cleared` 与行 `archived` 同时可见**——**不存在「标签清了但行还 active」的中间态**（靠「先归档 → 再 `clear_label`」的顺序，两者进 `clear_label` 内部那一次 `session.commit()`） |
+| **两条审计都在** | 撤销成功后 `baseline.label.clear`（`clear_label` 自带）与 `incremental.match.revoke`（本端点写）**两条都在** |
+| **变异测试** | ① 撤销时改 `category` → AC-433 红；② 删映射行 → AC-433 红；③ 审计 action 改掉 → AC-438 红；④ `skip_permission_check` 默认改 `True` → 权限用例红；⑤ **把归档挪到 `clear_label` 之后** → AC-457 红（模拟中间态：标签已清、行还 active）；⑥ **去掉 `row.category` 前置校验** → 「new 类前置校验」那条红 |
+
+---
+
+### T266 · 前端：主表【撤销】按钮 + 二次确认
+
+**前置**：T265。
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `web/src/pages/MatchEntityTable.tsx` | 改：操作列加【撤销】按钮（`match-entity-revoke-{row.id}`）；**操作列宽从 90px 加宽**（防表头折行） |
+| `web/src/pages/MatchAnalysisPanel.tsx` | 改：接撤销回调 + **二次确认弹窗**（默认原因 `misjudged`）+ 成功后提示「已撤销 1 条」+ 刷新主表 |
+| `web/src/api/index.ts` | 改：`revokeMatchResult` |
+| `scripts/check_frontend_contract.py` | 改：`EXPECTED_ENDPOINTS` 19 → **20**；**`_MATCH_ANALYSIS_PATH` 正则加 `match-results/\{X\}/revoke` 分支**（前端开始调它了 → 端点集合从 19 变 20；**正则不同步扩则前后端都漏收 → 假绿**）。**⚠️ 评审修订 P1-4：`{X}` 是数字 id，不是字面量 `revoke`——写成 `match-results/revoke` 匹配不到！** |
+| `tests/e2e/test_match_evidence_ui.py` | 改：撤销用例（AC-437 的前端部分） |
+
+**验证命令**
+
+```powershell
+cd web; npm run build; npm run lint; cd ..
+.\.venv\Scripts\python.exe scripts\check_frontend_contract.py
+.\.venv\Scripts\python.exe scripts\run_e2e.py -k "match_evidence and revoke"
+```
+
+**🖥 前台验证**
+
+| 项 | 内容 |
+|---|---|
+| 前台路径 | 登录 `admin` → 项目 → 增量分析 → 主表某行点【撤销】→ 二次确认弹窗 → 确认 |
+| 截图 | `.screenshots/T266/`（`ac437-*.png`） |
+| 断言哪几处 | ① 操作列出现【撤销】（**与【应用变更】位置分离、文案不同**）；② 二次确认弹窗**默认原因 = 误判**、列出实体名与匹配到的基线；③ 确认后**该行消失** + 提示「已撤销 1 条」；④ **行高 ≤ 40px、表头单行**（15 期 T239 实测踩过：操作列变宽会压折表头）；⑤ 累加视图下**【撤销】不可用**（只读） |
+
+**契约脚本专项核对（P1-4）**
+
+| 项 | 判据 |
+|---|---|
+| **正则形态** | `_MATCH_ANALYSIS_PATH` **必须含 `match-results/\{X\}/revoke` 分支**——**`{X}` 是数字 id**（路径是 `analyses/{X}/match-results/{X}/revoke`），**写成 `match-results/revoke` 匹配不到 → 前后端都漏收 → 假绿** |
+| 端点数 | `EXPECTED_ENDPOINTS == 20`，脚本输出「期望解析出 20 个端点，实际 20 个」 |
+| **变异测试** | 把正则里的 `match-results/\{X\}/revoke` 分支**删掉** → 脚本报红「期望解析出 20 个端点，实际 19 个」（**假绿防护必须真的会红**） |
+
+---
+
+### T267 · 前端：「已评审」展示（顶部提示条 + 行级 Tag）
+
+**前置**：**无**（零新端点）。
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `web/src/pages/MatchAnalysisPanel.tsx` | 改：接 `listAppliedLabels` → 顶部提示条（`match-reviewed-banner`）；**累加视图不显示**（D8） |
+| `web/src/pages/MatchEntityTable.tsx` | 改：行级【已固化】Tag（`match-entity-reviewed-{row.id}`） |
+| `web/src/api/index.ts` | 改（若需要）：类型补齐 |
+| `tests/e2e/test_match_evidence_ui.py` | 改：AC-447 / AC-448 |
+
+**验证命令**
+
+```powershell
+cd web; npm run build; npm run lint; cd ..
+.\.venv\Scripts\python.exe scripts\run_e2e.py -k "match_evidence and reviewed"
+```
+
+**🖥 前台验证**
+
+| 项 | 内容 |
+|---|---|
+| 前台路径 | 登录 `admin` → 项目 → 增量分析 → 看主表顶部 + 行级 Tag |
+| 截图 | `.screenshots/T267/`（`ac447-*.png` / `ac448-*.png`） |
+| 断言哪几处 | ① 顶部提示条显示「已固化到基线 **N** 条 / 本轮判定 **M** 条」，**数字与 `applied-labels` 一致**；② 已固化的行有【已固化】Tag；③ **切到累加视图 → 提示条消失**（D8）；④ **只有一条统计条**（15.5 T250 踩过「两条统计条自相矛盾」） |
+
+---
+
+### T268 · 后端：F-1 的 `module_name` 顺带返回 + `module_name_source` 状态机
+
+**前置**：T259（草稿列）+ T269（模板与输出契约）。
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `app/incremental/match_semantic.py` | 改：输出契约加 `module_name`；新增 `complete_details(...)` 返回 `dict[int, dict]`（`{"description":…, "module_name":…}`）；**`complete_descriptions` 变成薄包装**（返回 `{k: v["description"]}`）→ **既有 10 条用例零改动** |
+| `app/incremental/service.py` | 改：把 `module_name` 落进草稿的 `parent_module_name` + `module_name_source='ai_suggested'`；取值优先级 `module_name` > `target_module_name` > `None` |
+| `app/baselines/new_drafts.py` | 改：**`adopt_draft` 加一行** `draft.module_name_source = 'confirmed'`（**评审修订 P2-6：`update_draft` 零改动**——它本来就不处理 `parent_module_name`，**不需要**「拒绝改已 confirmed 的模块名」逻辑，那是在防一个不存在的漏洞） |
+| `app/incremental/schemas.py` | 改：`NewDraftOut` 加 `module_name_source` |
+| `tests/incremental/test_match_semantic_template.py` | 改：AC-450 / AC-451 / AC-452 |
+
+**验证命令**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/incremental/test_match_semantic_template.py --junitxml=var/pytest-t268.xml
+.\.venv\Scripts\python.exe -m pytest tests/incremental/test_match_semantic.py --junitxml=var/pytest-t268b.xml
+```
+
+**实跑核对点**
+
+| 项 | 判据 |
+|---|---|
+| **不增加调用次数** | 语义补全仍**每批 1 次调用**（与 15.5 T256.2 一致） |
+| `ai_suggested` | 草稿行的 `module_name_source == 'ai_suggested'` 且 `parent_module_name` 被预填 |
+| **`null`** | 模型没给出模块名 → `module_name_source` 为 `None`（**三态之第三态**，P2-6） |
+| `confirmed` | 采纳后 `module_name_source == 'confirmed'`（AC-451）——**采纳时用户选了 / 输入了模块名** |
+| **三态，无 `user_typed`** | **P2-6**：状态机只有 `null` / `ai_suggested` / `confirmed`；**采纳时无法区分「选的」还是「输入的」**（草稿行本就**没有模块名编辑能力**） |
+| **`update_draft` 零改动** | **P2-6**：`git diff -U0 app/baselines/new_drafts.py` **只有 `adopt_draft` 里那一行**；`update_draft` **未改** |
+| 既有用例 | `test_match_semantic.py` **零改动通过**（薄包装保证） |
+| **变异测试** | ① 不写 `confirmed` → AC-451 红；② 采纳后仍写 `ai_suggested` → AC-452 红 |
+
+---
+
+### T269 · 后端：G-2 语义补全 Prompt 进模板表
+
+**前置**：T259（模板播种）。
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `app/incremental/match_semantic.py` | 改：新增 `load_semantic_template(session)`（读 `prompt_templates`；**缺失 / 停用 → 回落模块常量 + warning，不抛**）；`complete_details` 的 `system_prompt` 参数默认 `None` → 从 DB 取 |
+| `app/incremental/service.py` | 改：`execute_match_run` 调 `load_semantic_template` 并传下去 |
+| `tests/incremental/test_match_semantic_template.py` | 改：AC-453 + 降级用例 |
+| `tests/incremental/test_match_semantic.py` | 改（或零改动）：若 `complete_descriptions` 的默认 `system_prompt` 改成 `None` → **既有直接传参的用例不受影响**；**默认调用的用例**（如 `test_ac_426_*`）走**降级路径** → 必须实跑确认 |
+
+**验证命令**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/incremental/test_match_semantic_template.py --junitxml=var/pytest-t269.xml
+.\.venv\Scripts\python.exe -m pytest tests/incremental/test_match_semantic.py --junitxml=var/pytest-t269b.xml
+```
+
+**实跑核对点**
+
+| 项 | 判据 |
+|---|---|
+| **改表即生效** | 把库里的模板 `system_prompt` 改一个字 → 跑匹配 → 补全用的是**改后的**（AC-453） |
+| **降级不抛** | 模板缺失 / `status='disabled'` → **回落模块常量** + warning，匹配**正常跑完**（不 500） |
+| 前缀不漂 | 模板正文首行仍是 `[MATCH_SEMANTIC] …` → **Mock 仍分流到语义补全分支**（`test_semantic_prefix_parity_with_mock` 绿） |
+| 留痕不变 | 补全调用的 `call_count` **不变**（仍是「匹配 N 次 + 补全 1 次」） |
+| **`test_ac_426` 仍绿** | `complete_descriptions` 的 `system_prompt` 默认从常量改成 `None`（运行时从 DB 读）→ 测试里没建模板 → 走**降级路径**（回落模块常量）→ **`test_ac_426_*` 必须仍绿**。**若红：修降级路径，不改用例**（`tests/incremental/test_match_semantic.py` 零改动） |
+| **变异测试** | ① 模板缺失时抛异常 → 降级用例红；② 模板正文与常量不一致 → AC-454 红 |
+
+---
+
+### T270 · 14-L3：CSV 跨页 e2e 补强（**纯测试**）
+
+**前置**：无（零产品代码改动）。
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `tests/e2e/test_match_csv_paging_ui.py` | **新建**：AC-449 的**两条断言**（见下） |
+| `tests/e2e/support.py` | 改（若需要）：批量造 11 条结果行的 helper |
+| `tests/e2e/test_incremental_legacy_migrated_ui.py` | **零改动**（旧的 AC-363 用例保留——它验的是「只含当前主表的行」） |
+
+**两条断言（plan §2.9）**
+
+| # | 断言 | 为什么 |
+|---|---|---|
+| ① **后端分页语义** | `GET .../match-results?page=1&page_size=10` → 10 条；`page=2` → 1 条；`total == 11` | **真触发分页**（旧用例只造 1~2 条，**分页根本没触发**——这正是 14-L3 登记的坑） |
+| ② **导出不丢行** | 主表 11 条 → 导出 CSV **11 行数据**（表头 + 11） | 证明「导出的是全量筛选结果，不受分页影响」 |
+
+**验证命令**
+
+```powershell
+.\.venv\Scripts\python.exe scripts\run_e2e.py -k "match_csv_paging"
+```
+
+**实跑核对点**
+
+| 项 | 判据 |
+|---|---|
+| 分页真触发 | 断言里 `page=2` **真的返回了 1 条**（不是空） |
+| CSV 行数 | 表头 + **11** 行数据 |
+| 表头逐字 | 与既有用例的 9 列表头**逐字一致**（CSV 表头零改动） |
+| **产品代码零改动** | `git diff web/src/` 为空（本期唯一的**纯测试**任务） |
+
+---
+
+### T271 · 收尾：全量回归 + 真实文档重跑 + PROGRESS + 收官总结
+
+**前置**：以上全部。
+**产出**
+
+| 文件 | 动作 |
+|---|---|
+| `PROGRESS.md` | 改：登记 15.6 期收官状态、迁移 head `0041`、后端/e2e 条数、契约锚点 20/32、**本期做掉的遗留项**（15-L1 / 15-L2 / 14-L1 / 14-L3 / 14-L4 / F-1 / G-2） |
+| `specs/15.6-evidence-and-remedy/收官总结.md` | **新建**（8 节，格式照抄 15.5 期） |
+| `var/` 下的临时脚本 | 一次性脚本（gitignored，不进版本库） |
+
+**验证命令**
+
+```powershell
+# 1) 后端全量（**串行**、干净库）
+$env:DB_DSN="mysql+pymysql://aitest:aitestpass123@127.0.0.1:3306/aitest_copilot_clean?charset=utf8mb4"
+.\.venv\Scripts\python.exe -m pytest --junitxml=var/pytest-full.xml
+$x=[xml](Get-Content var\pytest-full.xml -Raw); "tests="+$x.testsuites.testsuite.tests+" failures="+$x.testsuites.testsuite.failures
+
+# 2) e2e 全量（**串行**——并行会互删 `e2e-` 项目）
+.\.venv\Scripts\python.exe scripts\run_e2e.py
+
+# 3) 前端三段
+cd web; npm run build; npm run lint; cd ..
+.\.venv\Scripts\python.exe scripts\check_frontend_contract.py
+
+# 4) 五库 head 对齐（**逐库串行**）
+```
+
+**实跑核对点**
+
+| 项 | 判据 |
+|---|---|
+| 后端全量 | **failures ≤ 3**（3 条已登记存量红）；出现**第 4 条** = 本期引入，必须修 |
+| e2e 全量 | **failures ≤ 2**（2 条已登记存量红） |
+| 契约脚本 | **20 端点 / 32 字段组**全绿 |
+| lint | **33 warnings / 0 errors**（**零新增**） |
+| 五库 head | `local-clean` / `local-v2` / `local-e2e` / `remote-v2` / `remote-test` 全部 = **0041** |
+| 真实文档重跑 | 跑一遍真实文档 → 抽屉③段有原文 + 候选清单、④段有逐跳置信度；**撤销一个「受影响」→ 行消失、标签失效** |
+| 清场 | `cleanup_e2e_data` 跑完 → `incremental_match_candidates` 计数为 **0**（**含孤儿行**） |
+
+---
+
+## 3. 任务依赖
+
+```
+T265（撤销端点）── T266（前端撤销）        [独立，最先做]
+T259（0041 迁移）
+  ├── T260（候选清单落库）─┐
+  ├── T261.1（引擎层逐跳）─┼→ T261（结果行落库）─┐
+  ├── T268（F-1）── T269（G-2）              ├→ T262（详情端点 + 契约）→ T263（③段）/ T264（④段）
+  └── T269（G-2）                           ┘
+
+T267（已评审展示）      [零依赖，可任意插空]
+T270（CSV 跨页）        [零依赖，纯测试，可任意插空]
+
+T271（收尾）依赖以上全部
+```
+
+- **可并行**：`T265 → T266` 链与 `T259 → T262 → T263/T264` 链**互不依赖**；
+  `T267` / `T270` 零依赖可任意插空。
+- **不可并行**：`T259 → T260 → T262`（表 → 落库 → 读侧）；
+  `T259 → T261 → T262`（表 → 落库 → 读侧）；
+  `T269 → T268`（模板与输出契约 → F-1 的模块名）。
+- **建议顺序**：`T265 → T266`（先让用户有撤销）→ `T259 → T260 / T261 → T262 → T263 / T264`
+  → `T269 → T268` → `T267` → `T270` → `T271`。
+
+---
+
+## 4. 红线自检清单
+
+| # | 红线 | 怎么验 |
+|---|---|---|
+| 1 | **不新建基线写路径** | `git diff | Select-String "BaselineLabel\("` 不新增命中（`apply.py` 零改动） |
+| 2 | **不新增错误码** | `git diff app/common/errors.py` 为空 |
+| 3 | **不物理删除业务行** | 全量 diff 无 `DELETE FROM`（候选清单存档表豁免，R3 备注） |
+| 4 | **4 张旧结果表零改动** | `git diff app/models/incremental.py` 只含新表 + 两列 |
+| 5 | **`context_text` 放宽只影响新批次** | AC-444 用例通过 |
+| 6 | **候选清单每轮一份** | AC-439（清单表恰好 1 行） |
+| 7 | **`hop_confidence` 与 `graph_path` 一一对应** | AC-442（长度相等 + 逐位相等） |
+| 8 | **撤销不改 `category`** | AC-433 / R8 |
+| 9 | **撤销写独立审计 action** | AC-438 |
+| 10 | **不新增 npm 依赖** | `git diff web/package.json` 为空 |
+| 11 | **既有 testid 不改名** | `git diff -U0 web/src/pages/Match*.tsx | Select-String "data-testid"` 只出现新增行 |
+| 12 | **单任务改动文件数 ≤ 5** | 逐提交 `git diff --stat` |
+| 13 | **契约锚点同步** | **32 字段组**（T262）+ **20 端点**与 `_MATCH_ANALYSIS_PATH` 正则同步扩（T266）+ 变异测试报红 |
+| 14 | **新表进 e2e 清理清单** | `cleanup_e2e_data` 含 `incremental_match_candidates`（含孤儿行分支） |
+| 15 | **`matcher.py` 零改动** | `git diff -U0 app/incremental/matcher.py` 为空 |
+| 16 | **（D1）候选清单按 `analysis_id` 查** | 用例断言「同分析下两条结果行的 `candidate_snapshot` 逐字节相同」 |
+| 17 | **（D3b）两条阈值不混用、都由后端下发** | grep `0\.5|0\.7` 零命中（前端 Match*.tsx）；行级读 `low_confidence_threshold`、逐跳读 `path_confidence_threshold` |
+| 18 | **`clear_label` 既有行为逐字不变** | `git diff -U0 app/baselines/service.py` 只有 2 处 hunk；`skip_permission_check` 默认 `False`（变异测试钉住） |
+| 19 | **既有测试只改 1 条** | `git diff tests/` 只含 spec §7.1 #1 + 新建文件 |
+| 20 | **聚合 / 产出段 / 配置口径零改动** | `git diff app/incremental/{aggregate,apply,diffusion_config,match_config}.py` 均为空 |
+| 21 | **撤销与【应用变更】位置 / 文案分离** | 前台截图核对（两个按钮不合并、不同名、不同位置） |
+| 22 | **新表不进任何基线写路径** | `git diff app/incremental/apply.py app/baselines/new_drafts.py` 中**无** `IncrementalMatchCandidate` 引用（除 T268 的 `module_name_source` 逻辑） |
+| 23 | **（P0-3）`graph_walk.py` 只允许加字段，不改算法** | `git diff -U0 app/incremental/graph_walk.py` **只有 2 处 hunk**；`new_confidence` 计算式 / `global_visited` 剪枝 / `cycle_cut_count` 计数 / `threshold` 过滤**逐行未变** |
+| 24 | **（P0-1）`context_lines` 在详情端点返回** | 契约脚本跑绿 + AC-440（`context_lines.start` / `.end` 非零） |
+| 25 | **（P0-2）`hit_line_index` 是「块内行号」** | 普通行 + **表格行**各一条用例；**与 `context_lines.start` 不混用** |
+| 26 | **（P2-6）`module_name_source` 三态** | `git diff -U0 app/baselines/new_drafts.py` **只有 `adopt_draft` 那一行**；`update_draft` **未改**；无 `user_typed` |
+| 27 | **（P1-4）契约正则含 `match-results/\{X\}/revoke`** | grep 断言正则里有这条分支（`{X}` 是**数字 id**）；**删掉它 → 脚本报红「实际 19 个」** |
+| 28 | **（P1-5）撤销端点有 `row.category` 前置校验** | AC-435（new 行 → 404 + 专属文案） |
+
+---
+
+## 5. 验证记录
+
+> 每完成一个 Task 填一行；**前台部分必须写清「截图落哪、看了哪几处、看到了什么」**——只写「e2e 通过」不算。
+
+| 任务 | 命令 | 真实数字 | 前台截图 / 核对结论 |
+|---|---|---|---|
+| _（待填）_ | | | |
+
+---
+
+## 6. 实施中调整的地方
+
+> 与计划的偏差写在这里（收官总结素材）。
+
+### 6.1 评审发现的 6 处问题 → 已修（**2026-12-18 评审后修订**）
+
+> 评审方式：**实读代码逐条核对**三件套的每个断言（不靠文档自证）。
+> 结论：6 处问题，其中 **3 处是会导致实施返工的实质缺口**（P0-1 / P0-2 / P0-3）、
+> **2 处是文档精度**（P1-4 / P1-5）、**1 处是架构假设错误**（P2-6）。
+> **两处由用户拍板**（P0-3 选 A / P2-6 简化三态），其余按评审给的修法改。
+
+| # | 级别 | 问题 | 修法 | 已改到哪 |
+|---|---|---|---|---|
+| **P0-1** | 🔴 实质缺口 | **`context_lines` 在详情端点根本没返回**——`_match_context_fields` 只解了 `raw_context` / `ai_description` / `ai_status`，`MatchEntityDetailOut` 也没这个字段。而 `hit_line_index` 正是要相对它定位 → **基座不存在** | ① `_match_context_fields` 加解 `context_lines` + `MatchEntityDetailOut` 加字段；② **`hit_line_index` 定义改成「命中行在 `raw_context` 块里的行号」**（不是原文行号）；③ `EXPECTED_PAIRS` **仍是 32**（子类同属一对） | spec §4.1 / §5.5 / §6.3 / AC-440 / §7.2 #8；plan §2.3.2 / §2.4 / §2.5.1 / Z22；tasks T262 / T263 / **R22** |
+| **P0-2** | 🔴 实质缺口 | **`hit_line_index` 在表格行上会错位**——`build_context` 把表头**插到最前**并**从原位跳过**，`raw_context` 又可能被 `CONTEXT_MAX_LENGTH` 截断 → 与 `context_lines` **不是同一坐标系**；原方案的「位置跟着挪」**无法落成公式** | **`build_context` 直接返回命中行在 `parts` 里的下标**（函数内部最清楚）→ **统一公式，无偏移判断**；被截断时返回 `0`（定位不到 → 不高亮） | spec §4.1 / §6.3 / AC-440；plan §2.3.2（方案 A/B/C 对比）/ §2.5.1 对照表 / 坑表；tasks T261 / T263 / **R23** |
+| **P0-3** | 🔴 实质缺口 | **「引擎侧已经有逐跳置信度」这个判断不成立**——`graph_walk.walk` 里 `new_confidence = confidence * edge.confidence` **只保留终点值**，`WalkPath` 只有**一个** `path_confidence`；`match_scope._merge_best` 的字典也是「章节 → 终点值」。**逐跳值根本产不出来**，且原方案会**破「`graph_walk.py` 零改动」红线** | **用户拍板方案 A**：`WalkPath` 加 `hop_confidences: tuple[Decimal, ...]`，`walk` 里**只加一行**记录逐跳累计值；**BFS / 断环 / 连乘 / 剪枝零改动**；**Z6 改为「只允许加字段，不改算法」**，新增 **Z21** 逐行钉住 | spec §3.3 / §9 / §10；plan §2.3.3（方案 A/B 对比）/ 文件清单 / Z6 / **Z21** / 变异测试 / 坑表；tasks **新增 T261.1 子任务**（避免破 R12「≤ 5 文件」）/ T261 / R21 |
+| **P1-4** | 🟠 文档精度 | **契约正则的形态会写错**——`_MATCH_ANALYSIS_PATH` 现有分支是 `match-results/\{X\}`，revoke 的真实路径是 `analyses/{X}/match-results/{X}/revoke`，**`{X}` 是数字 id**；照原文字面意思写成 `match-results/revoke` **匹配不到** → 前后端都漏收 → **假绿** | 正则加 **`match-results/\{X\}/revoke`** 分支；**T266 增「契约脚本专项核对」小节**（正则形态 + 端点数 + 变异测试「删掉分支 → 报红」） | spec §7.2 #8；plan §2.4 / Z19 / 变异测试 / 坑表；tasks T266（专项核对表）/ R13 / **R27** |
+| **P1-5** | 🟠 文档精度 | **撤销端点缺 `row.category` 前置校验**——`category` 的 CHECK 允许 `'new'`，但主表只收 `changed` / `affected`；传一条 new 行会一路走到「查不到映射 → 404」，**错误文案误导用户**（以为映射丢了） | 端点加前置校验 `row.category not in ('changed','affected')` → **404**（**仍复用 `INCREMENTAL_ANALYSIS_NOT_FOUND`，N2 不新增**）+ **专属文案**「该行是新增类（new），不在主表，无可撤销的『受影响』映射」 | spec §5.2 链路图 / §5.4 错误码表 / AC-435；plan §2.1.3 代码骨架 / 变异测试；tasks T265 / R28 |
+| **P2-6** | 🟡 架构假设错误 | **F-1 的四态机在当前架构里没有落点**——`update_draft` **只处理 `name` / `description` / `label_type` / `source_chapter_id`**，**根本不处理 `parent_module_name`**；前端是**采纳时才提交**模块名 → 「保存草稿时写 `user_typed`」**做不到**，「`PATCH` 拒绝改已 confirmed 的模块名」**在防一个不存在的漏洞** | **用户拍板简化三态**：`null` / `ai_suggested` / `confirmed`（`confirmed` 是**采纳时**产生）；**删掉「`PATCH` 拒绝再改」**；`new_drafts.py` 只需在 `adopt_draft` **加一行**（`update_draft` 零改动）→ **Z16 范围反而更小** | spec §3.0 D9/D10 / §3.0.1 / §3.5 / §4.1 列注释 / §6.7 / AC-451 / AC-452 / §10；plan §2.7.1（四态→三态）/ 文件清单 / Z16 / 变异测试；tasks T268 / R26 |
+
+**修订后的编号确认**：**AC-433 ~ AC-457 不变**（未新增、未删除）、
+**迁移号 `0041` 不变**、
+**任务号 T259 ~ T271 增为 T259 ~ T272**（新增 **T261.1** 子任务，见下）。
+
+> **⚠️ 任务号的一处增补**：P0-3 要改 `graph_walk.py`，若并进 T261 会有 **6 个文件**
+> → **破 R12「单任务 ≤ 5 文件」**。
+> **解法**：拆出 **T261.1「引擎层：逐跳置信度」**（纯引擎层、不连库、3 个文件），
+> T261 变成 5 个文件。
+> **编号写成 `T261.1`**（不是 `T261` + `T262` 顺延）——**保持 T262~T271 的既有编号不变**，
+> 免得所有交叉引用（AC 映射、依赖图、红线表）都要重排。
+
+### 6.2 实施中的其他偏差
+
+| 任务 | 偏差 | 为什么 |
+|---|---|---|
+| _（待填）_ | | |
