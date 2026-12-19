@@ -27,6 +27,7 @@ import {
   listBaselineRevisions,
   listChapters,
   listDocuments,
+  revokeMatchResult,
   runScopeMatch,
 } from '../api'
 import type {
@@ -51,6 +52,7 @@ import MatchTraceDrawer from './MatchTraceDrawer'
 import {
   MATCH_DUPLICATE_LABEL_HINT,
   downloadMatchCsv,
+  matchedTargetLabel,
   toAggregateTableRow,
   toTableRow,
 } from './matchMeta'
@@ -143,7 +145,7 @@ function resolvePollTimeout(): number {
  * 同一项目可能有多份 approved 快照，用户要能明确知道「我这次比的是哪一版基线」。
  */
 export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
-  const { message } = AntdApp.useApp()
+  const { message, modal } = AntdApp.useApp()
 
   const [revisions, setRevisions] = useState<BaselineRevision[]>([])
   const [revisionId, setRevisionId] = useState<number | null>(null)
@@ -895,6 +897,76 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
     }
   }
 
+  /**
+   * 【撤销】一条匹配结论（15.6 期 T266 · AC-437）。
+   *
+   * **二次确认是硬要求**：撤销 = 标签失效（`cleared`）+ 结果行归档
+   * （`archived`）——**不可逆**（行不再回到主表）。没有确认等于没有后悔药。
+   *
+   * **弹窗必须列出实体名与匹配到的基线**：用户点【撤销】时看到的是
+   * 一行表格，**记不住是哪一行**——不列出上下文，他只能凭印象点确认。
+   *
+   * **默认原因 = 误判**（后端 `CLEAR_REASONS` 的 `misjudged`）：
+   * 「撤销」这个动作本身就意味着「模型判错了」——不需要用户再选一次原因。
+   *
+   * **用 `modal.confirm` 而不是行内 `Popconfirm`**：与 12.8 期 T164 的
+   * 归档/删除二次确认同款（`ProjectBaselineTree.tsx`）——
+   * 居中确认框能完整列出实体名与基线名，气泡挂不下这些内容。
+   *
+   * **成功后刷新主表**：撤销后该行 `archived` → **退出主表**（后端
+   * `list_match_results` 只收 `status='active'`）。不刷新的话那一行
+   **还留在屏幕上**——用户会以为撤销失败了。
+   */
+  const confirmRevoke = useCallback(
+    (row: MatchTableRow) => {
+      const analysisId = row.analysis_id
+      modal.confirm({
+        title: `撤销「${row.entity_name}」的匹配结论？`,
+        content: (
+          <div data-testid="match-revoke-confirm-body">
+            <p>撤销后：</p>
+            <ul>
+              <li>
+                该行的判定结论**作废**（不再出现在主表与累加视图）；
+              </li>
+              <li>
+                已固化的标签**失效**（原因：误判），历史记录仍可查。
+              </li>
+            </ul>
+            <p>
+              匹配到的基线：<strong>{matchedTargetLabel(
+                row.matched_target_type,
+                row.matched_target_id,
+                row.matched_target_name,
+              )}</strong>
+            </p>
+          </div>
+        ),
+        okText: '撤销',
+        cancelText: '取消',
+        okButtonProps: { danger: true },
+        onOk: async () => {
+          try {
+            await revokeMatchResult(projectId, analysisId, row.id)
+            message.success('已撤销 1 条')
+            // **刷新主表**：撤销后该行退出主表，不刷新它还留在屏幕上。
+            await loadAnalysis(analysisId)
+          } catch (error) {
+            // **409 `LABEL_ALREADY_CLEARED`**：撤销**不幂等**——
+            // 标签已清 → 再撤的前提不成立。要说清「已经被撤销过」。
+            if (errorCode(error) === 'LABEL_ALREADY_CLEARED') {
+              message.error('该行已被撤销过了')
+            } else {
+              message.error(errorMessage(error))
+            }
+            throw error
+          }
+        },
+      })
+    },
+    [loadAnalysis, message, modal, projectId],
+  )
+
   function exportCsv() {
     if (!tree) return
     // **导出的是「当前视图」的行**：累加视图下导出的是聚合结果。
@@ -1199,6 +1271,7 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
                       selectedIds={selectedRowIds}
                       onSelectedChange={setSelectedRowIds}
                       onOpenDetail={setTraceRow}
+                      onRevoke={confirmRevoke}
                       readOnly={viewMode === 'aggregate'}
                       onGoToBatch={viewMode === 'aggregate' ? (id) => void goToBatch(id) : undefined}
                     />

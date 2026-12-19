@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # ---- 期望数量锚点（§3.7 铁律二）----
 # 解析数少于这个值说明解析器瞎了，而不是「恰好都对」。
 # **本期新增端点 / 类型时必须同步改这两个常量。**
-EXPECTED_ENDPOINTS = 19  # 13 期 T197~T199：impact / review / changed-entities
+EXPECTED_ENDPOINTS = 20  # 13 期 T197~T199：impact / review / changed-entities
 #                        / new-drafts / patch / adopt / skip / settle
 #                        + 14 期 T227 补引用边：PATCH links/{id}、GET links/{id}/history
 #                        + 15 期 T243 补新链路 5 个：scope-run / scope-progress
@@ -34,6 +34,9 @@ EXPECTED_ENDPOINTS = 19  # 13 期 T197~T199：impact / review / changed-entities
 #                        /incremental/ 下、不在 /analyses/ 下**——
 #                        GET match-batches / GET match-aggregate
 #                        / GET match-analyzed-chapters
+#                        + 15.6 期 T266 补【撤销】：POST match-results/{id}/revoke
+#                        （**前端开始调它的那一刻才改**——契约脚本核对的是
+#                        「**前端调用的**端点」，前端不调就数不到）
 EXPECTED_PAIRS = 31  # 11 个实体 schema + 2 个分页信封（13.5 期 T204 加 BaselineContentOut）
 #                      + 14 期 T227 补 ChapterLinkOut / ChapterLinkHistoryItem
 #                      + 15 期 T243 补新链路 8 对（见 PAIRS 末尾）
@@ -561,9 +564,17 @@ _CHAPTER_LINK_HISTORY = re.compile(
 #
 # 15 期 T245：新增 `run-logs`（模型运行留痕）——同样挂在 `analyses/` 下，
 # 一并进本判据（否则前后端都会漏收 → 集合一致但**漏检**，等于没查）。
+#
+# 15.6 期 T266：新增 `match-results/{X}/revoke`（【撤销】）。
+#
+# ⚠️ **`{X}` 是数字 id，不是字面量 `revoke`**（评审修订 P1-4）：
+# 真实路径是 `analyses/{X}/match-results/{X}/revoke`——
+# 写成 `match-results/revoke` **匹配不到** → 前后端**双双漏收** →
+# 集合比对「一致」但**一个都没查**（**假绿**）。这是 P1-4 的原话。
 _MATCH_ANALYSIS_PATH = re.compile(
     r"^/api/projects/\{X\}/incremental/analyses/\{X\}/"
-    r"(scope-run|scope-progress|scope-tree|run-logs|match-results|match-results/\{X\}|match-results/apply)$"
+    r"(scope-run|scope-progress|scope-tree|run-logs|match-results"
+    r"|match-results/\{X\}/revoke|match-results/\{X\}|match-results/apply)$"
 )
 # 15.5 期 T248/T249/T251：批次 / 累加 / 已分析章节——**挂在 `/incremental/` 下，
 # 不在 `/incremental/analyses/` 下**（它们是**项目级**的，不是某一次分析的）。

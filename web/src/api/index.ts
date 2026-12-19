@@ -2593,6 +2593,36 @@ export async function applyMatchResults(
   return data
 }
 
+/**
+ * 【撤销】的结果（15.6 期 T266 · AC-437）。
+ *
+ * **响应极简**：撤销后前端要做的只是**刷新主表**（该行会消失），
+ * **不渲染标签对象**——与 `apply` 的 `ImpactReviewResult` 同款极简。
+ */
+export interface MatchRevokeResult {
+  revoked: boolean
+  /** 被撤销的匹配结果行 id。 */
+  result_id: number
+  /** 被清除的基线标签 id（排障用）。 */
+  label_id: number
+}
+
+/**
+ * 【撤销】一条匹配结果：标签失效（`cleared`）+ 结果行归档（`archived`）。
+ *
+ * **不幂等**：重复撤销 → **409 `LABEL_ALREADY_CLEARED`**。
+ */
+export async function revokeMatchResult(
+  projectId: number,
+  analysisId: number,
+  resultId: number,
+): Promise<MatchRevokeResult> {
+  const { data } = await client.post<MatchRevokeResult>(
+    `${MATCH_ANALYSES(projectId)}/${analysisId}/match-results/${resultId}/revoke`,
+  )
+  return data
+}
+
 /* -------------------------------------- 系统设置：大模型配置（06） */
 
 export type LlmProviderStatus = 'active' | 'disabled'

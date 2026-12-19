@@ -26,6 +26,13 @@ interface Props {
   /** 点【详情】→ 打开详情抽屉（T240 实现）。 */
   onOpenDetail?: (row: MatchTableRow) => void
   /**
+   * 点【撤销】→ 撤销这一行的匹配结论（15.6 期 T266 · AC-437）。
+   *
+   * **累加视图下不可用**：累加视图是**跨批次**的聚合，一行不属于任何单一
+   * 批次 → 没有「这一批的映射行」可撤（撤销的语义是「撤掉这一轮产出」）。
+   */
+  onRevoke?: (row: MatchTableRow) => void
+  /**
    * **累加视图 = 只读**（15.5 期 T250 · AC-413 / R13）。
    *
    * **跨批次混选固化会 409**（D2）：「部分冲突整批 409」且归属不清——
@@ -72,13 +79,33 @@ const SOURCE_BATCH_COLUMN_WIDTH = 100
 const SOURCE_VERSION_COLUMN_WIDTH = 90
 
 /**
+ * 【操作】列宽（15.6 期 T266）。
+ *
+ * **从 90px 加宽到 150px**：操作列现在有**两个**按钮（【详情】【撤销】），
+ * 90px 放不下 → 表头「操作」两字折成两行 / 按钮挤在一起（15 期 T239 实测
+ * 踩过：操作列变宽会压折表头）。
+ *
+ * **150px 的算法**：两个 `size="small"` 按钮（各约 52px）+ 间距 8px +
+ * 单元格左右内边距（各 8px）≈ 128px，留 20px 余量。
+ */
+const ACTION_COLUMN_WIDTH = 150
+
+/**
  * 表格总宽（各列宽之和 + 行首复选框列）。
  *
  * **给 `scroll.x` 用**：表格窄于这个值时**横向滚动**，而不是压缩列宽——
  * 压缩会让「实体名称」「匹配到的基线」折行，行高失控。
  */
 const TABLE_TOTAL_WIDTH =
-  240 + 90 + 110 + 100 + 220 + REASON_COLUMN_WIDTH + 100 + 90 + 60
+  240 +
+  90 +
+  110 +
+  100 +
+  220 +
+  REASON_COLUMN_WIDTH +
+  100 +
+  ACTION_COLUMN_WIDTH +
+  60
 
 /** 累加视图的总宽（多出【来源批次】【来源版本】两列）。 */
 const AGGREGATE_TABLE_TOTAL_WIDTH =
@@ -152,6 +179,7 @@ export default function MatchEntityTable({
   selectedIds,
   onSelectedChange,
   onOpenDetail,
+  onRevoke,
   readOnly = false,
   onGoToBatch,
 }: Props) {
@@ -329,15 +357,40 @@ export default function MatchEntityTable({
     {
       title: '操作',
       key: 'actions',
-      width: 90,
+      width: ACTION_COLUMN_WIDTH,
       render: (_: unknown, row) => (
-        <Button
-          size="small"
-          data-testid={`match-entity-detail-${row.id}`}
-          onClick={() => onOpenDetail?.(row)}
-        >
-          详情
-        </Button>
+        <Space size={4}>
+          <Button
+            size="small"
+            data-testid={`match-entity-detail-${row.id}`}
+            onClick={() => onOpenDetail?.(row)}
+          >
+            详情
+          </Button>
+          {/*
+            **【撤销】与【详情】位置分离、文案不同**（R21）：
+            两个按钮挤在一起会让用户误点——【撤销】是**不可逆**的动作
+            （标签失效 + 行归档），误点的代价远大于【详情】。
+
+            **累加视图下不渲染**（AC-413 / D7）：累加视图是跨批次聚合，
+            一行不属于任何单一批次 → 没有「这一批的映射行」可撤。
+
+            **守卫只看 `readOnly`（单一出处）**：调用方**不要**再靠
+            「不传 `onRevoke`」来表达只读——那会形成**双重防御**：
+            守卫写在两处，哪一处写错都可能被另一处掩盖（变异测试实测：
+            去掉这里的 `!readOnly` 而调用方仍然不传 → 用例全绿，**钉不住**）。
+          */}
+          {onRevoke && !readOnly ? (
+            <Button
+              size="small"
+              danger
+              data-testid={`match-entity-revoke-${row.id}`}
+              onClick={() => onRevoke(row)}
+            >
+              撤销
+            </Button>
+          ) : null}
+        </Space>
       ),
     },
   ]
