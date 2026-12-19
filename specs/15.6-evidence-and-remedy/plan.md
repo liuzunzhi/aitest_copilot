@@ -358,6 +358,13 @@ def build_context(lines, index) -> tuple[str, int, int, int]:
     """
 ```
 
+> **⚠️ 实施落点（T261 实跑后修正）**：上面这个 4 元组签名**没有直接改**
+> `build_context`——它是 15.5 期（T254）的既有接口，既有测试按 3 元组解包，
+> 改签名会让**既有测试全红**（R19「既有测试只改 1 条」）。
+> **实改为**：新增 `build_context_detail`（4 元组，**唯一算法出处**），
+> `build_context` 变成**兼容层**（内部调 `build_context_detail` 再丢掉第 4 项）。
+> → **命中行号仍只有一处算法**，既有调用方零改动。
+
 **命中行在 `parts` 里的下标怎么算**（函数内部）：
 
 - 构造 `parts` 时**记录命中行落在第几段**（`parts` 是逐行 `append` 的，天然有序）；
@@ -869,6 +876,10 @@ hop_confidence=list(hops) if hops else None,      # 与 graph_path 一一对应
 | `hop_confidences` **少一个元素**（实施期 T261.1 实测） | AC-442 引擎侧（长度 == 跳数红） |
 | `hop_confidences` **末位取单边置信度**（不是累计值，实施期 T261.1 实测） | AC-442 引擎侧（末位 == `path_confidence` 红） |
 | **上游逐跳明细不跟着链一起翻**（实施期 T261.1 实测） | 上游逐跳与链**逐位对齐**红（`[10,20,30] != [30,20,10]`） |
+| 表格行的 `hit_line_index` **不因表头 +1**（实施期 T261 实测） | AC-440（表格行命中行号红） |
+| `context_text` 又退回「**只有新增类写**」（实施期 T261 实测） | AC-440 / AC-441 / 既有那条改动用例红 |
+| `hop_confidence` 无扩散时写 **`[]`** 而不是 `NULL`（实施期 T261 实测） | AC-443（`hop_confidence is None` 红） |
+| `hit_line_index` 定位不到时落 **`0`** 而不是 `NULL`（实施期 T261 实测） | 「截断 → `NULL`」用例红 |
 | e2e 造 10 条（不是 11 条） | AC-449 |
 
 ---
