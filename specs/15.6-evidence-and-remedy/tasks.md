@@ -16,7 +16,7 @@
 | 任务号区间 | **T259 ~ T271 + T261.1 + T265.1**（15.5 期收尾 T258；**T261.1 是 2026-12-18 评审新增的子任务**，见 §6.1；**T265.1 是 2026-12-19 实施期新增的子任务**，见 §6.2 偏差 #1） |
 | AC 区间 | **AC-433 ~ AC-457**（15.5 期收尾 AC-432；**AC-457** = 2026-12-17 Review 追加的「撤销同事务」断言） |
 | 后端全量基线 | **2783 passed / 0 failed**（15.5 期收官实跑 2026-12-16，干净库 `aitest_copilot_clean`，串行 11m47s）—— **15.6 期起始基线** |
-| **后端全量（当前）** | **2809 passed / 1 failed**（2026-12-19 实跑，干净库串行 13m05s）—— 那 1 条红是**登记的存量红** `test_ac_185_timeout_kills_the_child_process`，**`git stash` 复核过**（干净树上同样红）→ **非本期引入** |
+| **后端全量（当前）** | **2821 passed / 0 failed**（2026-12-19 T259 实跑，干净库串行 10m35s；= 2810 既有 + 11 新增）—— 登记的存量红 `test_ac_185_timeout_kills_the_child_process` **本轮跑绿**（仍按存量红登记、不修） |
 | e2e 基线 | **144 条**（PROGRESS §4 登记：15.5 期收官 22 条 + 历史 122 条），存量红 **2 条**（`ac_31_lifecycle` / `ac_33_34_archived`） |
 | 前端基线 | `npm run build` 零报错；`npm run lint` **33 warnings / 0 errors**，本期**零新增** |
 | 契约脚本基线 | `EXPECTED_ENDPOINTS = 19`、`EXPECTED_PAIRS = 31` —— 本期改为 **20 / 32**（**端点数已在 T266 改成 20**；**字段组 32 仍待 T262**） |
@@ -119,14 +119,15 @@
 
 ### T259 · 迁移 `0041`（新表 + 两列 + 注释放宽 + 草稿一列 + 模板播种）
 
-> **⚠️ 实施状态（2026-12-19）**：本 Task 的**迁移部分已提前完成**，
+> **✅ 已完成（2026-12-19，迁移部分 commit `519b522` · 用例部分 commit `e9327d5`）**。
+> **⚠️ 实施状态说明**：本 Task 的**迁移部分已提前完成**，
 > 但**不是在 T259 里做的**——因为 T265 的撤销端点撞上了结果行唯一键的
 > **存量缺陷**（撤销归档一行时，若该分析此前已有同实体名的 archived 行
 > → 撞 1062 → 撤销直接 500），**必须先修键**。
 > **用户拍板**：`0041 = 唯一键修复 + 本 Task 原定的三组`，**一次做完**。
-> → 实际执行单元是 **T265.1**（见 §6.2 偏差 #1）；
-> **本 Task 剩余的只有「补 `test_match_evidence.py` 的迁移用例」**
-> （AC-454 / AC-455 / AC-456）。
+> → 迁移实际执行单元是 **T265.1**（见 §6.2 偏差 #1）；
+> **用例部分**（`test_match_evidence.py` 迁移段，AC-454 / AC-455 / AC-456）
+> 于 T267 之后补齐（commit `e9327d5`，含 1 条口径偏差见 §6.2 偏差 #7）。
 
 **前置**：无（纯迁移，可最先做）。
 **产出**
@@ -159,7 +160,7 @@ $env:DB_DSN="mysql+pymysql://aitest:aitestpass123@127.0.0.1:3306/aitest_copilot_
 | 项 | 判据 |
 |---|---|
 | 静态检查 | `check_migrations.py` **0 ERROR**（WARN 全是存量，0041 零新增） |
-| 往返 | `upgrade head` → head=`0041` + 新表存在 + 两列存在 + 模板存在；`downgrade 0040` → **新表 / 两列 / 草稿列 / 模板行全部消失**，**但草稿行、结果行、批次行一个不少**（AC-455）；再 `upgrade head` 回来 |
+| 往返 | `upgrade head` → head=`0041` + 新表存在 + 两列存在 + 模板存在；`downgrade 0040` → **新表 / 两列 / 草稿列消失、模板行停用（`status='disabled'`）**，**但草稿行、结果行、批次行一个不少**（AC-455）；再 `upgrade head` 回来 |
 | 结构零漂移 | 4 条 `check_migration.py` 全部「[ OK ] 与 ORM 一致（无漂移）」 |
 | 模板正文零漂移 | 模板 `system_prompt` 与 `MATCH_SEMANTIC_SYSTEM_PROMPT` **逐字一致**（AC-454）+ `version_no=1` + 首行以 `[MATCH_SEMANTIC]` 开头 |
 | 注释 | `context_text` 的注释已是「所有类别都写」的新口径 |
@@ -659,7 +660,7 @@ T265.1（0041 迁移 + 唯一键修复）── T265（撤销端点）── T26
   ├── T261.1（引擎层逐跳）─┼→ T261（结果行落库）─┐
   ├── T268（F-1）── T269（G-2）              ├→ T262（详情端点 + 契约）→ T263（③段）/ T264（④段）
   └── T269（G-2）                           ┘
-  └── T259（补 test_match_evidence.py 的迁移用例）
+  └── T259（补 test_match_evidence.py 的迁移用例）  ✅ 已完成
 
 T267（已评审展示）      ✅ 已完成        [零依赖，可任意插空]
 T270（CSV 跨页）        [零依赖，纯测试，可任意插空]
@@ -729,6 +730,7 @@ T271（收尾）依赖以上全部
 | **T265**（撤销端点）<br>commit `6997979` | `pytest tests/incremental/test_match_revoke_api.py`<br>`pytest tests/incremental -k "match or revoke"`<br>后端全量（干净库串行） | 新用例 **27 passed**<br>`-k "match or revoke"`：**448 passed**<br>后端全量：**2809 passed / 1 failed**（13m05s）——那 1 条红是**登记的存量红** `test_ac_185_timeout_kills_the_child_process`，**`git stash` 复核过**（干净树上同样红）→ 非本期引入<br>**变异测试 6/6 全部被捕获**：① 改 `category` ② 删映射行 ③ 改审计 action ④ `skip_permission_check` 默认改 `True` ⑤ 归档挪到 `clear_label` 之后 ⑥ 去掉 `row.category` 前置校验 | **无前台改动**（纯后端）。核对结论：标签 `cleared` + 原因 `misjudged` + **映射行仍在** + 行 `archived` + **`category` 逐字不变**；幂等 409 `LABEL_ALREADY_CLEARED`；访客 403 / 非成员 403 / 归档 409 / 跨分析 404 / **new 类 404 + 专属文案**；**AC-457 同事务**（盯 `Session.commit` 调用点：归档的 flush 在第一次 commit 之前） |
 | **T266**（前端【撤销】）<br>commit `8a40c47` | `npm run build` + `npm run lint`<br>`check_frontend_contract.py`<br>`run_e2e.py -k "match_revoke"`<br>`run_e2e.py -k "match"` | build 零报错；lint **33 warnings / 0 errors**（**零新增**）<br>契约脚本绿，前端 **20 端点**<br>新 e2e **3 passed**；既有 match e2e **36 passed**（零回归）<br>**前端变异测试 3/3 全部被捕获**：① 不渲染按钮 ② 不刷新主表 ③ 累加视图也渲染<br>**P1-4 变异测试**：删掉正则分支 → 脚本报「期望解析出 20 个端点，实际 19 个」 | 截图落 **`.screenshots/T266/`**（4 张）。看到：① 操作列**两个按钮**（详情 / 撤销）**位置分离、文案不同**，撤销是 `danger` 样式；② 二次确认弹窗**标题带实体名** + **默认原因「误判」** + **列出匹配到的基线** + 取消/撤销；③ **取消不撤销**（标签仍在、行仍在）；④ 确认后**该行消失**、另一行不受影响、提示「已撤销 1 条」；⑤ 刷新后**该行仍不在主表**；⑥ 累加视图**无【撤销】按钮**（先断言有 2 行，排除「表空」假绿）。**红线实测（非目测）**：行高 **33px ≤ 40**、表头 **39px 单行**（未折行）、`scrollWidth 1330 = clientWidth 1330`（**无横向溢出**） |
 | **T267**（「已评审」前端展示）<br>commit `3bb2f26` | `npm run build` + `npm run lint`<br>`check_frontend_contract.py`<br>`run_e2e.py -k "match_evidence and reviewed"`<br>`run_e2e.py -k "match"` | build 零报错；lint **33 warnings / 0 errors**（**零新增**——首次跑出 34 条 `set-state-in-effect`，把 effect 改成 async IIFE 后归零新增）<br>契约脚本绿：**20 端点 / 31 字段组（零改动）**<br>新 e2e **2 passed**；`-k "match"` 全量 **38 passed**（36 既有 + 2 新，零回归）<br>**变异测试 6/6 全部被捕获**：① active 过滤去掉（cleared 也算）→ AC-447 撤销后提示条红 ② 行级 Tag 不查集合（所有有目标的都标）→ AC-447 未固化行 Tag 红 ③ 累加视图 `reviewedKeys` 不置空 → AC-448 累加视图 Tag 红 ④ 撤销后不刷新已评审 → AC-447 提示条红 ⑤ 提示条累加视图也显示 → AC-448 红 ⑥ 固化后不刷新已评审 → AC-447 固化段提示条红 | 截图落 **`.screenshots/T267/`**（5 张，另逐张查看）。看到：① 批次视图提示条「本轮已评审 2 条 / 共 3 条」+ 进度条，主表 3 行中两行带绿色【已固化】Tag、未固化行没有（**行高实测 ≤ 40px 未撑开**）；② 撤销确认后（不刷新）提示条变「1 条 / 共 2 条」、被撤行消失、另一行 Tag 仍在；③ UI【应用变更】固化剩余行后（不刷新）提示条变「2 条 / 共 2 条」、该行出现 Tag（放大裁图核对过两行 Tag 都在）；④ 累加视图 3 行全在、**无提示条无 Tag**、只有聚合统计条；⑤ 切回批次视图提示条与两个 Tag 恢复 |
+| **T259**（迁移 0041 用例补全）<br>迁移 `519b522` / 用例 `e9327d5` | `pytest tests/incremental/test_match_evidence.py --junitxml=var/pytest-t259.xml`<br>定向回归（evidence + prompt_alignment + new_drafts_migration + revoke_api）<br>后端全量（干净库串行） | 新用例 **11 passed**（AC-454 ×5 / AC-455 ×1 / AC-456 ×5）<br>定向回归 **71 passed**<br>后端全量 **2821 passed / 0 failed**（10m35s）<br>**变异测试 3/3 全部被捕获**：① 迁移里 `MATCH_SEMANTIC_SYSTEM_PROMPT` 副本改一字（200→201 字）→ AC-454 防漂移红 ② downgrade 加一行删草稿行 → AC-455 红（草稿行计数 0）③ ORM 删 `hit_line_index` 列 → AC-456 `check_migration.py` 报漂移红 | **无前台改动**（纯测试）。**AC-455 是真跑往返**（子进程 `downgrade 0040` → `upgrade head`，铁律八）；往返后库回到 head **0041**；downgrade 后模板为 `status='disabled'`（停用非物理删，见 §6.2 偏差 #7） |
 
 ---
 
@@ -776,3 +778,4 @@ T271（收尾）依赖以上全部
 | **4** | **T266** | **「累加视图下【撤销】不可用」的守卫改为单一出处**（`readOnly`）<br>→ e2e 文件名从 `test_match_evidence_ui.py` 改为**新建 `test_match_revoke_ui.py`** | ① 原设计是**双重防御**（面板层「不传 `onRevoke`」+ 表格层 `!readOnly`）→ **变异测试实测**：去掉表格层的 `!readOnly` 而调用方仍然不传 → **用例全绿，钉不住** → 收敛成**只看 `readOnly`**（调用方一律传 `onRevoke`）<br>② e2e 文件名：`test_match_evidence_ui.py` 是 T263 / T264 / T267 的**共用文件**，**各 Task 各自新建独立文件**不合并（tasks §2 T266 原文写的是共用文件，实施时拆开） |
 | **5** | **既有测试** | **改了 3 条而非 1 条**（R19 破例）：① spec §7.1 #1（D2 放宽）；② `test_new_drafts_migration.py` 列数 25 → **26**（0041 加了 `module_name_source`）；③ `test_match_prompt_alignment.py` 硬编码 head → **「不低于」口径** | ②③ 是**加迁移的必然连带**（不是「为了让测试变绿」）：② 该用例 docstring 明写「如果将来给它加列，这条断言转红正是想要的效果」；③ 写死 `assert current == "0040"` = 每加一期迁移就要手改一处（`tests/common/migration_head.py` 的 docstring 明写这是反模式，该文件自己在 line 184 已用 `assert_migration_at_least`）。**②③ 已补进 spec §7.1** |
 | **6** | **T267** | ① **多改 1 个文件 `matchMeta.ts`**（新增 `reviewedTargetKey` 纯函数）→ 实际改 **4 个文件**（≤ 5）；② 提示条文案按 **spec §6.6 + 用户口径**「本轮已评审 N 条 / 共 M 条」（T267 原断言行写的「已固化到基线 N 条 / 本轮判定 M 条」**已改**）；③ 原计划只写「接 `applied-labels` + 提示条 + 行级 Tag」，实施时**补了撤销后 / 固化后「不刷新页面即回落」的断言**（否则面板漏刷已评审数据也能绿） | ① 面板建集合、表格查成员**必须同一口径**——各写一份分隔符 / 字段顺序，改一处另一处就静默不匹配（Tag 消失但不报错）→ 抽成纯函数放 `matchMeta.ts`（与 `matchedTargetLabel` 同一类）；② spec §6.6 与用户消息都是「本轮已评审 N 条 / 共 M 条」，**以 spec + 用户为准**（tasks.md 原行是笔误性不一致）；③ 变异测试要求：**撤销 / 固化两个刷新点各有一条变异必须被抓到**（实测 6/6 全红） |
+| **7** | **T259** | ① 本 Task 实际**只有测试产出**（`test_match_evidence.py` 迁移段 11 条）——迁移本体早在 T265.1 落地；② **AC-454 的「downgrade 后模板行消失」按 `status='disabled'` 停用落地**（不物理删行）——spec AC-454 已做事实注记；③ 用例比 AC 多钉了两处（模板播种不覆盖既有匹配模板 · `context_text` 注释为 D2 新口径）+ AC-456 多验 1 个目标（`uk_imatchresults_unique`） | ② 与 `0037` 同款 precedent：物理删会被 `incremental_analyses.template_id` 的外键挡住（1451），停用对读侧等价（只取 `active`）；③ 均为零成本防漂移钉子（既有模板被误覆盖 / `MODIFY COLUMN` 把注释清空都是真实会发生的回归） |

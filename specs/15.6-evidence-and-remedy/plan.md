@@ -844,6 +844,9 @@ hop_confidence=list(hops) if hops else None,      # 与 graph_path 一一对应
 | 行级【已固化】Tag **不查匹配集合**（有 `matched_target_*` 就标，实施期 T267 新增） | AC-447（未固化的那行不应有 Tag） |
 | 主表提示条 / 行级 Tag **在累加视图也渲染**（`viewMode` 判断被去掉；提示条与 `reviewedKeys` 两处各自独立，实施期 T267 新增） | AC-448（累加视图下两者都 `count == 0`） |
 | 撤销 /【应用变更】后**不刷新已评审数据**（`loadAppliedLabels` 调用被去掉；两处各自独立，实施期 T267 新增） | AC-447（**不刷新页面**断言提示条数字回落 / 增长） |
+| 迁移 `0041` 的 `MATCH_SEMANTIC_SYSTEM_PROMPT` 逐字副本改一个字（实施期 T259 实测） | AC-454（副本与模块常量逐字一致必红） |
+| `downgrade` 顺手删业务行（如 `DELETE FROM baseline_new_drafts`，实施期 T259 实测） | AC-455（草稿行 / 结果行 / 批次行计数必须仍为 1） |
+| ORM 少声明 0041 新列（如删 `hit_line_index`，实施期 T259 实测） | AC-456（`check_migration.py` 报结构漂移） |
 | e2e 造 10 条（不是 11 条） | AC-449 |
 
 ---

@@ -885,7 +885,7 @@ service.revoke_match_result(session, project_id, analysis_id, result_id, actor)
 | **AC-451** | 给定一条 `module_name_source='ai_suggested'` 的草稿，当用户**采纳**它，则 `module_name_source` 变 `'confirmed'`（**评审修订 P2-6**：三件套原稿里的「`PATCH` 拒绝改已确认的模块名」这条**已删**——`PATCH` 本来就改不了模块名，**不需要新增拒绝逻辑**） |
 | **AC-452** | 给定用户**采纳时**选了 / 输入了模块名（不论来自 AI 推导还是用户自己填），则该草稿的 `module_name_source` 最终为 **`'confirmed'`**（**评审修订 P2-6：状态机简化为三态**，`user_typed` 态已删——**采纳时无法区分「选的」还是「输入的」**，且草稿行本就**没有模块名编辑能力**，采纳后草稿 `status='adopted'` → `_ensure_pending` 拦住任何后续修改） |
 | **AC-453** | 给定 `prompt_templates` 里有「增量分析·语义补全·防呆」且管理员改了 `system_prompt`，当跑匹配，则**补全用的就是改后的 Prompt**（**不发版**） |
-| **AC-454** | 给定执行迁移 `0041`，当 `upgrade` 完成，则模板 `version_no=1` 且 `system_prompt` 与 15.5 期的模块常量**逐字一致**（**内容零漂移**）；`downgrade` 后模板行消失、三组列消失（**但草稿行与结果行仍在**） |
+| **AC-454** | 给定执行迁移 `0041`，当 `upgrade` 完成，则模板 `version_no=1` 且 `system_prompt` 与 15.5 期的模块常量**逐字一致**（**内容零漂移**）；`downgrade` 后模板行消失（**实施口径：`status='disabled'` 停用、不物理删行**——与 `0037` 同款，读侧只取 `active` 等价于消失，见 tasks §6.2 偏差 #7）、三组列消失（**但草稿行与结果行仍在**） |
 
 #### 7.3.6 迁移 0041
 
