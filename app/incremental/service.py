@@ -115,6 +115,7 @@ from app.models.incremental import (
     IncrementalConflict,
     IncrementalDecision,
     IncrementalLabel,
+    IncrementalMatchCandidate,
     IncrementalMatchResult,
     PromptTemplate,
 )
@@ -2669,6 +2670,28 @@ def execute_match_run(
         chapter_inputs, cleaned_counts=cleaned_counts
     )
     candidates = match_context.build_candidates(session, project_id=analysis.project_id)
+
+    # **15.6 期 T260 · D12**：候选清单**每轮一份**存档（与结果行**同一事务**）。
+    #
+    # **落库点是这里**（装配完 `candidates`、写结果行之前）——快照必须与
+    # 「模型这一轮实际看到的清单」**逐字节一致**；晚落一步，中间态会被
+    # 「跑完了但清单还没存」污染。
+    #
+    # **重跑先删本 `analysis_id` 的旧行**（`uk_imatchcand_analysis` 是唯一索引）：
+    # 候选清单是**纯派生存档**（重跑会重新生成），删旧的**不丢任何事实**——
+    # 这是 R3「不物理删除业务行」的**唯一豁免**（存档表不是业务数据）。
+    session.execute(
+        delete(IncrementalMatchCandidate).where(
+            IncrementalMatchCandidate.analysis_id == analysis.id
+        )
+    )
+    session.add(
+        IncrementalMatchCandidate(
+            analysis_id=analysis.id,
+            payload=match_context.serialize_candidates(candidates),
+            candidate_count=len(candidates),
+        )
+    )
 
     if progress_task_id:
         progress_store.start(

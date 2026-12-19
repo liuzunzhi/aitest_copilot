@@ -52,6 +52,7 @@ CAPTION_NUMBERED → CAPTION_NEAR_IMAGE → CODE_BLOCK_LEAD
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections.abc import Iterable, Sequence
@@ -565,6 +566,41 @@ def build_candidates(session: Session, *, project_id: int) -> list[MatchCandidat
     return candidates
 
 
+def serialize_candidates(candidates: Sequence[MatchCandidate]) -> str:
+    """把候选清单序列化成**存档格式**的 JSON 字符串（15.6 期 T260 · D12）。
+
+    **手写 9 个字段，不用 `dataclasses.asdict`**（plan §2.2.2）：
+    存档格式是**冻结**的——将来 `MatchCandidate` 加字段，
+    **历史行的解读口径不变**（`asdict` 会让格式跟着对象漂）。
+
+    字段与 `MatchCandidate` **逐字对齐**（含 L2 预标记 `is_entry` /
+    `is_ops_side`——前端不必再判断）：
+
+    ```
+    target_type / target_id / name / description /
+    function_name / module_name / source_chapter / is_entry / is_ops_side
+    ```
+
+    **不裁剪**：这是「模型这一轮**实际看到**的清单」的存档，
+    裁剪了就答不上「模型当时看到了什么」。
+    """
+    payload = [
+        {
+            "target_type": item.target_type,
+            "target_id": item.target_id,
+            "name": item.name,
+            "description": item.description,
+            "function_name": item.function_name,
+            "module_name": item.module_name,
+            "source_chapter": item.source_chapter,
+            "is_entry": item.is_entry,
+            "is_ops_side": item.is_ops_side,
+        }
+        for item in candidates
+    ]
+    return json.dumps(payload, ensure_ascii=False)
+
+
 __all__ = [
     "CAPTION_MAX_LENGTH",
     "CONTEXT_MAX_LENGTH",
@@ -579,4 +615,5 @@ __all__ = [
     "classify_noise",
     "extract_entities",
     "normalize_entity_name",
+    "serialize_candidates",
 ]

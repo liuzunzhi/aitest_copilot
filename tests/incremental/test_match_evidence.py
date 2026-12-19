@@ -5,7 +5,8 @@
 | Task | 覆盖 |
 |---|---|
 | **T259**（本文件当前部分） | AC-454 / AC-455 / AC-456 —— 迁移 `0041` |
-| T260 / T261 / T262 | AC-439 ~ AC-444（候选清单落库 / 两列 / 详情端点） |
+| **T260**（本文件当前部分） | AC-439 —— 候选清单**每轮一份**落库（含重跑替换） |
+| T261 / T262 | AC-440 ~ AC-444（两列落库 / 详情端点） |
 
 **AC-454**：`upgrade` 后模板 `version_no=1` 且 `system_prompt` 与 15.5 期模块常量
 `MATCH_SEMANTIC_SYSTEM_PROMPT` **逐字一致**（迁移文件里是**逐字副本**——两处各写
@@ -33,25 +34,33 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import subprocess
 import sys
+import uuid
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import inspect, select, text
 from sqlalchemy.orm import Session
 
 from app.common.db import get_engine, session_scope
+from app.incremental import match_context, match_prompt
 from app.incremental.match_semantic import (
     MATCH_SEMANTIC_PREFIX,
     MATCH_SEMANTIC_SYSTEM_PROMPT,
 )
 from app.models.baseline_new_drafts import BaselineNewDraft
-from app.models.incremental import IncrementalMatchResult, PromptTemplate
+from app.models.incremental import (
+    IncrementalMatchCandidate,
+    IncrementalMatchResult,
+    PromptTemplate,
+)
 from tests.common.migration_head import assert_migration_at_least
-from tests.incremental import helpers
+from tests.incremental import helpers as H
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -172,15 +181,15 @@ def _seed_committed_business_rows() -> dict:
     往返后要逐字还在（证明 `MODIFY COLUMN` / `ADD COLUMN` 没动到数据）。
     """
     with session_scope() as session:
-        admin = helpers.make_user(session)
-        project = helpers.make_project(session)
-        helpers.add_member(session, project, admin, "project_admin")
-        template = helpers.seed_template(session)
-        revision = helpers.make_revision(session, project)
-        document, version, chapter_rows = helpers.make_document_version(
+        admin = H.make_user(session)
+        project = H.make_project(session)
+        H.add_member(session, project, admin, "project_admin")
+        template = H.seed_template(session)
+        revision = H.make_revision(session, project)
+        document, version, chapter_rows = H.make_document_version(
             session, project, admin, chapters=[("1 概述", "会员中心总览")]
         )
-        analysis = helpers.make_analysis(
+        analysis = H.make_analysis(
             session,
             {
                 "admin": admin,
@@ -405,3 +414,182 @@ def test_ac_456_check_migration_reports_no_drift(args: tuple[str, str]) -> None:
     assert "与 ORM 一致（无漂移）" in completed.stdout, (
         f"check_migration {args} 输出缺「零漂移」标记：\n{completed.stdout}"
     )
+
+
+# ---------------------------------------------------------------- AC-439 候选清单落库（每轮一份）
+
+# **存档格式冻结**：9 个字段，一个不多一个不少（plan §2.2.2）。
+CANDIDATE_PAYLOAD_FIELDS = {
+    "target_type",
+    "target_id",
+    "name",
+    "description",
+    "function_name",
+    "module_name",
+    "source_chapter",
+    "is_entry",
+    "is_ops_side",
+}
+
+
+def _create_analysis(client: TestClient, db: Session, chain: dict) -> int:
+    """建一条新链路分析记录（走 T235 的端点）。"""
+    headers = H.login(client, chain["admin"])
+    response = client.post(
+        H.BASE.format(project_id=chain["project"].id) + "/match-analyses",
+        json={
+            "baseline_revision_id": chain["revision"].id,
+            "chapter_ids": [chapter.id for chapter in chain["chapters"]],
+        },
+        headers=headers,
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["analysis_id"]
+
+
+def _run_match(db: Session, chain: dict, analysis_id: int, *, queue=None):
+    """跑一轮匹配（走 `execute_match_run`，与 T237 同款）。"""
+    from app.incremental import service as inc_service
+    from app.llm.mock import MockProvider
+
+    analysis = inc_service.load_analysis(
+        db, project_id=chain["project"].id, analysis_id=analysis_id
+    )
+    return inc_service.execute_match_run(
+        db, analysis=analysis, provider=MockProvider(queue=queue)
+    )
+
+
+def _candidate_rows(db: Session, analysis_id: int) -> list[IncrementalMatchCandidate]:
+    """本分析的候选清单存档行（`expire_all` 后重读，避免命中会话缓存）。"""
+    db.expire_all()
+    return list(
+        db.scalars(
+            select(IncrementalMatchCandidate).where(
+                IncrementalMatchCandidate.analysis_id == analysis_id
+            )
+        )
+    )
+
+
+def _match_payload(function_id: int) -> str:
+    """Mock 回一条「命中该基线功能」的结论。"""
+    return json.dumps(
+        {
+            "match": "depend",
+            "matched_target_type": "function",
+            "matched_target_id": function_id,
+            "impact_level": "low",
+            "confidence": 0.9,
+            "reasons": ["同一功能"],
+        }
+    )
+
+
+def test_ac_439_candidate_snapshot_saved_once_per_run(
+    client: TestClient, db: Session
+) -> None:
+    """AC-439：一轮匹配 → 清单表**恰好 1 行**，且内容与本轮候选一致。"""
+    chain = H.build_chain(db, chapters=[("1 支付", "下单。")])
+    function = chain["structure"]["function"]
+    analysis_id = _create_analysis(client, db, chain)
+
+    _run_match(db, chain, analysis_id, queue=[_match_payload(function.id)])
+
+    rows = _candidate_rows(db, analysis_id)
+    assert len(rows) == 1, f"一轮一份：清单表应恰好 1 行，实际 {len(rows)} 行"
+    row = rows[0]
+
+    candidates = match_context.build_candidates(db, project_id=chain["project"].id)
+    assert row.candidate_count == len(candidates), "candidate_count 必须等于本轮候选数"
+    payload = json.loads(row.payload)
+    assert len(payload) == row.candidate_count, "payload 数组长度必须等于 candidate_count"
+
+    # **字段齐全**：每条恰好 9 个字段（存档格式冻结）
+    for item in payload:
+        assert set(item) == CANDIDATE_PAYLOAD_FIELDS, f"字段集漂移：{sorted(item)}"
+
+    # **与 Prompt 同源**：存档里的每个值与 `MatchCandidate` 逐字一致
+    by_id = {candidate.target_id: candidate for candidate in candidates}
+    for item in payload:
+        candidate = by_id[item["target_id"]]
+        assert item["target_type"] == candidate.target_type
+        assert item["name"] == candidate.name
+        assert item["description"] == candidate.description
+        assert item["function_name"] == candidate.function_name
+        assert item["module_name"] == candidate.module_name
+        assert item["source_chapter"] == candidate.source_chapter
+        assert item["is_entry"] == candidate.is_entry
+        assert item["is_ops_side"] == candidate.is_ops_side
+
+    # **存储量**：不是「每行一份」的成千条副本
+    assert len(row.payload.encode("utf-8")) <= 400 * max(row.candidate_count, 1)
+
+
+def test_ac_439_snapshot_agrees_with_prompt_render(
+    client: TestClient, db: Session
+) -> None:
+    """存档 = 模型这一轮**实际看到**的清单（与 `_render_candidate` 同一份数据）。"""
+    chain = H.build_chain(db, chapters=[("1 支付", "下单。")])
+    function = chain["structure"]["function"]
+    analysis_id = _create_analysis(client, db, chain)
+
+    _run_match(db, chain, analysis_id, queue=[_match_payload(function.id)])
+
+    rows = _candidate_rows(db, analysis_id)
+    assert len(rows) == 1
+    payload = json.loads(rows[0].payload)
+    candidates = match_context.build_candidates(db, project_id=chain["project"].id)
+    by_id = {candidate.target_id: candidate for candidate in candidates}
+
+    assert payload, "本轮有基线功能 → 清单不应为空"
+    for item in payload:
+        line = match_prompt._render_candidate(by_id[item["target_id"]])
+        assert item["name"] in line, f"存档名字不在 Prompt 行里：{line}"
+        assert f"入口类：{'是' if item['is_entry'] else '否'}" in line
+        assert f"运维侧词：{'是' if item['is_ops_side'] else '否'}" in line
+
+
+def test_ac_439_rerun_replaces_snapshot(client: TestClient, db: Session) -> None:
+    """**重跑同一分析**：清单表仍是 **1 行**（旧行被替换，不是追加、也不是 1062）。"""
+    chain = H.build_chain(db, chapters=[("1 支付", "下单。")])
+    function = chain["structure"]["function"]
+    analysis_id = _create_analysis(client, db, chain)
+    payload = _match_payload(function.id)
+
+    _run_match(db, chain, analysis_id, queue=[payload])
+    first = _candidate_rows(db, analysis_id)
+    assert len(first) == 1
+    first_count = first[0].candidate_count
+
+    # 追加一条基线功能 → 候选清单变长（重跑后存档必须跟着变）
+    H.make_function(
+        db,
+        chain["project"],
+        chain["admin"],
+        module_name=f"追加模块-{uuid.uuid4().hex[:6]}",
+        function_name="追加功能",
+    )
+    db.flush()
+
+    _run_match(db, chain, analysis_id, queue=[payload])
+
+    rows = _candidate_rows(db, analysis_id)
+    assert len(rows) == 1, f"重跑后仍应恰好 1 行，实际 {len(rows)} 行"
+    assert rows[0].candidate_count == first_count + 1, "重跑后存档必须是新一轮的清单"
+    assert len(json.loads(rows[0].payload)) == rows[0].candidate_count
+
+
+def test_ac_439_snapshot_saved_even_with_zero_candidates(
+    client: TestClient, db: Session
+) -> None:
+    """**零候选也存一行**（`candidate_count=0`）——「这一轮看到的清单是空的」也要留痕。"""
+    chain = H.build_chain(db, chapters=[("1 支付", "下单。")], with_function=False)
+    analysis_id = _create_analysis(client, db, chain)
+
+    _run_match(db, chain, analysis_id)
+
+    rows = _candidate_rows(db, analysis_id)
+    assert len(rows) == 1, "零候选也要留一行存档（每轮一份）"
+    assert rows[0].candidate_count == 0
+    assert json.loads(rows[0].payload) == []
