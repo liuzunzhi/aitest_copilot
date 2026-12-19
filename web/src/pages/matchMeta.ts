@@ -113,6 +113,24 @@ export function matchedTargetLabel(
   return targetName ? `${typeLabel} · ${targetName}` : `${typeLabel} #${targetId}`
 }
 
+/**
+ * 「已固化」目标键（15.6 期 T267 · AC-448）。
+ *
+ * `applied-labels` 的标签行与主表行的**匹配口径**：`(target_type, target_id)`
+ * 与行上的 `matched_target_(type,id)` 相等（spec §6.6）。
+ *
+ * **放在本模块是因为两侧都要用**（面板建集合、表格查成员）——各写一份
+ * 分隔符 / 字段顺序，改了一处另一处就静默不匹配（Tag 消失但不报错）。
+ * 任一字段缺失 → 返回 `null`（不参与匹配，**不能**拼出 `null:1` 这种假键）。
+ */
+export function reviewedTargetKey(
+  targetType: string | null | undefined,
+  targetId: number | null | undefined,
+): string | null {
+  if (targetType == null || targetId == null) return null
+  return `${targetType}:${targetId}`
+}
+
 /** 树节点的扩散徽标文案。根 → `◉根`；扩散命中 → `下游 N 跳` / `上游 N 跳`。 */
 export function diffusionBadge(
   isRoot: boolean,

@@ -11,6 +11,7 @@ import {
   collapseReason,
   guardNoteSource,
   matchedTargetLabel,
+  reviewedTargetKey,
 } from './matchMeta'
 import type { MatchTableRow } from './matchMeta'
 
@@ -32,6 +33,15 @@ interface Props {
    * 批次 → 没有「这一批的映射行」可撤（撤销的语义是「撤掉这一轮产出」）。
    */
   onRevoke?: (row: MatchTableRow) => void
+  /**
+   * **已固化目标键集合**（15.6 期 T267 · AC-448）：
+   * `reviewedTargetKey(target_type, target_id)` 的集合，来自本批
+   * `applied-labels` 里 `status === 'active'` 的标签行。
+   *
+   * 命中就给该行标一个【已固化】Tag。**只有批次视图才有值**——
+   * 累加视图跨批次无单一归属（D8），调用方传空集合，不在表格里再判视图。
+   */
+  reviewedKeys?: ReadonlySet<string>
   /**
    * **累加视图 = 只读**（15.5 期 T250 · AC-413 / R13）。
    *
@@ -180,6 +190,7 @@ export default function MatchEntityTable({
   onSelectedChange,
   onOpenDetail,
   onRevoke,
+  reviewedKeys,
   readOnly = false,
   onGoToBatch,
 }: Props) {
@@ -201,14 +212,32 @@ export default function MatchEntityTable({
       title: '实体名称',
       dataIndex: 'entity_name',
       width: 240,
-      render: (value: string, row) => (
-        <Space size={4}>
-          <Tag color="geekblue">
-            {MATCH_ENTITY_TYPE_LABEL[row.entity_type] ?? row.entity_type}
-          </Tag>
-          <span data-testid={`match-entity-name-${row.id}`}>{value}</span>
-        </Space>
-      ),
+      render: (value: string, row) => {
+        const reviewedKey = reviewedTargetKey(
+          row.matched_target_type,
+          row.matched_target_id,
+        )
+        const reviewed = reviewedKey !== null && (reviewedKeys?.has(reviewedKey) ?? false)
+        return (
+          <Space size={4}>
+            <Tag color="geekblue">
+              {MATCH_ENTITY_TYPE_LABEL[row.entity_type] ?? row.entity_type}
+            </Tag>
+            <span data-testid={`match-entity-name-${row.id}`}>{value}</span>
+            {/*
+              **行级【已固化】Tag**（15.6 期 T267 · AC-448）：
+              命中口径是 `applied-labels` 里 `status === 'active'` 的
+              `(target_type, target_id)`（spec §6.6）——**不是** `revoked` 标志。
+              撤销后标签变 `cleared` → 集合里没有它 → Tag 自动消失。
+            */}
+            {reviewed ? (
+              <Tag color="success" data-testid={`match-entity-reviewed-${row.id}`}>
+                已固化
+              </Tag>
+            ) : null}
+          </Space>
+        )
+      },
     },
     {
       title: '类别',

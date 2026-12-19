@@ -24,6 +24,7 @@ import {
   fetchMatchResults,
   fetchScopeProgress,
   fetchScopeTree,
+  listAppliedLabels,
   listBaselineRevisions,
   listChapters,
   listDocuments,
@@ -31,6 +32,7 @@ import {
   runScopeMatch,
 } from '../api'
 import type {
+  AppliedLabel,
   BaselineRevision,
   Chapter,
   DocumentItem,
@@ -53,6 +55,7 @@ import {
   MATCH_DUPLICATE_LABEL_HINT,
   downloadMatchCsv,
   matchedTargetLabel,
+  reviewedTargetKey,
   toAggregateTableRow,
   toTableRow,
 } from './matchMeta'
@@ -185,6 +188,15 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
   } | null>(null)
   /** 累加视图的加载态（**与批次视图的 `loading` 分开**）。 */
   const [aggregateLoading, setAggregateLoading] = useState(false)
+  /**
+   * **本轮产出的标签列表**（15.6 期 T267 · AC-447）——`GET .../applied-labels`
+   * 的 `labels`（含已清除的历史行）。
+   *
+   * 「已固化」的判定口径是 `status === 'active'`（**不是** `revoked`）：
+   * 撤销后标签变 `cleared` → 自动从计数与行级 Tag 里消失，但行仍在列表里
+   * （映射是历史，AC-436）。
+   */
+  const [appliedLabels, setAppliedLabels] = useState<AppliedLabel[]>([])
   /**
    * **已分析章节**的角标数据（15.5 期 T252 · AC-418）。
    *
@@ -370,6 +382,40 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
     },
     [projectId],
   )
+
+  /**
+   * 拉一次**本轮产出标签**（15.6 期 T267 · AC-447，**零新端点**）。
+   *
+   * 数据源是既有的 `GET .../applied-labels`（`listAppliedLabels` 早已定义、
+   * 本期才接线）。顶部「已评审」提示条与行级【已固化】Tag **共用这一份数据**
+   * ——统计条与主表必须同源（15.5 T250 踩过「两条统计条自相矛盾」）。
+   *
+   * **失败不打断页面**：标签只是「已评审」展示，取不到就当 0 条——
+   * 主表与固化流程照常可用。
+   */
+  const loadAppliedLabels = useCallback(
+    async (analysisId: number) => {
+      try {
+        const result = await listAppliedLabels(projectId, analysisId)
+        setAppliedLabels(result.labels)
+      } catch {
+        setAppliedLabels([])
+      }
+    },
+    [projectId],
+  )
+
+  /** 当前批次的分析 id（`tree` 未载入时为 `null`）。 */
+  const currentAnalysisId = tree?.analysis_id ?? null
+
+  // 切批次 / 跑完刷新 / 撤销重载 → `tree.analysis_id` 变 → 重新拉已评审数据。
+  // 放在 async IIFE 里等一拍再 setState：避免 `react(set-state-in-effect)` 警告。
+  useEffect(() => {
+    if (currentAnalysisId == null) return
+    void (async () => {
+      await loadAppliedLabels(currentAnalysisId)
+    })()
+  }, [currentAnalysisId, loadAppliedLabels])
 
   /**
    * **默认批次** = **最新的 `succeeded` 批次**（15.5 期 T250 · AC-430）。
@@ -762,6 +808,33 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
   )
 
   /**
+   * **生效的已固化标签**（15.6 期 T267 · AC-447）——只算 `status === 'active'`。
+   *
+   * 口径是 `active` 条数，**不是** `labels.length`（含已清除的历史行）：
+   * 撤销后标签变 `cleared`，已评审数必须跟着减。
+   */
+  const activeReviewedLabels = useMemo(
+    () => appliedLabels.filter((item) => item.status === 'active'),
+    [appliedLabels],
+  )
+
+  /**
+   * **行级【已固化】的匹配集合**（`reviewedTargetKey` → 集合）。
+   *
+   * **累加视图返回空集合**（D8：跨批次无单一归属）——行级 Tag 与顶部提示条
+   * 一起只在批次视图出现；提示条另由 `viewMode === 'batch'` 控制渲染。
+   */
+  const reviewedKeys = useMemo<ReadonlySet<string>>(() => {
+    const keys = new Set<string>()
+    if (viewMode !== 'batch') return keys
+    for (const item of activeReviewedLabels) {
+      const key = reviewedTargetKey(item.target_type, item.target_id)
+      if (key !== null) keys.add(key)
+    }
+    return keys
+  }, [activeReviewedLabels, viewMode])
+
+  /**
    * 把 `listChapters` 的树转成左树节点（**分析前**没有类别聚合与扩散徽标）。
    *
    * **为什么两套节点结构**：分析跑完后，徽标与类别角标来自
@@ -884,6 +957,9 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
       // 固化成功后清空主表勾选：同一批再点一次必然 409（标签已存在），
       // 留着勾选只会诱导用户点出冲突。
       setSelectedRowIds([])
+      // **刷新已评审展示**（15.6 期 T267）：刚固化的行要立刻出现【已固化】
+      // Tag、顶部计数跟着涨——不刷新用户会以为固化没生效。
+      await loadAppliedLabels(tree.analysis_id)
     } catch (error) {
       // **409 必须说清「本批未写入任何标签」**（spec §6.3 逐字 / AC-390）：
       // 通用报错会让用户以为「冲突那条没进去、其它几条进去了」。
@@ -951,6 +1027,9 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
             message.success('已撤销 1 条')
             // **刷新主表**：撤销后该行退出主表，不刷新它还留在屏幕上。
             await loadAnalysis(analysisId)
+            // **刷新已评审展示**（15.6 期 T267）：标签已 `cleared` →
+            // 计数减一、该行【已固化】Tag 消失（行本身也不在主表了）。
+            await loadAppliedLabels(analysisId)
           } catch (error) {
             // **409 `LABEL_ALREADY_CLEARED`**：撤销**不幂等**——
             // 标签已清 → 再撤的前提不成立。要说清「已经被撤销过」。
@@ -964,7 +1043,7 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
         },
       })
     },
-    [loadAnalysis, message, modal, projectId],
+    [loadAnalysis, loadAppliedLabels, message, modal, projectId],
   )
 
   function exportCsv() {
@@ -1264,6 +1343,36 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
                 ),
                 children: (
                   <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                    {/*
+                      **本轮已评审提示条**（15.6 期 T267 · AC-447 / D8）：
+                      N = `applied-labels` 里 `status === 'active'` 的条数，
+                      M = 主表行数（`rows.length`）——**与主表同源**。
+                      **只在批次视图显示**：累加视图跨批次，「已评审」没有单一归属。
+                      它挂在主表顶部（Tab ① 内），不是第二条统计条。
+                    */}
+                    {viewMode === 'batch' && tree ? (
+                      <Space
+                        size={12}
+                        align="center"
+                        data-testid="match-reviewed-banner"
+                      >
+                        <Typography.Text>
+                          {`本轮已评审 ${activeReviewedLabels.length} 条 / 共 ${rows.length} 条`}
+                        </Typography.Text>
+                        <Progress
+                          percent={
+                            rows.length
+                              ? Math.round(
+                                  (activeReviewedLabels.length / rows.length) * 100,
+                                )
+                              : 0
+                          }
+                          size="small"
+                          showInfo={false}
+                          style={{ width: 160, margin: 0 }}
+                        />
+                      </Space>
+                    ) : null}
                     <MatchEntityTable
                       rows={tableRows}
                       loading={viewMode === 'aggregate' ? aggregateLoading : loading}
@@ -1272,6 +1381,7 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
                       onSelectedChange={setSelectedRowIds}
                       onOpenDetail={setTraceRow}
                       onRevoke={confirmRevoke}
+                      reviewedKeys={reviewedKeys}
                       readOnly={viewMode === 'aggregate'}
                       onGoToBatch={viewMode === 'aggregate' ? (id) => void goToBatch(id) : undefined}
                     />
