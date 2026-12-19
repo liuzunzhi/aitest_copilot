@@ -532,6 +532,13 @@ hop_confidence=list(hops) if hops else None,      # 与 graph_path 一一对应
 
 **空态**：`raw_context` 为空（存量行）→ 显示「无上下文（该批次之前的结果）」（AC-444）。
 
+> **⚠️ 实施落点修正（T263 实跑后）**：上面写「`hit_line_index` 为 `0` → 不高亮」——
+> **落库侧已改成 `NULL`**（T261：命中行被长度截断 → 落 `NULL`，不是 `0`；
+> `0` 不是合法的块内行号，前端拿 `0` 会指向「第 0 行」）→
+> 前端判定改为 **`null` 或越界 → 不高亮**（不猜）。
+> **命中行高亮只用 `hit_line_index`**，**不碰** `context_lines.start` / `.end`
+> （那是**原文**窗口范围，与 `raw_context` 块**不是同一个坐标系**——P0-1 / P0-2）。
+
 #### 2.5.2 ③段「候选清单折叠 + 命中的那条高亮」
 
 | 状态 | 显示 |
@@ -543,6 +550,16 @@ hop_confidence=list(hops) if hops else None,      # 与 graph_path 一一对应
 
 **「命中高亮」的匹配键**：`(target_type, target_id)` 与 `row.matched_target_type` /
 `row.matched_target_id` 比对——**不是**按名字（名字会重复）。
+
+> **⚠️ 实施落点修正（T263 实跑后）**：
+> ① **空态文案**：原计划没写空态口径 → 实测「本批无候选清单存档」（**存量批次**没有清单存档）。
+>    **断言必须逐字相等**（`to_have_text`）——`to_contain_text` 挡不住
+>    「文案后面多几个字」（变异测试实测：改字后 `to_contain_text` **照样通过** → 假绿）。
+> ② **e2e 文件独立成文件** `tests/e2e/test_match_context_drawer_ui.py`
+>    （`test_match_evidence_ui.py` 是 T267 的，合并会覆盖别人的用例；
+>    **各 Task 独立文件不合并**——与 T266 同一处置）。
+> ③ **`seed_match_results` 扩三列**（`context_text` / `hit_line_index` / `hop_confidence`）
+>    ——原计划只写「新增 `seed_match_candidates(...)`」，但**测命中行高亮必须先造出带原文块的行**。
 
 #### 2.5.3 ④段「逐跳置信度」
 
@@ -794,7 +811,7 @@ hop_confidence=list(hops) if hops else None,      # 与 graph_path 一一对应
 | `tests/incremental/test_match_revoke_api.py` | **新建**（撤销端点全链路 + 幂等 + 权限 + 审计） |
 | `tests/incremental/test_match_semantic_template.py` | **新建**（G-2 模板读侧 + 降级 + F-1 的 `module_name`） |
 | `tests/incremental/test_match_noise_and_context.py` | **改 1 条**（`test_ac_424_changed_row_context_text_is_null` → 断言非空，spec §7.1 #1） |
-| `tests/e2e/test_match_evidence_ui.py` | **新建**（③段 + ④段 + 撤销 + 已评审） |
+| `tests/e2e/test_match_evidence_ui.py` | **新建**（③段 + ④段 + 撤销 + 已评审）——**实施期拆成各 Task 独立文件**（见 §2.5.2 实施落点修正）：`test_match_context_drawer_ui.py`（T263 ③段）/ `test_match_revoke_ui.py`（T266）/ `test_match_evidence_ui.py`（T267 已评审） |
 | `tests/e2e/test_match_csv_paging_ui.py` | **新建**（14-L3 的两条断言） |
 | `scripts/check_frontend_contract.py` | 改（19 → **20** 端点 / 31 → **32** 字段组 + 扩 `_MATCH_ANALYSIS_PATH` 正则） |
 | `tests/e2e/support.py` | 改（新表进 `cleanup_e2e_data` 清理清单） |
@@ -891,6 +908,10 @@ hop_confidence=list(hops) if hops else None,      # 与 graph_path 一一对应
 | 阈值**兜底 `0.7`**（无方向时给 0.7 而不是 `None`，实施期 T262 实测） | 方向阈值用例红 |
 | 前端**多一个字段**（实施期 T262 实测） | 契约脚本报红「`MatchEntityDetailOut` ↔ `MatchEntityDetail` 字段不一致」 |
 | e2e 造 10 条（不是 11 条） | AC-449 |
+| **原文高亮固定在第 1 行**（不按 `hit_line_index` 定位，实施期 T263 实测） | **两条 AC-440 红**（普通行 / 表格行） |
+| **命中判定改成按名字比对**（不按 `(target_type, target_id)`，实施期 T263 实测） | AC-445「命中计数」红 |
+| **候选清单默认展开**（`useState(false)` → `useState(true)`，实施期 T263 实测） | AC-445「默认折叠」红 |
+| **空态文案多几个字**（如「本批无候选清单存档（候选清单为空）」，实施期 T263 实测） | AC-445 空态红（**必须逐字相等断言**——`to_contain_text` 挡不住，属假绿） |
 
 ---
 

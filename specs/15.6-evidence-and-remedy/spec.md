@@ -414,7 +414,7 @@ VALUES (
 |---|---|
 | `incremental_match_candidates` | **每轮一份**（D1 方案 B）。`analysis_id` 唯一索引 → 一轮只能存一份；`payload` 用 MEDIUMTEXT（候选 80 条 × 每条约 200 字 ≈ 16000 字，TEXT 的 64KB 够但 MEDIUMTEXT 更稳） |
 | `hop_confidence` JSON | **逐跳数组**（D3）：`[{"chapter_id": 52867, "confidence": 0.85, "direction": "downstream"}, ...]`。与既有 `graph_path`（章节 id 数组）**一一对应**——`graph_path[i]` 的置信度 = `hop_confidence[i].confidence`；`direction` 供后端取对应方向的闸② 阈值（D3b） |
-| `hit_line_index` | 命中行在 **`raw_context` 块内**的行号（1-based，**评审修订 P0-2：不是原文行号**）。`context_text.context_lines.start/end` 是**原文**的窗口范围——**两者坐标系不同**；这列给的是**块内**位置，抽屉③段据此**高亮命中行**。`0` = 定位不到（被长度截断）→ 不高亮 |
+| `hit_line_index` | 命中行在 **`raw_context` 块内**的行号（1-based，**评审修订 P0-2：不是原文行号**）。`context_text.context_lines.start/end` 是**原文**的窗口范围——**两者坐标系不同**；这列给的是**块内**位置，抽屉③段据此**高亮命中行**。**实施期修正（T261 实跑后）**：定位不到（被长度截断）落 **`NULL`** 而不是 `0`——`0` 不是合法的块内行号，前端拿 `0` 会指向「第 0 行」；前端判定 **`NULL` → 不高亮**（不猜） |
 | `context_text` 的 `MODIFY COLUMN` | 注释要与 D2 的新口径一致。**必须重复三个属性**（`existing_type=MEDIUMTEXT` / `nullable=True` / `comment=...`）——`MODIFY COLUMN` 是全量替换语义，漏一个属性会把它重置掉（`验证约定` §3.6 铁律一） |
 | `module_name_source` | VARCHAR(16) + **不加 CHECK**（D9 已拍板确认不需要）；**三态**（`ai_suggested` / `confirmed` / `null`，评审修订 P2-6） |
 | 模板播种 | `task_type='incremental'`（D11）——**复用既有枚举，不改 CHECK**；`name` 前缀区分（`增量分析·语义补全·防呆` vs 既有的 `增量分析·匹配助手·防呆`）。**播种正文必须与 15.5 期模块常量逐字一致**（AC-454）——**内容零漂移** |
@@ -696,6 +696,14 @@ service.revoke_match_result(session, project_id, analysis_id, result_id, actor)
 > | `hit_line_index` | **`raw_context` 块内**行号 | **高亮用这个** |
 >
 > `hit_line_index` 为 `0`（命中行被长度截断，定位不到）→ **不高亮**。
+> **实施期修正（T261 实跑后）**：落库侧定位不到时落 **`NULL`**（不是 `0`）→
+> 前端判定 **`null` 或越界 → 不高亮**。
+>
+> **实施落点补充（T263 实跑后）**：
+> ① **③段「需求侧原文」块的空态**：`raw_context` 为空（存量行）→ 「无上下文（该批次之前的结果）」；
+> ② **候选清单空态**：无清单存档 → 「本批无候选清单存档」——
+>    **断言必须逐字相等**（`to_have_text`）：`to_contain_text` 挡不住「文案后面多几个字」
+>    （变异测试实测 → **假绿**）。
 
 ### 6.4 抽屉④段「传导链路」加逐跳置信度
 
