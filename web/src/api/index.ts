@@ -2146,6 +2146,39 @@ export interface MatchEntity {
 }
 
 /** 单条匹配结果详情（详情抽屉的数据源）。 */
+/**
+ * 候选清单里的一条（15.6 期 T262）。
+ *
+ * **字段集冻结**（后端 `match_context.serialize_candidates` 手写 9 个字段）：
+ * 「模型这一轮**实际看到**的候选基线实体」。
+ */
+export interface MatchCandidateSnapshotItem {
+  target_type: string
+  target_id: number
+  name: string
+  description: string
+  function_name: string
+  module_name: string
+  source_chapter: string
+  /** 入口类预标记（L2 护栏用，后端算好）。 */
+  is_entry: boolean
+  /** 运维侧词预标记（L2 护栏用，后端算好）。 */
+  is_ops_side: boolean
+}
+
+/**
+ * 传导链的**一跳**（15.6 期 T262）。
+ *
+ * `confidence` 是「**从分析根到这一跳**」的**累计连乘值**——
+ * **不是**这一跳那条边的单边置信度；末位恰等于整条链的连乘值。
+ */
+export interface MatchHopConfidence {
+  chapter_id: number
+  confidence: number
+  /** 该链的方向（`downstream` 根→章 / `upstream` 引用方→根）。 */
+  direction: string
+}
+
 export interface MatchEntityDetail extends MatchEntity {
   baseline_revision_id: number
   baseline_revision_version: string | null
@@ -2165,6 +2198,38 @@ export interface MatchEntityDetail extends MatchEntity {
    * 带固定兜底文案）/ `skipped`（压根没问模型）。
    */
   ai_status: string
+  /**
+   * **模型这一轮看到的候选清单**（15.6 期 T262）。
+   *
+   * 按 `analysis_id` 查（**一轮一份**）；查不到 → `[]`。
+   */
+  candidate_snapshot: MatchCandidateSnapshotItem[]
+  /**
+   * **命中行在 `raw_context` 块内**的 1-based 行号（15.6 期 T262）。
+   *
+   * **不是原文行号**——`raw_context` 是重组过的文本（表头被挪到最前）。
+   * 定位不到 → `null`（前端不高亮）。
+   */
+  hit_line_index: number | null
+  /**
+   * **逐跳置信度**（15.6 期 T262）：与 `graph_path` **逐位对应**；
+   * 无扩散 → `null`（**不是空数组**）。
+   */
+  hop_confidence: MatchHopConfidence[] | null
+  /**
+   * **逐跳标红阈值**（闸② 实际生效值，**后端下发**，15.6 期 T262）。
+   *
+   * 下游 = 配置值或 `null`（不标红）；上游 = `0.5`。
+   * **与行级 `low_confidence_threshold`（0.7）不是一个数**，别混。
+   */
+  path_confidence_threshold: number | null
+  /**
+   * 原文窗口范围（`{start, end}`，**原文**坐标系）。
+   *
+   * **与 `hit_line_index` 不是同一个坐标系**：
+   * 前端高亮用 `hit_line_index`，**不用**这个。
+   */
+  context_lines: { start: number; end: number } | null
 }
 
 /** 章节树的一个节点（左树）。 */

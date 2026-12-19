@@ -772,6 +772,17 @@ class MatchEntityDetailOut(MatchEntityOut):
     | `ai_status` | `generated` / `unavailable` / `skipped`（T254 先写 `skipped`） |
 
     **读侧容错**：`context_text` 缺失或非法 JSON → 三段退化为空值，**绝不 500**。
+
+    **15.6 期 T262 新增 5 个字段**（详情抽屉③段「原文高亮 + 候选清单」
+    与④段「逐跳置信度」的数据源）：
+
+    | 字段 | 口径 |
+    |---|---|
+    | `candidate_snapshot` | 本轮**候选清单**（按 `analysis_id` 查，R16）；查不到 → `[]` |
+    | `hit_line_index` | **命中行在 `raw_context` 块内**的 1-based 行号（**不是**原文行号，P0-2）；定位不到 → `None` |
+    | `hop_confidence` | **逐跳置信度**（与 `graph_path` **逐位对应**）；无扩散 → `None`（**不是 `[]`**，AC-443） |
+    | `path_confidence_threshold` | **该行方向**的闸② 实际生效值（下游 = 配置值或 `None`；上游 = `0.50`）；**不是**行级的 `0.70` |
+    | `context_lines` | 原文窗口范围（`{start, end}`，**原文**坐标系）；坏信封 → `None`（P0-1：此前根本没返回） |
     """
 
     baseline_revision_id: int
@@ -781,6 +792,12 @@ class MatchEntityDetailOut(MatchEntityOut):
     raw_context: str = ""
     ai_description: str = ""
     ai_status: str = "skipped"
+    # **15.6 期 T262**：详情抽屉③段 / ④段的 5 个字段
+    candidate_snapshot: list[dict] = []
+    hit_line_index: int | None = None
+    hop_confidence: list[dict] | None = None
+    path_confidence_threshold: float | None = None
+    context_lines: dict | None = None
 
 
 class MatchRevokeOut(BaseModel):

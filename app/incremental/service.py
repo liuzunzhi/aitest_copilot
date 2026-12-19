@@ -3609,6 +3609,8 @@ def get_match_result(
     revision = session.get(BaselineRevision, analysis.baseline_revision_id)
     document = session.get(Document, analysis.document_id)
     version = session.get(DocumentVersion, analysis.document_version_id)
+    # **15.6 期 T262**：逐跳置信度 + 阈值（**后端下发**，前端不硬编码）。
+    hop_confidence = list(row.hop_confidence) if row.hop_confidence else None
     item.update(
         {
             "baseline_revision_id": analysis.baseline_revision_id,
@@ -3618,35 +3620,138 @@ def get_match_result(
             "document_name": document.name if document else None,
             "document_version_no": version.version_no if version else None,
             **_match_context_fields(row),
+            # **候选清单**（按 `analysis_id` 查，R16；查不到 → `[]`）
+            "candidate_snapshot": _match_candidate_snapshot(
+                session, analysis.id
+            ),
+            # **块内命中行号**（P0-2；定位不到 → `None`）
+            "hit_line_index": row.hit_line_index,
+            # **逐跳置信度**（与 `graph_path` 逐位对应；无扩散 → `None`）
+            "hop_confidence": hop_confidence,
+            # **该行方向的闸② 实际值**（D3b）
+            "path_confidence_threshold": _path_confidence_threshold(
+                session, hop_confidence
+            ),
         }
     )
     return item
 
 
 def _match_context_fields(row: IncrementalMatchResult) -> dict:
-    """从 `context_text` 信封里解出详情抽屉要的三段（**读侧容错**）。
+    """从 `context_text` 信封里解出详情抽屉要的几段（**读侧容错**）。
 
     **JSON 解析失败 → 整段当 `raw_context`、`ai_description` 为空**，
     **绝不 500**（spec §3.7「读侧容错」· AC-424 后半）。
 
     存量行 `context_text IS NULL` → 三段全空
     （前端据此显示「无上下文（15.5 之前的结果）」）。
+
+    **`context_lines`（15.6 期 T262 · P0-1）**：从信封里解出原文窗口范围
+    （`{start, end}`）——**此前根本没返回**。坏信封 / 字段缺失 → `None`
+    （不是 `{"start": 0, "end": 0}`——那会被前端当成「有一段空的原文」）。
     """
-    empty = {"raw_context": "", "ai_description": "", "ai_status": "skipped"}
+    empty = {
+        "raw_context": "",
+        "ai_description": "",
+        "ai_status": "skipped",
+        "context_lines": None,
+    }
     if not row.context_text:
         return empty
     try:
         payload = json.loads(row.context_text)
     except (ValueError, TypeError):
         # 坏信封：原文整段透出（用户至少能看到内容），AI 段留空。
-        return {"raw_context": row.context_text, "ai_description": "", "ai_status": "skipped"}
+        return {
+            "raw_context": row.context_text,
+            "ai_description": "",
+            "ai_status": "skipped",
+            "context_lines": None,
+        }
     if not isinstance(payload, dict):
-        return {"raw_context": row.context_text, "ai_description": "", "ai_status": "skipped"}
+        return {
+            "raw_context": row.context_text,
+            "ai_description": "",
+            "ai_status": "skipped",
+            "context_lines": None,
+        }
     return {
         "raw_context": str(payload.get("raw_context") or ""),
         "ai_description": str(payload.get("ai_description") or ""),
         "ai_status": str(payload.get("ai_status") or "skipped"),
+        "context_lines": _context_lines_of(payload),
     }
+
+
+def _context_lines_of(payload: dict) -> dict | None:
+    """从信封里取 `context_lines`（`{start, end}`）；**取不到给 `None`**。
+
+    **必须是合法范围**：`start` / `end` 缺一、或不是整数 → `None`
+    （前端会拿它显示「这段原文在原章节的哪几行」）。
+    """
+    raw = payload.get("context_lines")
+    if not isinstance(raw, dict):
+        return None
+    start = raw.get("start")
+    end = raw.get("end")
+    if not isinstance(start, int) or not isinstance(end, int):
+        return None
+    return {"start": start, "end": end}
+
+
+def _match_candidate_snapshot(
+    session: Session, analysis_id: int
+) -> list[dict]:
+    """本轮的**候选清单**（按 `analysis_id` 查，**不是按行查**，R16）。
+
+    一轮 100 个实体共用同一份清单 → **一次查询**（不 N+1）。
+    查不到（存量批次 / 降级）→ **`[]`**（前端显示「本批无候选清单存档」，
+    **不 500**）。
+    """
+    payload = session.scalar(
+        select(IncrementalMatchCandidate.payload).where(
+            IncrementalMatchCandidate.analysis_id == analysis_id
+        )
+    )
+    if not payload:
+        return []
+    try:
+        items = json.loads(payload)
+    except (ValueError, TypeError):
+        return []
+    return items if isinstance(items, list) else []
+
+
+def _path_confidence_threshold(
+    session: Session, hop_confidence: list[dict] | None
+) -> float | None:
+    """该行**方向**的闸② 实际生效值（D3b，**由后端下发**）。
+
+    - **下游**：`load_diffusion_config(session).min_path_confidence`
+      （**默认 `None`** → 前端一律不标红）；
+    - **上游**：`load_upstream_config(session).min_path_confidence`
+      （**固定 `0.50`**）。
+
+    **方向从 `hop_confidence[i].direction` 取**（落库时已记进逐跳数组）。
+
+    **没有逐跳数据 → `None`**（没扩散就没有「路径置信度」可判）。
+    """
+    if not hop_confidence:
+        return None
+    directions = {
+        str(item.get("direction") or "")
+        for item in hop_confidence
+        if isinstance(item, dict)
+    }
+    if "upstream" in directions:
+        upstream = match_config.load_upstream_config(session)
+        return float(upstream.min_path_confidence)
+    if "downstream" in directions:
+        base = diffusion_config.load_diffusion_config(session)
+        if base.min_path_confidence is None:
+            return None
+        return float(base.min_path_confidence)
+    return None
 
 
 def _match_stats(

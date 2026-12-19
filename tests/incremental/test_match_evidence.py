@@ -813,3 +813,304 @@ def test_ac_442_hop_confidence_aligns_with_graph_path(
     assert row.hop_confidence[0]["confidence"] == 1.0
     assert row.hop_confidence[1]["confidence"] == 0.85
     assert {item["direction"] for item in row.hop_confidence} == {"downstream"}
+
+
+# ---------------------------------------------------------------- T262 详情端点 5 个字段
+
+def _detail_url(chain: dict, analysis_id: int, result_id: int) -> str:
+    return (
+        f"{H.BASE.format(project_id=chain['project'].id)}"
+        f"/analyses/{analysis_id}/match-results/{result_id}"
+    )
+
+
+def _detail(
+    client: TestClient, db: Session, chain: dict, analysis_id: int, result_id: int
+) -> dict:
+    """拉一条结果行的详情（**真实端点**）。"""
+    headers = H.login(client, chain["admin"])
+    response = client.get(_detail_url(chain, analysis_id, result_id), headers=headers)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_ac_440_detail_endpoint_returns_five_new_fields(
+    client: TestClient, db: Session
+) -> None:
+    """AC-440 / T262：详情响应含 **5 个新字段**（P0-1：`context_lines` 必须返回）。"""
+    chain = H.build_chain(db, chapters=[("1 支付", TEXT_PLAIN)])
+    function = chain["structure"]["function"]
+    analysis_id = _create_analysis(client, db, chain)
+    _run_match(
+        db,
+        chain,
+        analysis_id,
+        queue=[
+            json.dumps(
+                {
+                    "match": "modify",
+                    "matched_target_type": "function",
+                    "matched_target_id": function.id,
+                    "impact_level": "low",
+                    "confidence": 0.9,
+                    "reasons": ["同一功能"],
+                }
+            )
+        ],
+    )
+    rows = _result_rows(db, analysis_id)
+    payload = _detail(client, db, chain, analysis_id, rows[0].id)
+
+    for field in (
+        "candidate_snapshot",
+        "hit_line_index",
+        "hop_confidence",
+        "path_confidence_threshold",
+        "context_lines",
+    ):
+        assert field in payload, f"详情响应缺字段 {field}"
+    # **P0-1**：`context_lines` **非空且有 start / end**
+    assert payload["context_lines"] is not None
+    assert payload["context_lines"]["start"] >= 1
+    assert payload["context_lines"]["end"] >= payload["context_lines"]["start"]
+    # 命中行号与块内行号一致
+    assert payload["hit_line_index"] == rows[0].hit_line_index
+    # 无扩散 → `hop_confidence` 是 `None`（不是 `[]`）
+    assert payload["hop_confidence"] is None
+    assert payload["path_confidence_threshold"] is None
+
+
+def test_ac_439_detail_candidate_snapshot_is_same_for_rows(
+    client: TestClient, db: Session
+) -> None:
+    """R16：同分析的**两条**结果行的 `candidate_snapshot` **逐字节相同**。"""
+    chain = H.build_chain(
+        db, chapters=[("1 支付", "账号密码登录。\n支付回调处理。")]
+    )
+    function = chain["structure"]["function"]
+    analysis_id = _create_analysis(client, db, chain)
+    _run_match(
+        db,
+        chain,
+        analysis_id,
+        queue=[
+            json.dumps(
+                {
+                    "match": "modify",
+                    "matched_target_type": "function",
+                    "matched_target_id": function.id,
+                    "impact_level": "low",
+                    "confidence": 0.9,
+                    "reasons": ["同一功能"],
+                }
+            ),
+            json.dumps(
+                {
+                    "match": "modify",
+                    "matched_target_type": "function",
+                    "matched_target_id": function.id,
+                    "impact_level": "low",
+                    "confidence": 0.9,
+                    "reasons": ["同一功能"],
+                }
+            ),
+        ],
+    )
+    rows = _result_rows(db, analysis_id)
+    assert len(rows) >= 2, "本用例需要至少两条结果行"
+
+    first = _detail(client, db, chain, analysis_id, rows[0].id)
+    second = _detail(client, db, chain, analysis_id, rows[1].id)
+
+    assert first["candidate_snapshot"], "本轮有基线功能 → 清单不应为空"
+    assert first["candidate_snapshot"] == second["candidate_snapshot"]
+    # 清单里每条恰好 9 个字段（存档格式冻结）
+    for item in first["candidate_snapshot"]:
+        assert set(item) == {
+            "target_type",
+            "target_id",
+            "name",
+            "description",
+            "function_name",
+            "module_name",
+            "source_chapter",
+            "is_entry",
+            "is_ops_side",
+        }
+
+
+def test_ac_444_detail_tolerates_broken_envelope(
+    client: TestClient, db: Session
+) -> None:
+    """AC-444 / 读侧容错：坏信封 → `context_lines` 给 `None`，**绝不 500**。"""
+    chain = H.build_chain(db, chapters=[("1 支付", TEXT_PLAIN)])
+    function = chain["structure"]["function"]
+    analysis_id = _create_analysis(client, db, chain)
+    _run_match(
+        db,
+        chain,
+        analysis_id,
+        queue=[
+            json.dumps(
+                {
+                    "match": "modify",
+                    "matched_target_type": "function",
+                    "matched_target_id": function.id,
+                    "impact_level": "low",
+                    "confidence": 0.9,
+                    "reasons": ["同一功能"],
+                }
+            )
+        ],
+    )
+    rows = _result_rows(db, analysis_id)
+    row = next(item for item in rows if item.context_text)
+    row.context_text = "{这不是合法 JSON"
+    db.flush()
+
+    payload = _detail(client, db, chain, analysis_id, row.id)
+
+    assert payload["context_lines"] is None, "坏信封 → context_lines 给 None"
+    assert payload["raw_context"] == "{这不是合法 JSON"
+
+
+def test_ac_444_detail_tolerates_missing_context_text(
+    client: TestClient, db: Session
+) -> None:
+    """AC-444：存量行 `context_text IS NULL` → `context_lines` 为 `None`，**不报错**。"""
+    chain = H.build_chain(db, chapters=[("1 支付", TEXT_PLAIN)])
+    function = chain["structure"]["function"]
+    analysis_id = _create_analysis(client, db, chain)
+    _run_match(
+        db,
+        chain,
+        analysis_id,
+        queue=[
+            json.dumps(
+                {
+                    "match": "modify",
+                    "matched_target_type": "function",
+                    "matched_target_id": function.id,
+                    "impact_level": "low",
+                    "confidence": 0.9,
+                    "reasons": ["同一功能"],
+                }
+            )
+        ],
+    )
+    rows = _result_rows(db, analysis_id)
+    row = rows[0]
+    row.context_text = None
+    db.flush()
+
+    payload = _detail(client, db, chain, analysis_id, row.id)
+
+    assert payload["context_lines"] is None
+    assert payload["raw_context"] == ""
+    assert payload["ai_status"] == "skipped"
+
+
+def test_ac_443_detail_returns_null_hop_confidence_without_diffusion(
+    client: TestClient, db: Session
+) -> None:
+    """AC-443：详情里 `hop_confidence` 为 **`None`**（前端据此显示「没有经过图扩散」）。"""
+    chain = H.build_chain(db, chapters=[("1 支付", TEXT_PLAIN)])
+    function = chain["structure"]["function"]
+    analysis_id = _create_analysis(client, db, chain)
+    _run_match(
+        db,
+        chain,
+        analysis_id,
+        queue=[
+            json.dumps(
+                {
+                    "match": "modify",
+                    "matched_target_type": "function",
+                    "matched_target_id": function.id,
+                    "impact_level": "low",
+                    "confidence": 0.9,
+                    "reasons": ["同一功能"],
+                }
+            )
+        ],
+    )
+    rows = _result_rows(db, analysis_id)
+
+    payload = _detail(client, db, chain, analysis_id, rows[0].id)
+
+    assert payload["hop_confidence"] is None
+    assert payload["path_confidence_threshold"] is None
+
+
+def test_ac_443_detail_threshold_follows_direction(
+    client: TestClient, db: Session
+) -> None:
+    """D3b：`path_confidence_threshold` 按**方向**取闸② 实际值（上游 = `0.50`）。
+
+    下游默认阈值是 `None`（不标红），上游固定 `0.50`——
+    **不是**行级的 `0.70`（那是另一个数，管另一件事）。
+    """
+    from app.incremental import service as inc_service
+
+    chain = H.build_chain(db, chapters=[("1 支付", TEXT_PLAIN)])
+    function = chain["structure"]["function"]
+    analysis_id = _create_analysis(client, db, chain)
+    root_chapter_id = int(chain["chapters"][0].id)
+    original = inc_service.match_scope.expand_scope
+
+    def _fake_expand_scope(session, **kwargs):
+        scope = original(session, **kwargs)
+        object.__setattr__(
+            scope,
+            "upstream_paths",
+            {root_chapter_id: (99, root_chapter_id)},
+        )
+        object.__setattr__(
+            scope,
+            "upstream_hops",
+            {
+                root_chapter_id: (
+                    {
+                        "chapter_id": 99,
+                        "confidence": Decimal("0.80"),
+                        "direction": "upstream",
+                    },
+                    {
+                        "chapter_id": root_chapter_id,
+                        "confidence": Decimal("1.0"),
+                        "direction": "upstream",
+                    },
+                )
+            },
+        )
+        return scope
+
+    inc_service.match_scope.expand_scope = _fake_expand_scope
+    try:
+        _run_match(
+            db,
+            chain,
+            analysis_id,
+            queue=[
+                json.dumps(
+                    {
+                        "match": "modify",
+                        "matched_target_type": "function",
+                        "matched_target_id": function.id,
+                        "impact_level": "low",
+                        "confidence": 0.9,
+                        "reasons": ["同一功能"],
+                    }
+                )
+            ],
+        )
+    finally:
+        inc_service.match_scope.expand_scope = original
+
+    rows = _result_rows(db, analysis_id)
+    row = next(item for item in rows if item.hop_confidence is not None)
+    payload = _detail(client, db, chain, analysis_id, row.id)
+
+    assert payload["hop_confidence"] is not None
+    assert payload["path_confidence_threshold"] == 0.5, "上游闸② 固定 0.50"
+    assert payload["path_confidence_threshold"] != 0.7, "不是行级阈值 0.70"

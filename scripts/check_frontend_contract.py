@@ -37,7 +37,7 @@ EXPECTED_ENDPOINTS = 20  # 13 期 T197~T199：impact / review / changed-entities
 #                        + 15.6 期 T266 补【撤销】：POST match-results/{id}/revoke
 #                        （**前端开始调它的那一刻才改**——契约脚本核对的是
 #                        「**前端调用的**端点」，前端不调就数不到）
-EXPECTED_PAIRS = 31  # 11 个实体 schema + 2 个分页信封（13.5 期 T204 加 BaselineContentOut）
+EXPECTED_PAIRS = 32  # 11 个实体 schema + 2 个分页信封（13.5 期 T204 加 BaselineContentOut）
 #                      + 14 期 T227 补 ChapterLinkOut / ChapterLinkHistoryItem
 #                      + 15 期 T243 补新链路 8 对（见 PAIRS 末尾）
 #                      + 15 期 T245 补 MatchRunLogOut + MatchRunLogPageOut
@@ -45,6 +45,9 @@ EXPECTED_PAIRS = 31  # 11 个实体 schema + 2 个分页信封（13.5 期 T204 �
 #                      MatchBatchTraceOut / MatchAggregateRowOut /
 #                      MatchAnalyzedChapterOut）+ PAGE_PAIRS +2
 #                      （MatchBatchPageOut / MatchAnalyzedChapterPageOut）
+#                      + **15.6 期 T262 补 1 对**：MatchRevokeOut ↔ MatchRevokeResult
+#                      （【撤销】端点；`MatchEntityDetailOut` 那组只是多 5 个**字段名**，
+#                      **组数不变**——同一对）
 #
 # **为什么是 6 而不是 4**：spec §5 写「PAIRS +4、PAGE_PAIRS +2」，
 # **实测 6 对全部字段一致**（`var/probe_pairs.py` 穷举后端 21 个 `Match*`
@@ -271,6 +274,12 @@ PAIRS = [
         "raw_context",
         "ai_description",
         "ai_status",
+        # 15.6 期 T262：③段（原文高亮 + 候选清单）/ ④段（逐跳置信度）的 5 个字段
+        "candidate_snapshot",
+        "hit_line_index",
+        "hop_confidence",
+        "path_confidence_threshold",
+        "context_lines",
     ),
     # 左树节点（类别角标**只读**，点它不改变勾选状态——AC-371）
     (
@@ -316,6 +325,17 @@ PAIRS = [
         "error_code",
         "error_message",
         "created_at",
+    ),
+    # **15.6 期 T265 / T266**：【撤销】端点的响应（**极简三字段**）。
+    # 后端 schema `MatchRevokeOut`（T265 加）↔ 前端接口 `MatchRevokeResult`（T266 加）。
+    # **这一对是 `EXPECTED_PAIRS` 从 31 → 32 的来源**——
+    # `MatchEntityDetailOut` 那组只是「多 5 个字段名」，**组数不变**（同一对）。
+    (
+        "MatchRevokeOut",
+        "MatchRevokeResult",
+        "revoked",
+        "result_id",
+        "label_id",
     ),
     # ---- 15.5 期 T248/T249/T251：批次 / 累加 / 已分析章节 ----
     #
