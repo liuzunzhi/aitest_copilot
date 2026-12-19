@@ -807,15 +807,16 @@ service.revoke_match_result(session, project_id, analysis_id, result_id, actor)
 
 ## 7. 验收标准
 
-### 7.1 既有测试的主动更新清单（**2 条，必须显式说明**）
+### 7.1 既有测试的主动更新清单（**3 条，必须显式说明**）
 
 | # | 文件 / 用例 | 现状 | 本期改成什么 | 为什么必须改 |
 |---|---|---|---|---|
 | 1 | [test_match_noise_and_context.py:416](file:///d:/aitest_copilot/tests/incremental/test_match_noise_and_context.py#L416) `test_ac_424_changed_row_context_text_is_null` | 断言 `changed` 行的 `context_text` **为 `NULL`** | 改成断言 `changed` 行的 `context_text` **非空**（且 `ai_status == 'skipped'`） | **D2 拍板的结果就是「放宽到所有类别」**——不改这条断言它必红。**这是语义变更，不是「为了让测试变绿」**（旧的 P2-7 裁决已被 D2 显式推翻） |
 | 2 | [test_match_noise_and_context.py:441](file:///d:/aitest_copilot/tests/incremental/test_match_noise_and_context.py#L441) `test_ac_424_detail_endpoint_returns_context_fields` | 断言详情端点 `raw_context` 非空 + `ai_description == ""` + `ai_status == "skipped"` | **零改动**（该用例跑的是 `new` 行 / 或断言仍成立）→ 实际**确认零改动** | 它的断言在 D2 之后**仍然成立**（`raw_context` 非空 + AI 两段空）→ **不需要改** |
+| 3 | ① [test_new_drafts_migration.py:115](file:///d:/aitest_copilot/tests/baselines/test_new_drafts_migration.py#L115) `test_ac_301_table_has_exactly_26_columns`（原 `..._25_columns`）<br>② [test_match_prompt_alignment.py:334](file:///d:/aitest_copilot/tests/incremental/test_match_prompt_alignment.py#L334) | ① 断言 `baseline_new_drafts` **恰好 25 列**<br>② 硬编码 `assert current == "0040"` | ① 列数断言 **25 → 26**（加 `module_name_source`，用例改名）<br>② 改成**「不低于」** `assert int(current) >= 40`（该文件 line 184 本来就已用 `assert_migration_at_least`） | **0041 迁移的必然连带**，不改必红：① 该用例 docstring 明写「将来给它加列，这条断言转红正是想要的效果」；② 库 head 从 0040 前移到 0041 后硬编码比较必红。**两条都是对迁移事实的断言更新，不是为了让测试变绿**（§6.2 偏差 #5） |
 
-> **除上面第 1 条外，本期对既有测试文件的改动为零**（`git diff tests/` 只应出现这一处 + 新建文件）。
-> **第 1 条改动前必须在本任务的汇报里说明**（`验证约定` §2 第 6 条）。
+> **除上面第 1、3 条外，本期对既有测试文件的改动为零**（`git diff tests/` 只应出现 #1 + #3 的两处 + 新建文件）。
+> **第 1、3 条改动前必须在本任务的汇报里说明**（`验证约定` §2 第 6 条）。
 
 ### 7.2 逐条核对：既有断言是否受影响
 
@@ -832,7 +833,7 @@ service.revoke_match_result(session, project_id, analysis_id, result_id, actor)
 | 9 | e2e `test_ac_363_export_csv_contains_only_current_rows_ui`（表头逐字 + 1 行） | ❌ 不受影响 | **CSV 表头零改动**（`downloadMatchCsv` 未动）；14-L3 是**新增**一条用例，不改旧的 |
 | 10 | e2e `test_match_draft_detail_ui.py` 的 4 条 | ❌ 不受影响 | 抽屉**新增**段落，**既有段落的 testid 不改** |
 | 11 | e2e `test_match_batch_view_ui.py` / `test_match_aggregate_view_ui.py` | ⚠️ **需确认** | 主表**操作列宽度**从 90px 变宽（加【撤销】）→ 可能触发「表头折行 / 行高失控」。**T266 必须看截图核对行高 ≤ 40px** |
-| 12 | `incremental_match_results` 的唯一键 `(analysis_id, entity_type, entity_name, status)` | ❌ 不受影响 | 归档把 `status` 改 `archived` → **不撞唯一键**（`status` 是键的一部分） |
+| 12 | `incremental_match_results` 的唯一键 `(analysis_id, entity_type, entity_name, status)` | ⚠️ **存量缺陷，本期修复（T265.1）** | 4 列键只允许「同实体 1 条 active + 1 条 archived」→ **撤销那条 archived 的行 / 第三次重跑** 必撞 1062（撤销直接 500）。已**加 `id` 列**成 5 列键 `(analysis_id, entity_type, entity_name, status, id)`，见 tasks.md §6.2 偏差 #1 |
 | 13 | `clear_previous` 的「靠映射 JOIN 找标签」 | ❌ 不受影响 | 撤销**保留**映射行（选项 i）→ `clear_previous` 的行为与今天一致 |
 | 14 | `aggregate` 的「只收 `status='active'` 的行」 | ✅ **行为符合预期** | 撤销后行 `archived` → **自动退出累加视图**（D7 的实现就是这样，不需要额外改动） |
 

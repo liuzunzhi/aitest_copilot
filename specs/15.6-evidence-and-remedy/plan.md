@@ -839,6 +839,7 @@ hop_confidence=list(hops) if hops else None,      # 与 graph_path 一一对应
 | `adopt_draft` 不写 `module_name_source='confirmed'` | AC-451 |
 | **撤销端点不校验 `row.category`**（P1-5：new 行也放行） | **AC-435**（new 行 → 404 + 专属文案） |
 | **`_MATCH_ANALYSIS_PATH` 正则不加 `match-results/\{X\}/revoke`**（P1-4） | 契约脚本报「期望 20 个端点，实际 19 个」（**假绿防护**） |
+| **唯一键去掉 `id` 列**（改回 4 列 `(analysis_id, entity_type, entity_name, status)`，实施期 T265.1 新增） | `test_revoke_after_rerun_does_not_conflict` / `test_third_rerun_does_not_conflict` / `test_unique_key_includes_id` 必红（撤销归档或第三次重跑撞 1062） |
 | e2e 造 10 条（不是 11 条） | AC-449 |
 
 ---
