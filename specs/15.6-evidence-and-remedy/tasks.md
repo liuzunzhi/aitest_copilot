@@ -17,7 +17,7 @@
 | AC 区间 | **AC-433 ~ AC-457**（15.5 期收尾 AC-432；**AC-457** = 2026-12-17 Review 追加的「撤销同事务」断言） |
 | 后端全量基线 | **2783 passed / 0 failed**（15.5 期收官实跑 2026-12-16，干净库 `aitest_copilot_clean`，串行 11m47s）—— **15.6 期起始基线** |
 | **后端全量（当前）** | **2850 passed / 0 failed**（2026-12-19 T262 实跑，干净库串行 10m13s；= 2844 + 6 条新增详情用例）—— 登记的存量红 `test_ac_185_timeout_kills_the_child_process` **连续两轮跑绿**（仍按存量红登记、不修） |
-| e2e 基线 | **144 条**（PROGRESS §4 登记：15.5 期收官 22 条 + 历史 122 条），存量红 **2 条**（`ac_31_lifecycle` / `ac_33_34_archived`） |
+| e2e 基线 | **144 条**（PROGRESS §4 登记：15.5 期收官 22 条 + 历史 122 条），存量红 **2 条**（`ac_31_lifecycle` / `ac_33_34_archived`）<br>**15.6 期累计新增 13 条**（T263 4 + T264 4 + T266 3 + T267 2）→ **当前 157 条**（2026-12-19 `pytest tests/e2e -m e2e --collect-only` 实测；`-k "match"` 子集 **46 passed**） |
 | 前端基线 | `npm run build` 零报错；`npm run lint` **33 warnings / 0 errors**，本期**零新增** |
 | 契约脚本基线 | `EXPECTED_ENDPOINTS = 19`、`EXPECTED_PAIRS = 31` —— 本期改为 **20 / 32**（**端点数已在 T266 改成 20**；**字段组 32 已在 T262 改成 32**） |
 | 干净库 | `aitest_copilot_clean`（全量回归必须用它） |
@@ -39,12 +39,12 @@
 | R9 | **撤销写独立审计 action** | 审计表 `action='incremental.match.revoke'`（AC-438） |
 | R10 | **不新增 npm 依赖** | `git diff web/package.json` 为空 |
 | R11 | **既有 testid 不改名** | `git diff -U0 web/src/pages/Match*.tsx | Select-String "data-testid"` 只应出现新增行 |
-| R12 | **单任务（含子任务）改动文件数 ≤ 5** | 逐提交 `git diff --stat` 核对<br>**⚠️ 实施期破例（用户拍板）**：**T265.1 改了 6 个**（0041 迁移 + 3 个模型文件 + 2 个连带测试）——因为「唯一键修复」与「T259 的 0041 三组」被**合并成一条迁移一次做完**，见 §6.2 偏差 #1。**其余 Task 均 ≤ 5**（T265 = 5 / T266 = 5） |
+| R12 | **单任务（含子任务）改动文件数 ≤ 5** | 逐提交 `git diff --stat` 核对<br>**⚠️ 实施期破例（用户拍板）**：**T265.1 改了 6 个**（0041 迁移 + 3 个模型文件 + 2 个连带测试）——因为「唯一键修复」与「T259 的 0041 三组」被**合并成一条迁移一次做完**，见 §6.2 偏差 #1。**其余 Task 均 ≤ 5**（T265 = 5 / T266 = 5 / **T264 = 4**） |
 | R13 | **契约锚点同步** | `EXPECTED_PAIRS = 32`（T262）+ `EXPECTED_ENDPOINTS = 20`（**T266**）+ **`_MATCH_ANALYSIS_PATH` 正则同步扩**（T266）+ 变异测试报红 |
 | R14 | **新表进 e2e 清理清单** | `cleanup_e2e_data` 含 `incremental_match_candidates`（含**孤儿行分支**——`FOREIGN_KEY_CHECKS=0` 时 CASCADE 不生效） |
 | R15 | **15.5 的护栏口径零改动** | `git diff -U0 app/incremental/matcher.py` 为空（**本期 `matcher.py` 零改动**） |
 | **R16** | **（D1）候选清单按 `analysis_id` 查，不按行查** | 详情接口取 `candidate_snapshot` 只走 `incremental_match_candidates.analysis_id`；用例断言「同分析下两条结果行的 `candidate_snapshot` 逐字节相同」 |
-| **R17** | **（D3b）两条阈值不混用、都由后端下发** | 前端源码里**零硬编码** `0.5` / `0.7`（grep 断言，**零例外**——T264 顺带清掉 `?? 0.7` 兜底）；行级 Tag 读 `low_confidence_threshold`，逐跳标红读后端下发的 `path_confidence_threshold` |
+| **R17** | **（D3b）两条阈值不混用、都由后端下发** | 前端源码里**零硬编码** `0.5` / `0.7`（grep 断言，**零例外**——T264 已清掉 `?? 0.7` 兜底）；行级 Tag 读 `low_confidence_threshold`，逐跳标红读后端下发的 `path_confidence_threshold`<br>**⚠️ 实施期口径修正（T264 实测后）**：grep 断言改成**去注释 + 词边界**（`(?<![\w.])0\.[57](?![\w.])`）——原口径 `0\.5|0\.7` **会误伤** `MatchChapterTree.tsx` 的 `opacity: 0.55`（`0.5` 是 `0.55` 的子串）→ 误伤会让断言形同虚设 |
 | **R18** | **`clear_label` 的既有行为逐字不变** | `git diff -U0 app/baselines/service.py` 只有 2 处 hunk（签名 + 一个 `if`）；**`skip_permission_check` 默认值必须是 `False`**（变异测试钉住） |
 | **R19** | **既有测试只改 1 条** | `git diff tests/` 只含 spec §7.1 #1（`test_ac_424_changed_row_context_text_is_null`）+ 新建文件<br>**⚠️ 实施期破例（迁移的必然连带）**：实际改了 **3 条** —— ① spec §7.1 #1（D2 放宽）；② `test_new_drafts_migration.py` 的**列数断言 25 → 26**（0041 加了 `module_name_source`；该用例 docstring 明写「如果将来给它加列，这条断言转红正是想要的效果」）；③ `test_match_prompt_alignment.py` 的**硬编码 `assert current == "0040"` → 「不低于」口径**（加 0041 后必红；该文件自己在 line 184 已用 `assert_migration_at_least`）。**②③ 已补进 spec §7.1** |
 | **R20** | **聚合 / 产出段 / 配置口径零改动** | `git diff app/incremental/{aggregate,apply,diffusion_config,match_config}.py` 均为空 |
@@ -403,6 +403,18 @@ cd web; npm run build; npm run lint; cd ..
 
 ### T264 · 前端：抽屉④段逐跳置信度（阈值后端下发）
 
+> **✅ 已完成（2026-12-19，commit `396537c`）**。
+> **⚠️ 与原计划的三处偏差**（见 §6.2 偏差 #13）：
+> ① e2e 文件**独立成文件** `tests/e2e/test_match_hop_confidence_ui.py`
+> （**不是**原计划写的 `test_match_evidence_ui.py`——那个是 T267 的；
+> **各 Task 独立文件不合并**，与 T266 / T263 同一处置）；
+> ② **多改 1 个文件 `MatchEntityTable.tsx`**（原计划只写「去掉 `?? 0.7` 兜底」，
+> 但兜底去掉后 `lowConfidenceThreshold` 的类型必须是 `number | undefined`
+> ——否则 TypeScript 编译不过）；
+> ③ **R17 的 grep 断言口径改成「去注释 + 词边界」**——
+> 原计划写的 `Select-String -Pattern "0\.5|0\.7"` **会误伤**
+> `MatchChapterTree.tsx` 的 `opacity: 0.55`（见 §6.2 偏差 #13 的说明）。
+
 **前置**：T262。
 **产出**
 
@@ -410,16 +422,17 @@ cd web; npm run build; npm run lint; cd ..
 |---|---|
 | `web/src/pages/MatchTraceDrawer.tsx` | 改：④段每个 Tag 后挂置信度（`match-trace-hop-confidence-{index}`）；低于 `path_confidence_threshold` 的跳**标红**；阈值 `None` → **一律不标红** |
 | `web/src/pages/MatchAnalysisPanel.tsx` | 改：**去掉 `?? 0.7` 兜底**（R17 的 grep 断言要**零例外**——tree 没加载时主表本来就没数据） |
-| `web/src/api/index.ts` | 改（若 T262 未改全）：类型补齐 |
-| `tests/e2e/test_match_evidence_ui.py` | 改：AC-446 |
+| `web/src/pages/MatchEntityTable.tsx` | 改（偏差 ②）：`lowConfidenceThreshold` 改 `number | undefined`；**阈值未下发时一律不标红** |
+| `web/src/api/index.ts` | 改（若 T262 未改全）：类型补齐 —— **本 Task 零改动**（T262 已补全 `MatchHopConfidence`） |
+| `tests/e2e/test_match_hop_confidence_ui.py` | **新建**（原计划写的是 `test_match_evidence_ui.py`，见上方偏差 ①）：4 条用例 —— 逐跳显示 + 低跳标红 + 行级 Tag 分离 / 阈值 `None` 不标红 / 存量批次无逐跳明细 / **R17 前端零硬编码阈值** |
 
 **验证命令**
 
 ```powershell
 cd web; npm run build; npm run lint; cd ..
-.\.venv\Scripts\python.exe scripts\run_e2e.py -k "match_evidence and hop"
-# R17 的 grep 断言（零例外）：
-Select-String -Path web/src/pages/Match*.tsx -Pattern "0\.5|0\.7"
+.\.venv\Scripts\python.exe scripts\run_e2e.py -k "ac_446"
+# R17 的 grep 断言（零例外，**口径见偏差 #13**）：
+#   去注释 + 词边界 → `0.55` 不误伤、注释里的 0.70 不算硬编码
 ```
 
 **🖥 前台验证**
@@ -719,7 +732,7 @@ T265.1（0041 迁移 + 唯一键修复）── T265（撤销端点）── T26
   ✅ 已完成                                     ✅ 已完成        ✅ 已完成
   ├── T260（候选清单落库）─┐  ✅ 已完成
   ├── T261.1（引擎层逐跳）─┼→ T261（结果行落库）─┐  ✅ 已完成（引擎 + 落库）
-  ├── T268（F-1）── T269（G-2）              ├→ T262（详情端点 + 契约）→ T263（③段）✅ 已完成 / T264（④段）
+  ├── T268（F-1）── T269（G-2）              ├→ T262（详情端点 + 契约）→ T263（③段）✅ / T264（④段）✅
   └── T269（G-2）                           ┘                  ✅ 已完成
   └── T259（补 test_match_evidence.py 的迁移用例）  ✅ 已完成
 
@@ -739,9 +752,9 @@ T271（收尾）依赖以上全部
 - **不可并行**：`T260 → T262`（落库 → 读侧）；
   `T261.1 → T261 → T262`（引擎 → 落库 → 读侧）；
   `T269 → T268`（模板与输出契约 → F-1 的模块名）。
-- **已完成**：`T265.1 → T265 → T266`（撤销闭环）、`T267`（已评审展示）、`T259`、`T260`、`T261.1`、`T261`、`T262`、`T263`。
-- **建议顺序**：`T264`
-  → `T269 → T268` → `T270` → `T271`。
+- **已完成**：`T265.1 → T265 → T266`（撤销闭环）、`T267`（已评审展示）、`T259`、`T260`、`T261.1`、`T261`、`T262`、`T263`、`T264`。
+- **建议顺序**：`T269 → T268`
+  → `T270` → `T271`。
 
 ---
 
@@ -760,12 +773,12 @@ T271（收尾）依赖以上全部
 | 9 | **撤销写独立审计 action** | AC-438 |
 | 10 | **不新增 npm 依赖** | `git diff web/package.json` 为空 |
 | 11 | **既有 testid 不改名** | `git diff -U0 web/src/pages/Match*.tsx | Select-String "data-testid"` 只出现新增行 |
-| 12 | **单任务改动文件数 ≤ 5** | 逐提交 `git diff --stat`；**⚠️ 实施期破例（用户拍板）**：T265.1 = **6 个**（0041 迁移 + 3 个模型文件 + 2 个连带测试，见 §6.2 偏差 #1）；其余 Task 均 ≤ 5（T265 = 5 / T266 = 5） |
+| 12 | **单任务改动文件数 ≤ 5** | 逐提交 `git diff --stat`；**⚠️ 实施期破例（用户拍板）**：T265.1 = **6 个**（0041 迁移 + 3 个模型文件 + 2 个连带测试，见 §6.2 偏差 #1）；其余 Task 均 ≤ 5（T265 = 5 / T266 = 5 / **T264 = 4**） |
 | 13 | **契约锚点同步** | **32 字段组**（T262）+ **20 端点**与 `_MATCH_ANALYSIS_PATH` 正则同步扩（T266）+ 变异测试报红 |
 | 14 | **新表进 e2e 清理清单** | `cleanup_e2e_data` 含 `incremental_match_candidates`（含孤儿行分支） |
 | 15 | **`matcher.py` 零改动** | `git diff -U0 app/incremental/matcher.py` 为空 |
 | 16 | **（D1）候选清单按 `analysis_id` 查** | 用例断言「同分析下两条结果行的 `candidate_snapshot` 逐字节相同」 |
-| 17 | **（D3b）两条阈值不混用、都由后端下发** | grep `0\.5|0\.7` 零命中（前端 Match*.tsx）；行级读 `low_confidence_threshold`、逐跳读 `path_confidence_threshold` |
+| 17 | **（D3b）两条阈值不混用、都由后端下发** | grep 零命中（前端 `web/src` 全部源码，**去注释 + 词边界**——`0.55` 不误伤）；行级读 `low_confidence_threshold`、逐跳读 `path_confidence_threshold` |
 | 18 | **`clear_label` 既有行为逐字不变** | `git diff -U0 app/baselines/service.py` 只有 2 处 hunk；`skip_permission_check` 默认 `False`（变异测试钉住） |
 | 19 | **既有测试只改 1 条** | `git diff tests/` 只含 spec §7.1 #1 + 新建文件；**⚠️ 实施期破例（迁移的必然连带）**：实际改了 **3 条**（spec §7.1 #1 + #3 的两条：`test_new_drafts_migration` 列数 25→26、`test_match_prompt_alignment` head 改「不低于」），见 §6.2 偏差 #5 |
 | 20 | **聚合 / 产出段 / 配置口径零改动** | `git diff app/incremental/{aggregate,apply,diffusion_config,match_config}.py` 均为空 |
@@ -797,6 +810,7 @@ T271（收尾）依赖以上全部
 | **T261**（结果行落库）<br>commit `bfad858` | `pytest tests/incremental/test_match_noise_and_context.py --junitxml=var/pytest-t261a.xml`<br>`pytest tests/incremental/test_match_evidence.py -k "ac_44 or hop or hit_line or context_text" --junitxml=var/pytest-t261.xml`<br>`pytest tests/incremental --junitxml=var/pytest-inc-t261.xml`<br>后端全量（干净库串行） | 既有那条改动文件 **58 passed**（`test_ac_424_changed_row_context_text_is_null` 已按 D2 改写）<br>新增用例 **10 passed**（AC-440 / AC-441 / AC-442 / AC-443 + 命中行号三种情形）<br>增量全量 **1362 passed**（零回归）<br>后端全量 **2844 passed / 0 failed**（10m47s；登记的存量红 `ac_185` **本轮跑绿**）<br>**变异测试 4/4 全部被捕获**：① 表格行的命中行号**不因表头 +1** → 表格行用例红（2 ≠ 3）② `context_text` 又退回「只有新增类写」→ 4 条红 ③ `hop_confidence` 无扩散时写 `[]` → AC-443 红 ④ `hit_line_index` 落 `0` 而不是 `NULL` → 「截断 → NULL」用例红 | **无前台改动**（纯后端落库）。实测：`changed` / `affected` 行的 `context_text` **非空**（`raw_context` 含 ±3 行原文、`ai_description==''`、`ai_status=='skipped'`）；`new` 行信封**仍是 5 个字段**（不变）；普通行 `hit_line_index=3`（块内第 3 段）而 `context_lines.start=1`（**两个坐标系不混**）；**表格行** `hit_line_index=3`（`【表头】` 占第 1 段、分隔行第 2 段 → 与普通行偏移不同，正是 P0-2 要钉的）；命中行被长度截断 → 落 **`NULL`**；无扩散 → `graph_path` 与 `hop_confidence` **都是 `NULL`**（不是 `[]`）；有扩散 → 逐跳数组与 `graph_path` **逐位对应**、`direction` 与链方向一致 |
 | **T262**（详情端点 5 字段 + 契约）<br>commit `ad29a2f` | `pytest tests/incremental/test_match_evidence.py -k "detail" --junitxml=var/pytest-t262.xml`<br>`python scripts/check_frontend_contract.py`<br>`npm run build` + `npm run lint`（前端类型改动）<br>`pytest tests/incremental --junitxml=var/pytest-inc-t262.xml`<br>后端全量（干净库串行） | 新用例 **6 passed**（5 个字段返回 / 清单同源 / 坏信封容错 / 空信封容错 / `hop_confidence` 为 `None` / 阈值按方向取）<br>契约脚本**绿**：**20 端点 / 32 字段组**（`MatchEntityDetailOut ↔ MatchEntityDetail` 30 个字段一致；`MatchRevokeOut ↔ MatchRevokeResult` 3 个字段一致）<br>前端 build 零报错；lint **33 warnings / 0 errors**（**零新增**）<br>增量全量 **1368 passed**（零回归）<br>后端全量 **2850 passed / 0 failed**（10m13s）<br>**变异测试 4/4 全部被捕获**：① `_match_context_fields` **不解 `context_lines`** → AC-440 红 ② 上游阈值**写死 0.70** → 「上游闸② 固定 0.50」红 ③ 阈值**兜底 0.7** → 方向用例红 ④ 前端**多一个字段** → 契约脚本报红「`MatchEntityDetailOut` ↔ `MatchEntityDetail` 字段不一致」 | 实测：详情响应含 **5 个新字段**；**P0-1 兑现** —— `context_lines` **非空且有 start / end**（此前根本没返回）；坏信封 / 空信封 → `context_lines` 给 **`None`** 且**不 500**；同分析**两条**结果行的 `candidate_snapshot` **逐字节相同**（R16，每条恰好 9 个字段）；无扩散 → `hop_confidence` 与 `path_confidence_threshold` **都是 `None`**；上游方向 → 阈值 **`0.5`**（**不是**行级的 `0.7`） |
 | **T263**（前端③段重做）<br>代码 `870274f` / 测试增强 `ee46126` | `npm run build` + `npm run lint`<br>`python scripts/check_frontend_contract.py`<br>`run_e2e.py -k "ac_445 and empty"`（变异 R4 前后各一次）<br>`run_e2e.py -k "match"` | build 零报错（`tsc -b` + `vite build` 通过）；lint **33 warnings / 0 errors**（**零新增**）<br>契约脚本**绿**：**20 端点 / 32 字段组**（**零改动**——本 Task 不动后端 schema）<br>新 e2e **4 passed**；`-k "match"` 全量 **42 passed**（38 既有 + 4 新，零回归）<br>**变异测试 4/4 全部被捕获**：① 高亮**固定第 1 行** → **两条 AC-440 红** ② 命中判定改成**按名字**比对 → AC-445「命中计数」红 ③ 候选清单**默认展开** → 「默认折叠」红 ④ 空态文案**多几个字** → 「逐字相等」红（**这条第一轮是假绿**：`to_contain_text` 没抓到 → 改成 `to_have_text` 后才抓到） | 截图落 **`.screenshots/T263/`**（5 张，逐张看过）。看到：① 需求侧原文块 **monospace / 灰底 / 可滚动**，**命中行黄底高亮**且**只有一行**高亮；② 表格行场景命中行高亮在**块内第 3 行**（表头占第 1 段、分隔行第 2 段 → 与普通行偏移不同，**正是 P0-2 要钉的**）；③ 候选区**默认折叠**（只露出「模型这一轮看到的候选清单（N 条）· 展开」+「共 N 条」），展开后**命中的那条绿底 +【命中】Tag**，其余无 Tag；④ 收起后**列表消失**；⑤ 空态显示「本批无候选清单存档」**且①④段照常渲染**（不白屏）。**红线实测（非目测）**：抽屉 `scrollWidth == clientWidth`（**无横向溢出**）；高亮行下标用 `page.evaluate` 读父元素 children 序号（**不是**目测） |
+| **T264**（前端④段逐跳置信度）<br>commit `396537c` | `npm run build` + `npm run lint`<br>`python scripts/check_frontend_contract.py`<br>`run_e2e.py -k "ac_446"`（变异 M1~M4 各一次）<br>`run_e2e.py -k "match"` | build 零报错；lint **33 warnings / 0 errors**（**零新增**）<br>契约脚本**绿**：**20 端点 / 32 字段组**（**零改动**）<br>新 e2e **4 passed**；`-k "match"` 全量 **46 passed**（42 既有 + 4 新，零回归）<br>**变异测试 4/4 全部被捕获**：① 置信度**固定取第 0 项** → **2 条红** ② 阈值 `None` 时**标红全部** → 「阈值 None 不标红」红 ③ 逐跳标红**误用行级阈值 0.70** → 语义红 + **R17 grep 红** ④ 恢复 `?? 0.7` 兜底 → **R17 grep 红**<br>**⚠️ 变异②第一版没被抓到**：写成 `?? 0`（与「None 不标红」**语义等价**）→ 4 条全绿 → 换成 spec §6.4 点名的错误语义（「None 时标红全部」）才抓到 | 截图落 **`.screenshots/T264/`**（3 张，逐张看过）。看到：① ④段每个跳的 Tag 后有**两位小数置信度**（上游方向：`0.40` **红色加粗**标红、`1.00` 正常黑色）；② 主表行级【⚠ 0.60】是**橙色 antd Tag**，与④段的**红色文本**是**两个不同元素**（testid 不同）；③ 下游方向（阈值 `None`）两跳置信度**都是黑色、一跳都不标红**；④ 存量批次（`hop_confidence` 为 `NULL`）④段**链路照常显示**、**无置信度数字**、**不白屏**。**实测数据**：上游方向后端下发阈值 **= 0.50**（闸② 上游固定值）、下游方向 **= `None`**（默认不设阈值）——**两条都显式断言过**（只断言「标红了」钉不住「阈值是 0.50」）。**红线实测**：④段 `scrollWidth - clientWidth <= 0`（无横向溢出） |
 
 ---
 
@@ -850,3 +864,4 @@ T271（收尾）依赖以上全部
 | **10** | **T261** | ① **`build_context` 没改成 4 元组**——新增 `build_context_detail`（4 元组），`build_context` **保留为 3 元组兼容层**；② **`hit_line_index` 定位不到时落 `NULL`**（原计划说返回 `0`）；③ 用例比 AC 多钉两处（**两个坐标系不混**：`hit_line_index` ≠ `context_lines.start` · **命中行被长度截断 → 落 `NULL`） | ① `build_context` 是 15.5 期（T254）的既有接口，既有测试按 3 元组解包——改签名会让**既有测试全红**（R19「既有测试只改 1 条」）；**命中行号仍只有一处算法**（`build_context_detail` 内部算，两个入口共用），不复制公式；② `0` 不是合法的「块内行号」，前端拿 `0` 去高亮会指向**第 0 行**；③ 两个坐标系混用是本期 P0-1 / P0-2 要防的**头号bug**（「拿 `context_lines.start` 去高亮 → 高亮错行」），必须有用例钉住 |
 | **11** | **T262** | ① **字段组 31 → 32 的来源与原计划不同**：原计划写「`MatchEntityDetailOut` 加 5 个字段 → 字段组 +1」——**说法有误**（那一组只是**多 5 个字段名**，**组数不变**）；真正 +1 的是**新增 `MatchRevokeOut` ↔ `MatchRevokeResult` 这一对**（T265 加后端 schema、T266 加前端接口，**T262 补配**）；② **`MatchRevokeOut` 本 Task 零改动**（T265 已加）；③ 本 Task 实施时 **T266 已完成** → 契约脚本的**端点数已经是 20**（原计划的锚点写的是「端点仍 19」） | ① 「多字段」与「多一组」是两件事：契约脚本的 `EXPECTED_PAIRS` 数的是**同名字段组**（schema ↔ interface 的**对**），`MatchEntityDetailOut` ↔ `MatchEntityDetail` 本来就是**一对**——加字段只影响**组内字段名核对**；② 契约脚本的价值是「**字段名对不上要等到运行时才发现**」，revoke 那一对**漏配 = 少查一处**（既有的 15.5 期教训：宁可多配不可漏配）；③ 实施顺序与计划不同时，**锚点按实跑事实写**（不然下一个 Task 会照着「端点仍 19」去核对） |
 | **12** | **T263** | ① e2e 用例**独立成文件** `tests/e2e/test_match_context_drawer_ui.py`（**不是**原计划写的 `test_match_evidence_ui.py`）；② `seed_match_results` **扩了三列**（`context_text` / `hit_line_index` / `hop_confidence`）——原计划只写「新增 `seed_match_candidates(...)`」；③ 空态断言从 `to_contain_text` 改 `to_have_text`（**逐字相等**）；④ `web/src/api/index.ts` **零改动**（T262 已把 5 个字段与 `MatchCandidateSnapshotItem` 补全） | ① `test_match_evidence_ui.py` 是 **T267 的文件**——本 Task 初版直接写进去会**覆盖别人的用例**（实施时已 `git checkout --` 恢复）；沿用 T266 的处置：**各 Task 独立文件不合并**；② **命中行高亮必须有原文块**才能测——不改 `seed_match_results` 就**造不出带 `raw_context` 的行**（原计划漏了这一步）；③ 变异测试 R4 实测：把空态文案改成「本批无候选清单存档（候选清单为空）」后，`to_contain_text` **照样通过** → **假绿**（用例没真正盯住文案）→ 改逐字相等后该变异**报红**；④ 类型是 T262 的产出，本 Task 只读不写 |
+| **13** | **T264** | ① e2e 用例**独立成文件** `tests/e2e/test_match_hop_confidence_ui.py`（**不是**原计划写的 `test_match_evidence_ui.py`——那是 T267 的）；② **多改 1 个文件 `MatchEntityTable.tsx`**；③ **R17 的 grep 断言口径改了**（原计划写 `Select-String -Pattern "0\.5|0\.7"`）；④ `web/src/api/index.ts` **零改动**（T262 已补全 `MatchHopConfidence`）；⑤ **变异②第一版没被抓到**（写法与正确语义等价）→ 换写法才抓到 | ① 同偏差 #12 / #4：各 Task 独立文件不合并；② 兜底 `?? 0.7` 去掉后，`lowConfidenceThreshold` 的类型**必须**从 `number` 改 `number | undefined`（否则 `tsc -b` 编译不过）；**阈值未下发时一律不标红**（不拿猜的阈值判用户的结论）；③ **原口径会误伤** `MatchChapterTree.tsx:92` 的 `opacity: 0.55`（**`0.5` 是 `0.55` 的子串**）→ 误伤会让断言**形同虚设**（真出现硬编码 `0.5` 也照样红，但 `0.55` 平白报错）；改为**去注释 + 词边界**（`(?<![\w.])0\.[57](?![\w.])`）→ 实测 `web/src` 全部源码**零命中**（`0.55` 不误伤、注释里的 `0.70` 不算硬编码）；④ 类型是 T262 的产出；⑤ 变异写成 `?? 0` 时，「阈值 None 不标红」与「阈值 None 标红全部」**语义等价**（置信度不可能 < 0）→ 4 条全绿，**假绿**；换成 spec §6.4 点名的错误语义才被抓到——**教训：变异必须改变可观测行为，不是改个写法** |

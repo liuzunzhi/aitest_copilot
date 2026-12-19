@@ -582,6 +582,20 @@ hop_confidence=list(hops) if hops else None,      # 与 graph_path 一一对应
 > **更稳妥的做法**：本期把这一处的兜底也**去掉**（tree 没加载时主表本来就没数据）→
 > **T264 顺带把它清掉**，让 grep 断言能零例外。
 
+> **⚠️ 实施落点修正（T264 实跑后）**：
+> ① **兜底去掉后，`MatchEntityTable` 的 prop 类型必须改 `number | undefined`**
+>    （否则 `tsc -b` 编译不过）——**阈值未下发时一律不标红**
+>    （不拿「猜的阈值」判用户的结论，比不判更糟）；
+> ② **R17 的 grep 口径必须「去注释 + 词边界」**：
+>    原写的 `Select-String -Pattern "0\.5|0\.7"` **会误伤**
+>    `MatchChapterTree.tsx` 的 `opacity: 0.55`（**`0.5` 是 `0.55` 的子串**）
+>    → 误伤会让断言**形同虚设**。实测口径：
+>    `(?<![\w.])0\.[57](?![\w.])` + **先剥掉 TS 注释**（注释里写「0.70」是文档，不是硬编码）
+>    → `web/src` 全部源码**零命中**；
+> ③ **标红判据是「严格小于」**（与引擎侧闸② 的 `>=` 过滤口径一致：
+>    恰好等于阈值的路径**会被保留** → 不该标红）；
+> ④ **逐跳明细与链逐位对应**（AC-442）：章节 id 对不上就**不给数值**，不猜。
+
 ### 2.6 决策六：G-2 的模板进表（`T269`）
 
 | 项 | 方案 |
@@ -811,7 +825,7 @@ hop_confidence=list(hops) if hops else None,      # 与 graph_path 一一对应
 | `tests/incremental/test_match_revoke_api.py` | **新建**（撤销端点全链路 + 幂等 + 权限 + 审计） |
 | `tests/incremental/test_match_semantic_template.py` | **新建**（G-2 模板读侧 + 降级 + F-1 的 `module_name`） |
 | `tests/incremental/test_match_noise_and_context.py` | **改 1 条**（`test_ac_424_changed_row_context_text_is_null` → 断言非空，spec §7.1 #1） |
-| `tests/e2e/test_match_evidence_ui.py` | **新建**（③段 + ④段 + 撤销 + 已评审）——**实施期拆成各 Task 独立文件**（见 §2.5.2 实施落点修正）：`test_match_context_drawer_ui.py`（T263 ③段）/ `test_match_revoke_ui.py`（T266）/ `test_match_evidence_ui.py`（T267 已评审） |
+| `tests/e2e/test_match_evidence_ui.py` | **新建**（③段 + ④段 + 撤销 + 已评审）——**实施期拆成各 Task 独立文件**（见 §2.5.2 实施落点修正）：`test_match_context_drawer_ui.py`（T263 ③段）/ `test_match_hop_confidence_ui.py`（T264 ④段）/ `test_match_revoke_ui.py`（T266）/ `test_match_evidence_ui.py`（T267 已评审） |
 | `tests/e2e/test_match_csv_paging_ui.py` | **新建**（14-L3 的两条断言） |
 | `scripts/check_frontend_contract.py` | 改（19 → **20** 端点 / 31 → **32** 字段组 + 扩 `_MATCH_ANALYSIS_PATH` 正则） |
 | `tests/e2e/support.py` | 改（新表进 `cleanup_e2e_data` 清理清单） |
@@ -912,6 +926,10 @@ hop_confidence=list(hops) if hops else None,      # 与 graph_path 一一对应
 | **命中判定改成按名字比对**（不按 `(target_type, target_id)`，实施期 T263 实测） | AC-445「命中计数」红 |
 | **候选清单默认展开**（`useState(false)` → `useState(true)`，实施期 T263 实测） | AC-445「默认折叠」红 |
 | **空态文案多几个字**（如「本批无候选清单存档（候选清单为空）」，实施期 T263 实测） | AC-445 空态红（**必须逐字相等断言**——`to_contain_text` 挡不住，属假绿） |
+| **逐跳置信度固定取第 0 项**（不按索引取，实施期 T264 实测） | AC-446 红（2 条） |
+| **阈值 `None` 时标红全部**（实施期 T264 实测） | 「阈值 `None` 不标红」红 |
+| **逐跳标红误用行级阈值 `0.70`**（两条阈值混用，实施期 T264 实测） | AC-446 语义红 + **R17 grep 红** |
+| **恢复 `?? 0.7` 兜底**（实施期 T264 实测） | **R17 grep 红** |
 
 ---
 
