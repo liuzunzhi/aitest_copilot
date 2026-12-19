@@ -847,6 +847,10 @@ hop_confidence=list(hops) if hops else None,      # 与 graph_path 一一对应
 | 迁移 `0041` 的 `MATCH_SEMANTIC_SYSTEM_PROMPT` 逐字副本改一个字（实施期 T259 实测） | AC-454（副本与模块常量逐字一致必红） |
 | `downgrade` 顺手删业务行（如 `DELETE FROM baseline_new_drafts`，实施期 T259 实测） | AC-455（草稿行 / 结果行 / 批次行计数必须仍为 1） |
 | ORM 少声明 0041 新列（如删 `hit_line_index`，实施期 T259 实测） | AC-456（`check_migration.py` 报结构漂移） |
+| 候选清单**不落库**（实施期 T260 实测） | AC-439（清单表应恰好 1 行 → 0 行红） |
+| 候选清单重跑**不删旧行**（实施期 T260 实测） | AC-439（撞 `uk_imatchcand_analysis` 1062 红） |
+| `serialize_candidates` 的字段集**多一个字段**（`asdict` 式漂移，实施期 T260 实测） | AC-439（字段集漂移红） |
+| `candidate_count` 写错（实施期 T260 实测） | AC-439（候选数一致红） |
 | e2e 造 10 条（不是 11 条） | AC-449 |
 
 ---
