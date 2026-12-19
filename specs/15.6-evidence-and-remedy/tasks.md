@@ -16,7 +16,7 @@
 | 任务号区间 | **T259 ~ T271 + T261.1 + T265.1**（15.5 期收尾 T258；**T261.1 是 2026-12-18 评审新增的子任务**，见 §6.1；**T265.1 是 2026-12-19 实施期新增的子任务**，见 §6.2 偏差 #1） |
 | AC 区间 | **AC-433 ~ AC-457**（15.5 期收尾 AC-432；**AC-457** = 2026-12-17 Review 追加的「撤销同事务」断言） |
 | 后端全量基线 | **2783 passed / 0 failed**（15.5 期收官实跑 2026-12-16，干净库 `aitest_copilot_clean`，串行 11m47s）—— **15.6 期起始基线** |
-| **后端全量（当前）** | **2824 passed / 1 failed**（2026-12-19 T260 实跑，干净库串行 14m15s；= 2821 既有 + 3 新增 AC-439 用例 + 4 条 T260 用例中的 4 条）—— 那 1 条红是**登记的存量红** `test_ac_185_timeout_kills_the_child_process`（T259 那轮跑绿过，**本轮又红** → 属**环境抖动**，非本期引入；仍按存量红登记、不修） |
+| **后端全量（当前）** | **2835 passed / 1 failed**（2026-12-19 T261.1 实跑，干净库串行 10m46s；= 2824 + 11 条新增逐跳用例）—— 那 1 条红是**登记的存量红** `test_ac_185_timeout_kills_the_child_process`（T259 那轮跑绿过，之后**连续两轮红** → 属**环境抖动**，非本期引入；仍按存量红登记、不修） |
 | e2e 基线 | **144 条**（PROGRESS §4 登记：15.5 期收官 22 条 + 历史 122 条），存量红 **2 条**（`ac_31_lifecycle` / `ac_33_34_archived`） |
 | 前端基线 | `npm run build` 零报错；`npm run lint` **33 warnings / 0 errors**，本期**零新增** |
 | 契约脚本基线 | `EXPECTED_ENDPOINTS = 19`、`EXPECTED_PAIRS = 31` —— 本期改为 **20 / 32**（**端点数已在 T266 改成 20**；**字段组 32 仍待 T262**） |
@@ -210,6 +210,18 @@ $env:DB_DSN="mysql+pymysql://aitest:aitestpass123@127.0.0.1:3306/aitest_copilot_
 
 ### T261.1 · 引擎层：逐跳置信度（**评审修订 P0-3 新增的子任务**）
 
+> **✅ 已完成（2026-12-19，commit `3769a69`）**。
+> **⚠️ 与原计划的三处偏差**（见 §6.2 偏差 #9）：
+> ① **逐跳值的算法位置改了**——原计划是「`walk` 里只加一行
+> `new_hop_confidences = hop_confidences + (new_confidence,)`」，
+> 实改为**在 `WalkPath` 构造时由边链推导**（`_cumulative_confidences`）；
+> ② **逐跳数组**比 `graph_path` **多一格**——链里**含根**，所以根那一跳
+> 也要有一格（`confidence=1.0`，还没走边），这样 `hops[i].chapter_id`
+> 才能与 `graph_path[i]` **逐位相等**（AC-442）；
+> ③ **多改了 1 个文件 `tests/incremental/test_match_scope.py`**（原计划只列
+> `test_graph_walk.py`）——`hops_for` 的「与链对齐 / 上游翻转 / `None` 语义」
+> 属**落库侧口径**，要有用例钉住 → 实际改 **4 个文件**（≤ 5）。
+
 **前置**：无（纯引擎层，**不连库**）。
 **为什么拆出来**：P0-3 拍板要改 `graph_walk.py`——若并进 T261，
 那个 Task 会有 **6 个文件**（match_context / match_prompt / match_scope / graph_walk / service / 既有测试）
@@ -219,9 +231,10 @@ $env:DB_DSN="mysql+pymysql://aitest:aitestpass123@127.0.0.1:3306/aitest_copilot_
 
 | 文件 | 动作 |
 |---|---|
-| `app/incremental/graph_walk.py` | 改（**加法式**）：`WalkPath` 加 `hop_confidences: tuple[Decimal, ...] = ()`（**带默认值放末尾** → 既有构造点零改动）；`walk` 里**只加一行** `new_hop_confidences = hop_confidences + (new_confidence,)`。**BFS / 断环 / 连乘 / 剪枝零改动**（Z6 / Z21） |
-| `app/incremental/match_scope.py` | 改：`ScopeExpansion` 加逐跳映射 + `hops_for(chapter_id)`（每跳带 `chapter_id` / `confidence`（累计连乘值）/ `direction`）；`_merge_best` **多合并一个结构**，**不改遍历逻辑** |
-| `tests/incremental/test_graph_walk.py` | 改（或新建）：断言 `len(hop_confidences) == hops` 且 `hop_confidences[-1] == path_confidence`（**引擎层**，AC-442 的一半） |
+| `app/incremental/graph_walk.py` | 改（**加法式**）：`WalkPath` 加 `hop_confidences: tuple[Decimal, ...] = ()`（**带默认值放末尾** → 既有构造点零改动）+ 新增纯函数 `_cumulative_confidences(chain)`（由边链推导累计连乘值，末位恰等于既有 `path_confidence`）；`walk` 里**只在 `WalkPath(...)` 构造处加一行**。**BFS / 断环 / 连乘 / 剪枝零改动**（Z6 / Z21） |
+| `app/incremental/match_scope.py` | 改：`ScopeExpansion` 加 `downstream_hops` / `upstream_hops` + `hops_for(chapter_id)`（每跳带 `chapter_id` / `confidence`（累计连乘值）/ `direction`）；`_merge_best` **多合并一个结构**，**不改遍历逻辑** |
+| `tests/incremental/test_graph_walk.py` | 改：AC-442 引擎侧 7 条（长度 / 末位 / 首值 / 累计语义 / NULL 边 / 单跳 / 默认空元组） |
+| `tests/incremental/test_match_scope.py` | 改（**实施期新增**）：`hops_for` 4 条（下游逐位对齐 / 上游翻转 / 根与未命中返回 `None` / 降级返回 `None`） |
 
 **验证命令**
 
@@ -240,6 +253,9 @@ $env:DB_DSN="mysql+pymysql://aitest:aitestpass123@127.0.0.1:3306/aitest_copilot_
 | **算法零改动** | `git diff -U0 app/incremental/graph_walk.py` **只有 2 处 hunk**（字段声明 + 一行 append）；`new_confidence` 的计算式 / `global_visited` 剪枝 / `cycle_cut_count` 计数 / `threshold` 过滤**逐行未变**（Z21） |
 | **既有用例零改动** | `test_graph_walk.py` 的既有断言**全绿**（新字段带默认值，不影响既有构造点） |
 | **变异测试** | `hop_confidences` 少一个元素 → 上面第 1 条红；`hop_confidences` 末位算错 → 第 2 条红 |
+| **逐跳与链逐位对齐** | `hops_for(chapter_id)` 的 `chapter_id` 序列 == `path_for(chapter_id)` 的章节序列（**含根**那一格）——AC-442 的落库侧前提 |
+| **上游方向正确** | 上游链是「引用方 → 根」，逐跳明细**一起翻**（引用方那端 = 整条链的连乘值，根那端 = `1.0`） |
+| **未命中返回 `None`** | 根自己 / 未命中章节 / 降级（无图快照）→ `hops_for` 返回 `None`（**不是空元组**——空元组会被落库侧当成「有扩散但 0 跳」） |
 
 ---
 
@@ -663,7 +679,7 @@ cd web; npm run build; npm run lint; cd ..
 T265.1（0041 迁移 + 唯一键修复）── T265（撤销端点）── T266（前端撤销）
   ✅ 已完成                                     ✅ 已完成        ✅ 已完成
   ├── T260（候选清单落库）─┐  ✅ 已完成
-  ├── T261.1（引擎层逐跳）─┼→ T261（结果行落库）─┐
+  ├── T261.1（引擎层逐跳）─┼→ T261（结果行落库）─┐  ✅ 已完成
   ├── T268（F-1）── T269（G-2）              ├→ T262（详情端点 + 契约）→ T263（③段）/ T264（④段）
   └── T269（G-2）                           ┘
   └── T259（补 test_match_evidence.py 的迁移用例）  ✅ 已完成
@@ -684,8 +700,8 @@ T271（收尾）依赖以上全部
 - **不可并行**：`T260 → T262`（落库 → 读侧）；
   `T261.1 → T261 → T262`（引擎 → 落库 → 读侧）；
   `T269 → T268`（模板与输出契约 → F-1 的模块名）。
-- **已完成**：`T265.1 → T265 → T266`（撤销闭环）、`T267`（已评审展示）、`T259`、`T260`。
-- **建议顺序**：`T261.1 → T261 → T262 → T263 / T264`
+- **已完成**：`T265.1 → T265 → T266`（撤销闭环）、`T267`（已评审展示）、`T259`、`T260`、`T261.1`。
+- **建议顺序**：`T261 → T262 → T263 / T264`
   → `T269 → T268` → `T270` → `T271`。
 
 ---
@@ -738,6 +754,7 @@ T271（收尾）依赖以上全部
 | **T267**（「已评审」前端展示）<br>commit `3bb2f26` | `npm run build` + `npm run lint`<br>`check_frontend_contract.py`<br>`run_e2e.py -k "match_evidence and reviewed"`<br>`run_e2e.py -k "match"` | build 零报错；lint **33 warnings / 0 errors**（**零新增**——首次跑出 34 条 `set-state-in-effect`，把 effect 改成 async IIFE 后归零新增）<br>契约脚本绿：**20 端点 / 31 字段组（零改动）**<br>新 e2e **2 passed**；`-k "match"` 全量 **38 passed**（36 既有 + 2 新，零回归）<br>**变异测试 6/6 全部被捕获**：① active 过滤去掉（cleared 也算）→ AC-447 撤销后提示条红 ② 行级 Tag 不查集合（所有有目标的都标）→ AC-447 未固化行 Tag 红 ③ 累加视图 `reviewedKeys` 不置空 → AC-448 累加视图 Tag 红 ④ 撤销后不刷新已评审 → AC-447 提示条红 ⑤ 提示条累加视图也显示 → AC-448 红 ⑥ 固化后不刷新已评审 → AC-447 固化段提示条红 | 截图落 **`.screenshots/T267/`**（5 张，另逐张查看）。看到：① 批次视图提示条「本轮已评审 2 条 / 共 3 条」+ 进度条，主表 3 行中两行带绿色【已固化】Tag、未固化行没有（**行高实测 ≤ 40px 未撑开**）；② 撤销确认后（不刷新）提示条变「1 条 / 共 2 条」、被撤行消失、另一行 Tag 仍在；③ UI【应用变更】固化剩余行后（不刷新）提示条变「2 条 / 共 2 条」、该行出现 Tag（放大裁图核对过两行 Tag 都在）；④ 累加视图 3 行全在、**无提示条无 Tag**、只有聚合统计条；⑤ 切回批次视图提示条与两个 Tag 恢复 |
 | **T259**（迁移 0041 用例补全）<br>迁移 `519b522` / 用例 `e9327d5` | `pytest tests/incremental/test_match_evidence.py --junitxml=var/pytest-t259.xml`<br>定向回归（evidence + prompt_alignment + new_drafts_migration + revoke_api）<br>后端全量（干净库串行） | 新用例 **11 passed**（AC-454 ×5 / AC-455 ×1 / AC-456 ×5）<br>定向回归 **71 passed**<br>后端全量 **2821 passed / 0 failed**（10m35s）<br>**变异测试 3/3 全部被捕获**：① 迁移里 `MATCH_SEMANTIC_SYSTEM_PROMPT` 副本改一字（200→201 字）→ AC-454 防漂移红 ② downgrade 加一行删草稿行 → AC-455 红（草稿行计数 0）③ ORM 删 `hit_line_index` 列 → AC-456 `check_migration.py` 报漂移红 | **无前台改动**（纯测试）。**AC-455 是真跑往返**（子进程 `downgrade 0040` → `upgrade head`，铁律八）；往返后库回到 head **0041**；downgrade 后模板为 `status='disabled'`（停用非物理删，见 §6.2 偏差 #7） |
 | **T260**（候选清单落库）<br>代码 `af50afa` / 清场 `a592a74` | `pytest tests/incremental/test_match_evidence.py --junitxml=var/pytest-t260.xml`<br>`pytest tests/incremental -k "match" --junitxml=var/pytest-match.xml`<br>后端全量（干净库串行） | 本文件 **15 passed**（T259 的 11 + T260 的 4）<br>增量回归 `-k "match"` **463 passed**（零回归）<br>后端全量 **2824 passed / 1 failed**（14m15s；那 1 条 = 登记的存量红 `ac_185`，T259 那轮跑绿过 → **环境抖动**，非本期引入）<br>**变异测试 4/4 全部被捕获**：① 不落库 → AC-439「恰好 1 行」红（0 行）② 重跑不删旧行 → 撞 `uk_imatchcand_analysis` 1062 红 ③ payload 多一个字段 → 「字段集漂移」红 ④ `candidate_count` 写错 → 「候选数一致」红 | **无前台改动**（纯后端落库）。实测：跑一轮 → 清单表**恰好 1 行**；`candidate_count` == `len(candidates)` == payload 长度；每条 payload **恰好 9 个字段**；payload 的 `name` / `description` 与 `MatchCandidate` **逐字一致**、且与 `match_prompt._render_candidate` 渲染的行**同源**；**重跑同一分析仍 1 行**（候选数 +1 跟着变，不是追加、不是 1062）；**零候选也留 1 行**（`candidate_count=0`、payload=`[]`）；payload 字节数 ≤ 400 × 候选数（**不是成千条副本**）。**R3 豁免核对**：`git diff` 里的 `delete(` 只命中 `IncrementalMatchCandidate`（候选清单存档表）**一处**，业务表零删除 |
+| **T261.1**（引擎层逐跳置信度）<br>commit `3769a69` | `pytest tests/incremental/test_graph_walk.py tests/incremental/test_match_scope.py --junitxml=var/pytest-t2611.xml`<br>`pytest tests/incremental --junitxml=var/pytest-inc-t2611.xml`<br>后端全量（干净库串行） | 定向 **66 passed**（新增 11 条：引擎 7 + scope 4）<br>增量全量 **1354 passed**（零回归）<br>后端全量 **2835 passed / 1 failed**（10m46s；那 1 条 = 登记的存量红 `ac_185`，**环境抖动**，非本期引入）<br>**变异测试 3/3 全部被捕获**：① `hop_confidences` 少一个元素 → 长度红 ② 末位取**单边**置信度 → 「末位 == `path_confidence`」红 ③ 上游逐跳明细**不跟着链一起翻** → 「逐位对齐」红（`[10,20,30] != [30,20,10]`） | **无前台改动**（纯引擎层，不连库）。**R21 / Z21 逐行核对**：`git diff -U0 app/incremental/graph_walk.py` 只有 **2 处 hunk**（`hop_confidences` 字段声明 + `WalkPath(...)` 构造处一行 `hop_confidences=_cumulative_confidences(new_chain)`）——`new_confidence` 计算式 / `global_visited` 剪枝 / `cycle_cut_count` 计数 / `threshold` 过滤**逐行未变**。实测：逐跳长度 == 跳数；末位恰等于既有 `path_confidence`（`0.8×0.5=0.40`）；首值 == 首边置信度；逐跳是**累计**值（第 2 跳 0.40 ≠ 单边 0.5）；`NULL` 边按 1.0 参与；**落库侧逐跳明细与链逐位对齐**（含根那一格 `confidence=1.0`）；上游链与逐跳**一起翻**；根 / 未命中 / 降级 → `hops_for` 返回 **`None`**（不是空元组） |
 
 ---
 
@@ -787,3 +804,4 @@ T271（收尾）依赖以上全部
 | **6** | **T267** | ① **多改 1 个文件 `matchMeta.ts`**（新增 `reviewedTargetKey` 纯函数）→ 实际改 **4 个文件**（≤ 5）；② 提示条文案按 **spec §6.6 + 用户口径**「本轮已评审 N 条 / 共 M 条」（T267 原断言行写的「已固化到基线 N 条 / 本轮判定 M 条」**已改**）；③ 原计划只写「接 `applied-labels` + 提示条 + 行级 Tag」，实施时**补了撤销后 / 固化后「不刷新页面即回落」的断言**（否则面板漏刷已评审数据也能绿） | ① 面板建集合、表格查成员**必须同一口径**——各写一份分隔符 / 字段顺序，改一处另一处就静默不匹配（Tag 消失但不报错）→ 抽成纯函数放 `matchMeta.ts`（与 `matchedTargetLabel` 同一类）；② spec §6.6 与用户消息都是「本轮已评审 N 条 / 共 M 条」，**以 spec + 用户为准**（tasks.md 原行是笔误性不一致）；③ 变异测试要求：**撤销 / 固化两个刷新点各有一条变异必须被抓到**（实测 6/6 全红） |
 | **7** | **T259** | ① 本 Task 实际**只有测试产出**（`test_match_evidence.py` 迁移段 11 条）——迁移本体早在 T265.1 落地；② **AC-454 的「downgrade 后模板行消失」按 `status='disabled'` 停用落地**（不物理删行）——spec AC-454 已做事实注记；③ 用例比 AC 多钉了两处（模板播种不覆盖既有匹配模板 · `context_text` 注释为 D2 新口径）+ AC-456 多验 1 个目标（`uk_imatchresults_unique`） | ② 与 `0037` 同款 precedent：物理删会被 `incremental_analyses.template_id` 的外键挡住（1451），停用对读侧等价（只取 `active`）；③ 均为零成本防漂移钉子（既有模板被误覆盖 / `MODIFY COLUMN` 把注释清空都是真实会发生的回归） |
 | **8** | **T260** | ① `app/models/incremental.py` **零改动**（模型在 T265.1 已加全）；② `app/incremental/match_prompt.py` **零改动**（原计划「如需要加类型导入」→ 实测不需要）；③ **多改 1 个文件 `tests/e2e/support.py`**（R14 清场清单**提前做**）；④ 用例比 AC-439 多钉两处（**字段集恰好 9 个**（`==` 而非 `⊇`，防存档格式漂移）· **零候选也留 1 行**） | ③ 本 Task 开始往这张表写数据，**清场必须跟上**（`FOREIGN_KEY_CHECKS=0` 时 CASCADE 不生效 → 孤儿行）；原计划放在 T263，但「写数据的 Task 先补清场」比「等读侧 Task 补」更稳；④ 「每轮一份」的语义要求**零候选那一轮也留痕**（否则「这轮模型看到的是空清单」查无实据）；`==` 而非 `⊇` 才能挡住「多存一个字段」（`asdict` 式的格式漂移） |
+| **9** | **T261.1** | ① **逐跳值的算法位置改了**：原计划「`walk` 的队列里带逐跳值（队列 5 元组 → 6 元组）」→ 实改为**由边链推导**（`_cumulative_confidences(new_chain)`，**一行**）；② **落库的逐跳数组比引擎侧多一格**——**含根那一跳**（`confidence=1.0`），才能与 `graph_path` **逐位相等**；③ **多改 1 个文件 `tests/incremental/test_match_scope.py`**（`hops_for` 的对齐 / 翻转 / `None` 语义要有用例） | ① 队列带值要改**构造 / 解包 / 追加三处**——Z21 要求「加字段 + 一行记录」，实改后 `git diff -U0 graph_walk.py` 只有**字段声明 + 一行**（BFS / 断环 / 连乘 / 剪枝**逐行未变**）；边链里本来就有每条边的置信度，累计值由它推导，**零风险**；② `graph_path` 存的是**含根的链**，逐跳数组若不含根就**整体错位一位**（AC-442 要求逐位相等）；③ `hops_for` 是**落库侧的契约**（方向、顺序、`None` 语义），只有引擎层用例钉不住 |

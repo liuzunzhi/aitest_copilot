@@ -404,6 +404,14 @@ new_chain = chain + (edge,)
 new_hop_confidences = hop_confidences + (new_confidence,)   # ← 只加这一行
 ```
 
+> **⚠️ 实施落点（T261.1 实跑后修正）**：上面这行「队列里带着逐跳值」**没有采纳**——
+> 那要让 BFS 队列从 5 元组变 6 元组（构造 / 解包 / 追加**三处**都动），
+> **算法行的 diff 会变大**，与 Z21「加字段 + 一行记录」的意图不符。
+> **实测改成**：`WalkPath` 构造时由**已有的边链**推导累计值
+> （`_cumulative_confidences(new_chain)`，**一行**）——
+> 边链里本来就有每条边的置信度，累计值由它算出，
+> **BFS / 断环 / 连乘 / 剪枝一行都不动**，末位仍**恰好等于** `path_confidence`。
+
 **落库形态与 `graph_path` 对齐**：
 
 ```python
@@ -413,6 +421,13 @@ hops = scope.hops_for(outcome.root_chapter_id)   # tuple[dict, ...] 或 None
 graph_path=list(chain) if chain else None,
 hop_confidence=list(hops) if hops else None,      # 与 graph_path 一一对应
 ```
+
+> **⚠️ 实施落点（T261.1 实跑后修正）**：`hops` 与 `graph_path` **同样含根**
+> ——链里含根（`(10, 20, 30)`），逐跳明细也含**根那一跳**
+> （`chapter_id=根`、`confidence=1.0`、还没走边）。
+> → 这样 `hops[i].chapter_id == graph_path[i]` **逐位相等**（AC-442）。
+> 引擎侧的 `WalkPath.hop_confidences` 则**只含走过的边**（长度 == `hops`）——
+> **两个数组长度不同是刻意的**：一个是「边链的累计值」，一个是「落库的逐跳明细」。
 
 **「逐跳累计值」的语义**（D3 的关键点）：
 `hops[i].confidence` = **从根到第 i 跳的累计连乘置信度**，
@@ -851,6 +866,9 @@ hop_confidence=list(hops) if hops else None,      # 与 graph_path 一一对应
 | 候选清单重跑**不删旧行**（实施期 T260 实测） | AC-439（撞 `uk_imatchcand_analysis` 1062 红） |
 | `serialize_candidates` 的字段集**多一个字段**（`asdict` 式漂移，实施期 T260 实测） | AC-439（字段集漂移红） |
 | `candidate_count` 写错（实施期 T260 实测） | AC-439（候选数一致红） |
+| `hop_confidences` **少一个元素**（实施期 T261.1 实测） | AC-442 引擎侧（长度 == 跳数红） |
+| `hop_confidences` **末位取单边置信度**（不是累计值，实施期 T261.1 实测） | AC-442 引擎侧（末位 == `path_confidence` 红） |
+| **上游逐跳明细不跟着链一起翻**（实施期 T261.1 实测） | 上游逐跳与链**逐位对齐**红（`[10,20,30] != [30,20,10]`） |
 | e2e 造 10 条（不是 11 条） | AC-449 |
 
 ---
