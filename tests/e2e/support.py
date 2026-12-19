@@ -653,7 +653,8 @@ def seed_match_results(analysis_id: int, rows: list[dict]) -> list[int]:
     `rows` 每项：
         {root_chapter_id, entity_name, category, matched_target_type?,
          matched_target_id?, impact_level?, confidence?, reasons?, guard_note?,
-         diff_excerpt?, graph_path?}
+         diff_excerpt?, graph_path?, context_text?, hit_line_index?,
+         hop_confidence?}
     """
     session = _session()
     inserted: list[int] = []
@@ -664,10 +665,12 @@ def seed_match_results(analysis_id: int, rows: list[dict]) -> list[int]:
                     "INSERT INTO incremental_match_results (analysis_id, root_chapter_id,"
                     " entity_type, entity_name, matched_target_type, matched_target_id,"
                     " category, impact_level, confidence, reasons, diff_excerpt,"
-                    " graph_path, guard_note, status, created_at)"
+                    " graph_path, guard_note, context_text, hit_line_index, hop_confidence,"
+                    " status, created_at)"
                     " VALUES (:analysis_id, :root_chapter_id, :entity_type, :entity_name,"
                     " :matched_target_type, :matched_target_id, :category, :impact_level,"
                     " :confidence, :reasons, :diff_excerpt, :graph_path, :guard_note,"
+                    " :context_text, :hit_line_index, :hop_confidence,"
                     " 'active', NOW(3))"
                 ),
                 {
@@ -694,6 +697,14 @@ def seed_match_results(analysis_id: int, rows: list[dict]) -> list[int]:
                         else None
                     ),
                     "guard_note": row.get("guard_note"),
+                    # **15.6 期 T263**：③段的「需求侧原文」与命中行号
+                    "context_text": row.get("context_text"),
+                    "hit_line_index": row.get("hit_line_index"),
+                    "hop_confidence": (
+                        json.dumps(row["hop_confidence"], ensure_ascii=False)
+                        if row.get("hop_confidence")
+                        else None
+                    ),
                 },
             )
             inserted.append(int(result.lastrowid))
@@ -713,6 +724,63 @@ def count_match_results() -> int:
             ).scalar()
             or 0
         )
+    finally:
+        session.close()
+
+
+def seed_match_candidates(
+    analysis_id: int,
+    candidates: list[dict],
+) -> None:
+    """补写**候选清单存档**（15.6 期 T263 · AC-445）。
+
+    一轮**一份**（`analysis_id` 唯一索引）——写入前先删同 `analysis_id` 的旧行
+    （与后端 `execute_match_run` 的重跑语义一致）。
+
+    **只造数**：清单是**纯派生存档**，读侧走真实接口（详情端点）。
+
+    `candidates` 每项（**字段集与后端 `serialize_candidates` 一致，9 个**）：
+        {target_type, target_id, name, description?, function_name?, module_name?,
+         source_chapter?, is_entry?, is_ops_side?}
+    """
+    session = _session()
+    try:
+        session.execute(
+            text(
+                "DELETE FROM incremental_match_candidates WHERE analysis_id = :id"
+            ),
+            {"id": analysis_id},
+        )
+        payload = json.dumps(
+            [
+                {
+                    "target_type": item["target_type"],
+                    "target_id": item["target_id"],
+                    "name": item["name"],
+                    "description": item.get("description", ""),
+                    "function_name": item.get("function_name", ""),
+                    "module_name": item.get("module_name", ""),
+                    "source_chapter": item.get("source_chapter", ""),
+                    "is_entry": bool(item.get("is_entry", False)),
+                    "is_ops_side": bool(item.get("is_ops_side", False)),
+                }
+                for item in candidates
+            ],
+            ensure_ascii=False,
+        )
+        session.execute(
+            text(
+                "INSERT INTO incremental_match_candidates"
+                " (analysis_id, payload, candidate_count, created_at)"
+                " VALUES (:analysis_id, :payload, :count, NOW(3))"
+            ),
+            {
+                "analysis_id": analysis_id,
+                "payload": payload,
+                "count": len(candidates),
+            },
+        )
+        session.commit()
     finally:
         session.close()
 

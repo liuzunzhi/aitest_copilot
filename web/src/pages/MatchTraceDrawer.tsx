@@ -10,7 +10,11 @@ import {
 import { useEffect, useState } from 'react'
 
 import { fetchMatchResult } from '../api'
-import type { MatchEntity, MatchEntityDetail } from '../api'
+import type {
+  MatchCandidateSnapshotItem,
+  MatchEntity,
+  MatchEntityDetail,
+} from '../api'
 import { errorMessage } from '../api/client'
 import {
   MATCH_CATEGORY_META,
@@ -169,6 +173,179 @@ function EvidenceSection({ evidence }: { evidence: MatchDiffExcerpt | null }) {
         <Typography.Text type="secondary" data-testid="match-trace-evidence-identical">
           两段正文逐行相同，没有差异
         </Typography.Text>
+      ) : null}
+    </Space>
+  )
+}
+
+/**
+ * ③段的「需求侧原文」块（15.6 期 T263 · AC-440 / P0-2）。
+ *
+ * **命中行高亮只用 `hit_line_index`**（= 命中行在 `raw_context` **块内**的
+ * 1-based 行号）——**不用** `context_lines.start` / `.end`：
+ * 那是**原文**的窗口范围，与 `raw_context`（重组过的文本：表头被挪到最前、
+ * 可能被长度截断）**不是同一个坐标系**（P0-1 / P0-2）。
+ *
+ * `hit_line_index` 为 `null`（定位不到）→ **不高亮**（不猜）。
+ */
+function RawContextBlock({
+  rawContext,
+  hitLineIndex,
+}: {
+  rawContext: string
+  hitLineIndex: number | null
+}) {
+  if (!rawContext) {
+    return (
+      <Typography.Text type="secondary" data-testid="match-trace-context-empty">
+        无上下文（该批次之前的结果）
+      </Typography.Text>
+    )
+  }
+
+  const lines = rawContext.split('\n')
+  /** 块内行号是 1-based → 数组下标要减一；`null` / 越界都不高亮。 */
+  const hitLine =
+    hitLineIndex != null && hitLineIndex >= 1 && hitLineIndex <= lines.length
+      ? hitLineIndex - 1
+      : null
+
+  return (
+    <div
+      data-testid="match-trace-context-raw"
+      style={{
+        fontFamily: 'monospace',
+        fontSize: 12,
+        lineHeight: '20px',
+        background: '#fafafa',
+        border: '1px solid #f0f0f0',
+        borderRadius: 4,
+        maxHeight: 220,
+        overflowY: 'auto',
+      }}
+    >
+      {lines.map((line, index) => (
+        <div
+          key={index}
+          data-testid={
+            index === hitLine ? 'match-trace-context-hit-line' : undefined
+          }
+          style={{
+            background: index === hitLine ? '#fffbe6' : undefined,
+            padding: '0 8px',
+            whiteSpace: 'pre-wrap',
+            wordBreak: 'break-all',
+          }}
+        >
+          {line || ' '}
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/**
+ * ③段的「模型这一轮看到的候选清单」（15.6 期 T263 · AC-445）。
+ *
+ * **默认折叠**——80 条全展开会把抽屉撑爆（性能 + 可读性双输）；
+ * 展开后**命中的那条高亮**（`(target_type, target_id)` 与该行
+ * `matched_target_*` 相同——**不按名字**，名字会重复）。
+ *
+ * **存量批次**（没有清单存档）→ 显示「本批无候选清单存档」**空态**，不报错。
+ */
+function CandidateSnapshotBlock({
+  candidates,
+  matchedTargetType,
+  matchedTargetId,
+}: {
+  candidates: MatchCandidateSnapshotItem[]
+  matchedTargetType: string | null
+  matchedTargetId: number | null
+}) {
+  const [expanded, setExpanded] = useState(false)
+
+  if (!candidates.length) {
+    return (
+      <Typography.Text type="secondary" data-testid="match-trace-candidates-empty">
+        本批无候选清单存档
+      </Typography.Text>
+    )
+  }
+
+  const isHit = (item: MatchCandidateSnapshotItem) =>
+    matchedTargetType != null &&
+    matchedTargetId != null &&
+    item.target_type === matchedTargetType &&
+    item.target_id === matchedTargetId
+
+  return (
+    <Space direction="vertical" size={8} style={{ width: '100%' }}>
+      <Typography.Link
+        data-testid="match-trace-candidates-toggle"
+        onClick={() => setExpanded((value) => !value)}
+      >
+        {`模型这一轮看到的候选清单（${candidates.length} 条）· ${expanded ? '收起' : '展开'}`}
+      </Typography.Link>
+      <Typography.Text
+        type="secondary"
+        style={{ fontSize: 12 }}
+        data-testid="match-trace-candidate-count"
+      >
+        {`共 ${candidates.length} 条`}
+      </Typography.Text>
+      {expanded ? (
+        <div
+          data-testid="match-trace-candidates-list"
+          style={{
+            maxHeight: 260,
+            overflowY: 'auto',
+            border: '1px solid #f0f0f0',
+            borderRadius: 4,
+          }}
+        >
+          {candidates.map((item) => (
+            <div
+              key={`${item.target_type}-${item.target_id}`}
+              data-testid={`match-trace-candidate-${item.target_type}-${item.target_id}`}
+              style={{
+                padding: '4px 8px',
+                background: isHit(item) ? '#f6ffed' : undefined,
+                borderBottom: '1px solid #fafafa',
+              }}
+            >
+              <Space size={4} wrap>
+                <Tag color="geekblue">
+                  {`[${item.target_type} #${item.target_id}]`}
+                </Tag>
+                <Typography.Text strong>{item.name}</Typography.Text>
+                {item.description ? (
+                  <Typography.Text type="secondary">
+                    {item.description}
+                  </Typography.Text>
+                ) : null}
+                {isHit(item) ? (
+                  <Tag color="green" data-testid="match-trace-candidate-hit">
+                    命中
+                  </Tag>
+                ) : null}
+              </Space>
+              <Typography.Text
+                type="secondary"
+                style={{ fontSize: 12, display: 'block', marginTop: 2 }}
+              >
+                {[
+                  item.function_name ? `所属功能：${item.function_name}` : '',
+                  item.module_name ? `所属模块：${item.module_name}` : '',
+                  item.source_chapter ? `溯源章节：${item.source_chapter}` : '',
+                  `入口类：${item.is_entry ? '是' : '否'}`,
+                  `运维侧词：${item.is_ops_side ? '是' : '否'}`,
+                ]
+                  .filter(Boolean)
+                  .join('；')}
+              </Typography.Text>
+            </div>
+          ))}
+        </div>
       ) : null}
     </Space>
   )
@@ -335,7 +512,7 @@ export default function MatchTraceDrawer({
               <EvidenceSection evidence={evidence} />
             </div>
 
-            {/* ③ 上下文 */}
+            {/* ③ 上下文（15.6 期 T263：需求侧原文 + 候选清单）*/}
             <div data-testid="match-trace-section-context">
               <Typography.Title level={5} style={{ marginTop: 0 }}>
                 ③ 上下文
@@ -359,6 +536,19 @@ export default function MatchTraceDrawer({
                   {evidence.summary}
                 </Typography.Paragraph>
               ) : null}
+
+              <Typography.Title level={5}>需求侧原文</Typography.Title>
+              <RawContextBlock
+                rawContext={meta.raw_context ?? ''}
+                hitLineIndex={meta.hit_line_index ?? null}
+              />
+
+              <Typography.Title level={5}>候选清单</Typography.Title>
+              <CandidateSnapshotBlock
+                candidates={meta.candidate_snapshot ?? []}
+                matchedTargetType={data.matched_target_type}
+                matchedTargetId={data.matched_target_id}
+              />
             </div>
 
             {/* ④ 传导链路 */}
