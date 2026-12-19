@@ -19,8 +19,14 @@ interface Props {
   /** 主表行（**批次视图 / 累加视图归一化后**的同一形状）。 */
   rows: MatchTableRow[]
   loading: boolean
-  /** 低置信阈值（**由后端下发**，spec §3.10）。 */
-  lowConfidenceThreshold: number
+  /**
+   * 低置信阈值（**由后端下发**，spec §3.10）。
+   *
+   * **可以是 `undefined`**（15.6 期 T264 · R17）：树还没加载时**没有阈值**——
+   * **不兜底常量**（前端零硬编码 `0.5` / `0.7`）。没有阈值就**一律不标红**，
+   * 不拿「猜的阈值」判用户的结论。
+   */
+  lowConfidenceThreshold?: number
   /** 已勾选的行 id（受控）。 */
   selectedIds: number[]
   onSelectedChange: (ids: number[]) => void
@@ -277,7 +283,13 @@ export default function MatchEntityTable({
         // 阈值**用后端下发的那个**（spec §3.10）：不用行上的 `low_confidence`
         // 标记——那个是后端在落库时算的，前端要能按同一个阈值自行判断
         // （筛选器「仅看待人工确认」用的是阈值，不是标记）。
-        if (confidence < lowConfidenceThreshold) {
+        //
+        // **阈值还没下发时（`undefined`）不标红**（15.6 期 T264 · R17）：
+        // 前端**不兜底常量**——用猜的阈值判用户的结论，比不判更糟。
+        if (
+          lowConfidenceThreshold != null &&
+          confidence < lowConfidenceThreshold
+        ) {
           return (
             <Tag color="warning" data-testid={`match-entity-lowconf-${row.id}`}>
               ⚠ {text}

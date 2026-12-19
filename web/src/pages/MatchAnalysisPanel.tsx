@@ -1376,7 +1376,7 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
                     <MatchEntityTable
                       rows={tableRows}
                       loading={viewMode === 'aggregate' ? aggregateLoading : loading}
-                      lowConfidenceThreshold={tree?.low_confidence_threshold ?? 0.7}
+                      lowConfidenceThreshold={tree?.low_confidence_threshold}
                       selectedIds={selectedRowIds}
                       onSelectedChange={setSelectedRowIds}
                       onOpenDetail={setTraceRow}

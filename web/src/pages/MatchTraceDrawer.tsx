@@ -14,6 +14,7 @@ import type {
   MatchCandidateSnapshotItem,
   MatchEntity,
   MatchEntityDetail,
+  MatchHopConfidence,
 } from '../api'
 import { errorMessage } from '../api/client'
 import {
@@ -352,6 +353,93 @@ function CandidateSnapshotBlock({
 }
 
 /**
+ * ④段「传导链路」的逐跳置信度（15.6 期 T264 · AC-446）。
+ *
+ * **两条阈值不许混**（spec §6.4 / D3b）：
+ * - `low_confidence_threshold`（0.70）= **行级**置信度 → 主表「⚠ 待人工确认」；
+ * - `path_confidence_threshold`（闸②）= **路径**置信度 → 这里某跳标红。
+ *
+ * **阈值由后端下发**（前端零硬编码）：下游 = 配置值或 `None`、上游 = `0.50`。
+ * **`None` 时一律不标红**——「没设阈值」不是「设成 0」（标红全部）。
+ *
+ * **逐跳明细与链逐位对应**（AC-442）：`hop_confidence[i].chapter_id == chain[i].id`。
+ * 长度对不上（存量行 / 脏数据）→ **只按能对上的那几跳渲染**，不猜。
+ */
+function PathChainSection({
+  chain,
+  hopConfidence,
+  pathConfidenceThreshold,
+}: {
+  chain: ReturnType<typeof buildChapterChain>
+  hopConfidence: MatchHopConfidence[] | null
+  pathConfidenceThreshold: number | null
+}) {
+  if (!chain.length) {
+    return (
+      <Typography.Text type="secondary">
+        没有经过图扩散（分析根直接命中）
+      </Typography.Text>
+    )
+  }
+
+  /** 按**位置**取逐跳置信度（与链逐位对应，AC-442）。 */
+  const confidenceAt = (index: number): number | null => {
+    const item = hopConfidence?.[index]
+    if (!item) return null
+    // **章节 id 对不上就不取**——位置对不上说明数据错位，宁可不给也不给错的。
+    if (item.chapter_id !== chain[index]?.id) return null
+    return item.confidence
+  }
+
+  return (
+    <Space wrap size={6}>
+      {chain.map((hop, index) => {
+        const confidence = confidenceAt(index)
+        /**
+         * **低于阈值才标红**——阈值 `None`（没设阈值）→ **一律不标红**。
+         * 判据是**严格小于**（与引擎侧闸② 的 `>=` 过滤口径一致：
+         * 恰好等于阈值的路径**会被保留** → 不该标红）。
+         */
+        const isLow =
+          confidence != null &&
+          pathConfidenceThreshold != null &&
+          confidence < pathConfidenceThreshold
+        return (
+          <span
+            key={`${hop.id}-${index}`}
+            data-testid={`match-trace-hop-${index}`}
+            title={`章节 #${hop.id}`}
+          >
+            <Tag color={hop.fallback ? 'default' : 'blue'}>
+              {index === 0 ? '起点' : `第 ${index} 跳`}
+            </Tag>
+            {hop.title}
+            {confidence != null ? (
+              <Typography.Text
+                data-testid={`match-trace-hop-confidence-${index}`}
+                className={isLow ? 'match-trace-hop-low' : undefined}
+                style={
+                  isLow
+                    ? { color: '#cf1322', marginLeft: 4, fontWeight: 600 }
+                    : { marginLeft: 4 }
+                }
+              >
+                {confidence.toFixed(2)}
+              </Typography.Text>
+            ) : null}
+            {index < chain.length - 1 ? (
+              <Typography.Text type="secondary" style={{ margin: '0 4px' }}>
+                →
+              </Typography.Text>
+            ) : null}
+          </span>
+        )
+      })}
+    </Space>
+  )
+}
+
+/**
  * 详情抽屉四段（15 期 T240 · AC-396 / AC-397）。
  *
  * **四段全部平铺、不折叠**（spec §3.2）：① 判定摘要（`summary`）/ ② 证据
@@ -551,36 +639,16 @@ export default function MatchTraceDrawer({
               />
             </div>
 
-            {/* ④ 传导链路 */}
+            {/* ④ 传导链路（15.6 期 T264：逐跳置信度 + 低于闸② 标红）*/}
             <div data-testid="match-trace-section-path">
               <Typography.Title level={5} style={{ marginTop: 0 }}>
                 ④ 传导链路
               </Typography.Title>
-              {chain.length ? (
-                <Space wrap size={6}>
-                  {chain.map((hop, index) => (
-                    <span
-                      key={`${hop.id}-${index}`}
-                      data-testid={`match-trace-hop-${index}`}
-                      title={`章节 #${hop.id}`}
-                    >
-                      <Tag color={hop.fallback ? 'default' : 'blue'}>
-                        {index === 0 ? '起点' : `第 ${index} 跳`}
-                      </Tag>
-                      {hop.title}
-                      {index < chain.length - 1 ? (
-                        <Typography.Text type="secondary" style={{ margin: '0 4px' }}>
-                          →
-                        </Typography.Text>
-                      ) : null}
-                    </span>
-                  ))}
-                </Space>
-              ) : (
-                <Typography.Text type="secondary">
-                  没有经过图扩散（分析根直接命中）
-                </Typography.Text>
-              )}
+              <PathChainSection
+                chain={chain}
+                hopConfidence={meta.hop_confidence ?? null}
+                pathConfidenceThreshold={meta.path_confidence_threshold ?? null}
+              />
             </div>
           </Space>
         </Spin>
