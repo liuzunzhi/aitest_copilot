@@ -840,6 +840,10 @@ hop_confidence=list(hops) if hops else None,      # 与 graph_path 一一对应
 | **撤销端点不校验 `row.category`**（P1-5：new 行也放行） | **AC-435**（new 行 → 404 + 专属文案） |
 | **`_MATCH_ANALYSIS_PATH` 正则不加 `match-results/\{X\}/revoke`**（P1-4） | 契约脚本报「期望 20 个端点，实际 19 个」（**假绿防护**） |
 | **唯一键去掉 `id` 列**（改回 4 列 `(analysis_id, entity_type, entity_name, status)`，实施期 T265.1 新增） | `test_revoke_after_rerun_does_not_conflict` / `test_third_rerun_does_not_conflict` / `test_unique_key_includes_id` 必红（撤销归档或第三次重跑撞 1062） |
+| 「已评审」计数**不过滤 `status === 'active'`**（把 `cleared` 也算进 N，实施期 T267 新增） | AC-447（撤销后提示条必须从「2 条 / 共 3 条」变「1 条 / 共 2 条」） |
+| 行级【已固化】Tag **不查匹配集合**（有 `matched_target_*` 就标，实施期 T267 新增） | AC-447（未固化的那行不应有 Tag） |
+| 主表提示条 / 行级 Tag **在累加视图也渲染**（`viewMode` 判断被去掉；提示条与 `reviewedKeys` 两处各自独立，实施期 T267 新增） | AC-448（累加视图下两者都 `count == 0`） |
+| 撤销 /【应用变更】后**不刷新已评审数据**（`loadAppliedLabels` 调用被去掉；两处各自独立，实施期 T267 新增） | AC-447（**不刷新页面**断言提示条数字回落 / 增长） |
 | e2e 造 10 条（不是 11 条） | AC-449 |
 
 ---
