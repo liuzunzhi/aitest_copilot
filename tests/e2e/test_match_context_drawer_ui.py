@@ -361,9 +361,11 @@ def test_ac_445_empty_candidates_show_empty_state(
     expect(wide_admin_page.get_by_test_id("match-trace-candidates-empty")).to_be_visible(
         timeout=60_000
     )
+    # **逐字相等**（不是 `to_contain_text`）——「包含」会让文案后面多几个字
+    # 也照样通过（假绿）：变异测试实测过。
     expect(
         wide_admin_page.get_by_test_id("match-trace-candidates-empty")
-    ).to_contain_text("本批无候选清单存档")
+    ).to_have_text("本批无候选清单存档")
     # **不白屏**：①段与④段照常渲染
     expect(wide_admin_page.get_by_test_id("match-trace-section-summary")).to_be_visible()
     expect(wide_admin_page.get_by_test_id("match-trace-section-path")).to_be_visible()
