@@ -534,6 +534,113 @@ def test_ac_347_unreachable_is_independent_of_seed_order():
     assert first.unreachable_seeds == second.unreachable_seeds == ()
 
 
+# ------------------------------------------------------------ AC-442 逐跳置信度（T261.1 · P0-3）
+#
+# **引擎层只管「逐跳累计值」**：每跳一个值 = 从种子到这一跳的连乘结果，
+# 末位恰等于既有 `path_confidence`（不新造语义）。
+# 「落库形态（`chapter_id` / `direction`）」是 `match_scope` 与 T261 的事。
+
+
+def test_ac_442_hop_confidences_length_equals_hops():
+    """**逐跳数组长度 == 跳数**（一条边一个值）。"""
+    edges = [
+        _edge(1, 2, confidence=Decimal("0.9")),
+        _edge(2, 3, confidence=Decimal("0.5")),
+    ]
+    adjacency = build_adjacency(edges, DiffusionConfig())
+
+    result = walk(adjacency, [_seed(1)], DiffusionConfig())
+
+    path_to_3 = next(p for p in result.paths if p.to_chapter_id == 3)
+    assert path_to_3.hops == 2
+    assert len(path_to_3.hop_confidences) == path_to_3.hops
+
+
+def test_ac_442_last_hop_confidence_equals_path_confidence():
+    """**末位元素 == `path_confidence`**（既有连乘语义，不新造）。"""
+    edges = [
+        _edge(1, 2, confidence=Decimal("0.8")),
+        _edge(2, 3, confidence=Decimal("0.5")),
+    ]
+    adjacency = build_adjacency(edges, DiffusionConfig())
+
+    result = walk(adjacency, [_seed(1)], DiffusionConfig())
+
+    path_to_3 = next(p for p in result.paths if p.to_chapter_id == 3)
+    assert path_to_3.hop_confidences[-1] == path_to_3.path_confidence
+    assert path_to_3.path_confidence == Decimal("0.40")
+
+
+def test_ac_442_first_hop_confidence_equals_first_edge_confidence():
+    """**首值 == 首边置信度**（第 1 跳只走过一条边）。"""
+    edges = [
+        _edge(1, 2, confidence=Decimal("0.7")),
+        _edge(2, 3, confidence=Decimal("0.5")),
+    ]
+    adjacency = build_adjacency(edges, DiffusionConfig())
+
+    result = walk(adjacency, [_seed(1)], DiffusionConfig())
+
+    path_to_3 = next(p for p in result.paths if p.to_chapter_id == 3)
+    assert path_to_3.hop_confidences[0] == path_to_3.chain[0].confidence
+    assert path_to_3.hop_confidences[0] == Decimal("0.7")
+
+
+def test_ac_442_hop_confidences_are_cumulative_not_single_edge():
+    """逐跳值是**累计连乘**，不是单边置信度（第 2 跳 ≠ 第 2 条边的置信度）。"""
+    edges = [
+        _edge(1, 2, confidence=Decimal("0.8")),
+        _edge(2, 3, confidence=Decimal("0.5")),
+    ]
+    adjacency = build_adjacency(edges, DiffusionConfig())
+
+    result = walk(adjacency, [_seed(1)], DiffusionConfig())
+
+    path_to_3 = next(p for p in result.paths if p.to_chapter_id == 3)
+    assert path_to_3.hop_confidences == (Decimal("0.8"), Decimal("0.40"))
+    # 第 2 跳的单边置信度是 0.5，累计值是 0.40 —— 两者**不能混**
+    assert path_to_3.chain[1].confidence == Decimal("0.5")
+
+
+def test_ac_442_null_edge_participates_as_one():
+    """`NULL` 边按 1.0 参与 → 逐跳累计值**不受它拉低**（与既有连乘口径一致）。"""
+    edges = [
+        _edge(1, 2, confidence=None),
+        _edge(2, 3, confidence=Decimal("0.5")),
+    ]
+    adjacency = build_adjacency(edges, DiffusionConfig())
+
+    result = walk(adjacency, [_seed(1)], DiffusionConfig())
+
+    path_to_3 = next(p for p in result.paths if p.to_chapter_id == 3)
+    assert path_to_3.hop_confidences == (Decimal("1.0"), Decimal("0.5"))
+    assert path_to_3.hop_confidences[-1] == path_to_3.path_confidence
+
+
+def test_ac_442_single_hop_path_has_one_value():
+    """**1 跳路径**的逐跳数组只有 1 个元素。"""
+    edges = [_edge(1, 2, confidence=Decimal("0.6"))]
+    adjacency = build_adjacency(edges, DiffusionConfig())
+
+    result = walk(adjacency, [_seed(1)], DiffusionConfig())
+
+    assert result.paths[0].hop_confidences == (Decimal("0.6"),)
+
+
+def test_ac_442_hop_confidences_default_is_empty_tuple():
+    """**默认是空元组**（带默认值放末尾 → 既有构造点零改动）。"""
+    path = WalkPath(
+        from_chapter_id=1,
+        to_chapter_id=2,
+        hops=1,
+        path_confidence=Decimal("0.9"),
+        strength="strong",
+    )
+
+    assert path.hop_confidences == ()
+    assert path.chain == ()
+
+
 # ------------------------------------------------------------ AC-348 配置兜底
 
 

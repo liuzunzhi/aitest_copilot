@@ -65,6 +65,7 @@ class ScopeExpansion:
     | `root_chapter_ids` | 分析根（用户勾选的章节），保持传入顺序 |
     | `downstream_paths` | 章节 id → 传导链（**根 → 章**），只含下游命中章节 |
     | `upstream_paths` | 章节 id → 传导链（**引用方 → 根**），只含上游命中章节 |
+    | `downstream_hops` / `upstream_hops` | 章节 id → **逐跳明细**（15.6 期 T261.1 · P0-3） |
     | `upstream_truncated` | 是否有根的上游命中被截断（闸③） |
     | `graph_snapshot_missing` | 分析记录没绑图快照 → **只跑 Diff 不跑扩散** |
 
@@ -75,6 +76,8 @@ class ScopeExpansion:
     root_chapter_ids: tuple[int, ...]
     downstream_paths: dict[int, tuple[int, ...]] = field(default_factory=dict)
     upstream_paths: dict[int, tuple[int, ...]] = field(default_factory=dict)
+    downstream_hops: dict[int, tuple[dict, ...]] = field(default_factory=dict)
+    upstream_hops: dict[int, tuple[dict, ...]] = field(default_factory=dict)
     upstream_truncated: bool = False
     graph_snapshot_missing: bool = False
 
@@ -106,6 +109,27 @@ class ScopeExpansion:
             chapter_id
         )
 
+    def hops_for(self, chapter_id: int) -> tuple[dict, ...] | None:
+        """某章节的**逐跳明细**（与 `path_for` 同方向、同长度）。
+
+        每条 = `{"chapter_id": int, "confidence": Decimal, "direction": str}`。
+
+        **长度与 `path_for` 完全一致**（链里含根 → 逐跳数组也含根那一跳）：
+        落库时 `hop_confidence[i].chapter_id == graph_path[i]`（AC-442）。
+
+        **置信度是「从根到这一跳」的累计连乘值**（spec §3.3），
+        **不是**单边置信度；根自己那一跳 = `Decimal("1.0")`（还没走边）。
+
+        方向由 `direction_for` 判定 → 落库时每跳都带 `direction`
+        （详情接口据此取对应方向的闸② 阈值下发，D3b）。
+
+        未命中章节（与根自己）返回 `None`——**不是空元组**
+        （空元组会被落库侧当成「有扩散但 0 跳」）。
+        """
+        return self.downstream_hops.get(chapter_id) or self.upstream_hops.get(
+            chapter_id
+        )
+
     def direction_for(self, chapter_id: int) -> str | None:
         """传导方向：`downstream` / `upstream`；根自己与未命中章节返回 `None`。"""
         if chapter_id in self.downstream_paths:
@@ -129,19 +153,65 @@ def _chain_ids(path: WalkPath) -> tuple[int, ...]:
 def _merge_best(
     paths: dict[int, tuple[int, ...]],
     confidence: dict[int, Decimal],
+    hops: dict[int, tuple[dict, ...]],
     chapter_id: int,
     chain: tuple[int, ...],
     path_confidence: Decimal,
+    hop_details: tuple[dict, ...],
 ) -> None:
     """同一章节被多条路径命中时，保留**置信度最高**的那条。
 
     置信度相同则保留**先到的那条**（`walk` 的路径顺序是 `(hops, to, from)`，
     确定性）——同一条链被写两次不会让结果抖动。
+
+    **逐跳明细（`hop_details`）与链一起换**（15.6 期 T261.1 · P0-3）——
+    两者必须来自**同一条路径**，否则「链的章节」与「逐跳的置信度」会错位。
     """
     current_confidence = confidence.get(chapter_id)
     if current_confidence is None or path_confidence > current_confidence:
         paths[chapter_id] = chain
         confidence[chapter_id] = path_confidence
+        hops[chapter_id] = hop_details
+
+
+def _hop_details(
+    chain: tuple[int, ...],
+    walk_confidences: tuple[Decimal, ...],
+    direction: str,
+) -> tuple[dict, ...]:
+    """把「链 + 逐跳累计值」拼成逐跳明细（**与链同序、同长度**）。
+
+    `walk_confidences` 是 `WalkPath.hop_confidences`（**每条边一个**，
+    末位 == `path_confidence`）；链里**含根**（根不是一条边）→
+    逐跳明细要在**根**的位置补一个 `Decimal("1.0")`（还没走边）。
+
+    **方向是「这条链的属性」**（D3b）：每跳都带 `direction`，
+    详情接口据此取对应方向的闸② 阈值下发（不混进逐跳数组的阈值）。
+    """
+    cumulative = (Decimal("1.0"),) + tuple(walk_confidences)
+    return tuple(
+        {
+            "chapter_id": chapter_id,
+            "confidence": confidence,
+            "direction": direction,
+        }
+        for chapter_id, confidence in zip(chain, cumulative)
+    )
+
+
+def _reversed_hop_details(
+    traversal_chain: tuple[int, ...],
+    walk_confidences: tuple[Decimal, ...],
+    direction: str,
+) -> tuple[dict, ...]:
+    """上游链的逐跳明细（**链是翻过来的**，累计值也跟着翻）。
+
+    上游的事实方向是「**引用方 → 根**」（存储口径），
+    而 `WalkPath.hop_confidences` 是**遍历方向**（根 → 引用方）的累计值。
+    → 明细**整体翻过来**，才与存储链**逐位对齐**（AC-442）：
+    引用方那一端拿**整条链的连乘值**，根那一端是 `1.0`。
+    """
+    return tuple(reversed(_hop_details(traversal_chain, walk_confidences, direction)))
 
 
 def expand_scope(
@@ -172,6 +242,7 @@ def expand_scope(
     # ---- 下游：根 → 章（3 跳，沿用旧链路口径）----
     downstream_paths: dict[int, tuple[int, ...]] = {}
     downstream_confidence: dict[int, Decimal] = {}
+    downstream_hops: dict[int, tuple[dict, ...]] = {}
     downstream = walk(
         adjacency,
         [WalkSeed(chapter_id=chapter_id) for chapter_id in roots],
@@ -183,14 +254,19 @@ def expand_scope(
         _merge_best(
             downstream_paths,
             downstream_confidence,
+            downstream_hops,
             path.to_chapter_id,
             _chain_ids(path),
             path.path_confidence,
+            _hop_details(
+                _chain_ids(path), path.hop_confidences, "downstream"
+            ),
         )
 
     # ---- 上游：引用方 → 根（1~2 跳，闸① 已在配置层钳制）----
     upstream_paths: dict[int, tuple[int, ...]] = {}
     upstream_confidence: dict[int, Decimal] = {}
+    upstream_hops: dict[int, tuple[dict, ...]] = {}
     upstream_truncated = False
     if upstream_config.enabled:
         upstream_walk = upstream_walk_config(base, upstream_config)
@@ -218,15 +294,22 @@ def expand_scope(
                 _merge_best(
                     upstream_paths,
                     upstream_confidence,
+                    upstream_hops,
                     path.to_chapter_id,
                     tuple(reversed(_chain_ids(path))),
                     path.path_confidence,
+                    # 逐跳明细**跟着链一起翻**（累计值仍是「从分析根起算」）
+                    _reversed_hop_details(
+                        _chain_ids(path), path.hop_confidences, "upstream"
+                    ),
                 )
 
     return ScopeExpansion(
         root_chapter_ids=roots,
         downstream_paths=downstream_paths,
         upstream_paths=upstream_paths,
+        downstream_hops=downstream_hops,
+        upstream_hops=upstream_hops,
         upstream_truncated=upstream_truncated,
         graph_snapshot_missing=False,
     )

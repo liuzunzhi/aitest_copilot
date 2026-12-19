@@ -98,6 +98,14 @@ class WalkPath:
 
     `chain` 是沿路的边（长度 == `hops`），`path_confidence` 是连乘结果。
     `strength` 是 `path_confidence` 的分档。
+
+    **`hop_confidences`（15.6 期 T261.1 · P0-3）**是**逐跳的累计连乘值**：
+    第 i 个元素 = 「从种子到第 i 跳」的累计置信度，
+    **不是**第 i 条边的**单边**置信度。
+    → 末位元素**恰好等于** `path_confidence`（既有语义，不新造）；
+    → 长度 == `hops`（**不含**种子自己那一跳）。
+
+    **带默认值放在末尾**——既有构造点（`walk` 之外没有别的）零改动。
     """
 
     from_chapter_id: int
@@ -106,6 +114,7 @@ class WalkPath:
     path_confidence: Decimal
     strength: str
     chain: tuple[WalkEdge, ...] = ()
+    hop_confidences: tuple[Decimal, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -142,6 +151,27 @@ def _strength(value: Decimal) -> str:
     if value >= _STRENGTH_MEDIUM:
         return "medium"
     return "weak"
+
+
+def _cumulative_confidences(chain: tuple[WalkEdge, ...]) -> tuple[Decimal, ...]:
+    """沿边链逐跳累乘的**累计置信度**（每跳一个值）。
+
+    与 `walk` 里的 `new_confidence = confidence * edge.confidence`
+    **逐步同序**（同样的 Decimal 上下文、同样先乘种子 1.0）→
+    末位元素**恰好等于** `WalkPath.path_confidence`。
+
+    **为什么在 `WalkPath` 构造时算，而不是让 `walk` 的队列带着跑**：
+    `walk` 的 BFS 队列元素是 5 元组；再挂一个「逐跳累计值」要改队列的
+    构造 / 解包 / 追加三处——**算法行的 diff 会变大**（红线 Z21 要求
+    「加字段 + 一行记录」）。而边链 `chain` 里**本来就有每条边的置信度**，
+    累计值由它推导，**BFS / 断环 / 连乘 / 剪枝一行都不动**。
+    """
+    cumulative = Decimal("1.0")
+    values: list[Decimal] = []
+    for edge in chain:
+        cumulative = cumulative * edge.confidence
+        values.append(cumulative)
+    return tuple(values)
 
 
 def build_adjacency(
@@ -270,6 +300,9 @@ def walk(
                     path_confidence=new_confidence,
                     strength=_strength(new_confidence),
                     chain=new_chain,
+                    # **逐跳累计值**（15.6 期 T261.1 · P0-3）：由边链推导，
+                    # 末位恰等于 `new_confidence`（既有连乘语义不变）。
+                    hop_confidences=_cumulative_confidences(new_chain),
                 )
                 key = (chapter_id, target)
                 previous = best.get(key)

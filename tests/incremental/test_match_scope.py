@@ -328,3 +328,81 @@ def test_mentions_entity_edge_is_not_a_graph_edge(db: Session):
     )
 
     assert result.downstream_paths == {}
+
+
+# ---------------------------------------------------------------- 逐跳明细（T261.1 · P0-3）
+def test_hops_for_downstream_aligns_with_path_for(db: Session):
+    """**逐跳明细与链逐位对齐**（长度一致、章节 id 一一对应）。"""
+    admin, project, version = _chain(db)
+    edges = [_edge(10, 20, confidence="0.90"), _edge(20, 30, confidence="0.50")]
+    snapshot_id = _snapshot(db, project, admin, version, edges)
+
+    result = expand_scope(
+        db, target_graph_snapshot_id=snapshot_id, root_chapter_ids=[10]
+    )
+
+    chain = result.path_for(30)
+    hops = result.hops_for(30)
+    assert chain == (10, 20, 30)
+    assert hops is not None
+    assert len(hops) == len(chain)
+    assert [item["chapter_id"] for item in hops] == list(chain)
+    # 根自己那一跳 = 1.0（还没走边）
+    assert hops[0]["confidence"] == Decimal("1.0")
+    # 末位 = 整条链的连乘值（0.90 × 0.50）
+    assert hops[-1]["confidence"] == Decimal("0.45")
+    # 逐跳是**累计**值
+    assert hops[1]["confidence"] == Decimal("0.90")
+    # 方向随链
+    assert {item["direction"] for item in hops} == {"downstream"}
+
+
+def test_hops_for_upstream_is_reversed_with_chain(db: Session):
+    """**上游链与逐跳明细一起翻**（事实方向「引用方 → 根」）。
+
+    置信度取 0.90 / 0.80（连乘 0.72 ≥ 闸② 的 0.50）——
+    低于 0.50 的路径会被闸② 丢弃（那是既有语义，见 `test_ac_383_*`）。
+    """
+    admin, project, version = _chain(db)
+    _set_upstream_hops(db, 2)
+    edges = [_edge(30, 20, confidence="0.90"), _edge(20, 10, confidence="0.80")]
+    snapshot_id = _snapshot(db, project, admin, version, edges)
+
+    result = expand_scope(
+        db, target_graph_snapshot_id=snapshot_id, root_chapter_ids=[10]
+    )
+
+    chain = result.path_for(30)
+    hops = result.hops_for(30)
+    assert chain == (30, 20, 10)
+    assert hops is not None
+    assert [item["chapter_id"] for item in hops] == list(chain)
+    # 引用方那一端 = **整条链**的连乘值（0.80 × 0.90），根那一端 = 1.0
+    assert hops[0]["confidence"] == Decimal("0.72")
+    assert hops[-1]["confidence"] == Decimal("1.0")
+    assert {item["direction"] for item in hops} == {"upstream"}
+
+
+def test_hops_for_returns_none_for_root_and_unhit(db: Session):
+    """根自己与未命中章节 → **`None`**（不是空元组）。"""
+    admin, project, version = _chain(db)
+    edges = [_edge(10, 20)]
+    snapshot_id = _snapshot(db, project, admin, version, edges)
+
+    result = expand_scope(
+        db, target_graph_snapshot_id=snapshot_id, root_chapter_ids=[10]
+    )
+
+    assert result.hops_for(10) is None
+    assert result.hops_for(99) is None
+
+
+def test_hops_for_missing_snapshot_is_none(db: Session):
+    """图快照缺失（降级）→ `hops_for` 返回 `None`（不是空元组）。"""
+    admin, project, version = _chain(db)
+
+    result = expand_scope(
+        db, target_graph_snapshot_id=None, root_chapter_ids=[10]
+    )
+
+    assert result.hops_for(20) is None
