@@ -230,6 +230,16 @@ def cleanup_e2e_data(name_prefix: str = "e2e-") -> dict[str, int]:
             f"DELETE FROM baseline_new_drafts WHERE project_id IN ({in_projects})",
         ),
         (
+            # 15.6 期候选清单存档表（T260 起每轮匹配写一行）：同上——
+            # FK 是 CASCADE，但 `FOREIGN_KEY_CHECKS=0` 下 CASCADE **不生效**，
+            # 必须显式先删（否则留孤儿行）。
+            # **两条都要删**：① 按项目删；② 按「分析记录已不存在」删（历史孤儿行）。
+            "incremental_match_candidates",
+            "DELETE FROM incremental_match_candidates WHERE analysis_id IN ("
+            "SELECT id FROM incremental_analyses WHERE project_id IN ("
+            f"{in_projects})) OR analysis_id NOT IN (SELECT id FROM incremental_analyses)",
+        ),
+        (
             # 15 期匹配结果表：同上——FK 是 CASCADE，但 `FOREIGN_KEY_CHECKS=0`
             # 下 CASCADE **不生效**，必须显式先删（否则留孤儿行）。
             #
