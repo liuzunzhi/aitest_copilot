@@ -414,7 +414,15 @@ def test_ac_424_table_row_context_starts_with_header(client: TestClient, db: Ses
 
 
 def test_ac_424_changed_row_context_text_is_null(client: TestClient, db: Session):
-    """AC-424 / P2-7：`changed/affected` 行的 `context_text` 为 `NULL`。"""
+    """**15.6 期 D2 修订**：`changed` 行的 `context_text` **不再为 `NULL`**。
+
+    15.5 期 T254 的 P2-7「只有新增类写 `context_text`」被 **D2 推翻**
+    （spec §3.0.1 第 4 条）：详情抽屉③段要展示「需求侧原文」，
+    `changed` / `affected` 行同样需要 → **所有类别都写**。
+
+    **AI 两段对非新增类恒空**：`ai_description == ""` / `ai_status == "skipped"`
+    （语义补全只对新增类有意义）。
+    """
     chain, analysis_id = _match_analysis(
         client, db, chapters=[("3.2 接口变更", "账号密码登录。")]
     )
@@ -435,7 +443,12 @@ def test_ac_424_changed_row_context_text_is_null(client: TestClient, db: Session
 
     rows = _rows(db, analysis_id)
     assert rows and all(row.category == "changed" for row in rows)
-    assert all(row.context_text is None for row in rows)
+    for row in rows:
+        payload = json.loads(row.context_text)
+        assert payload["raw_context"], "changed 行的 raw_context 应非空"
+        assert payload["ai_description"] == ""
+        assert payload["ai_status"] == "skipped"
+        assert payload["context_lines"]["start"] >= 1
 
 
 def test_ac_424_detail_endpoint_returns_context_fields(

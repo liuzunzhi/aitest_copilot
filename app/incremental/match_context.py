@@ -348,18 +348,41 @@ def _find_table_header_above(lines: Sequence[str], index: int) -> int | None:
 
 
 def build_context(lines: Sequence[str], index: int) -> tuple[str, int, int]:
-    """采集命中行的**原文上下文**（`±3 行`）。
+    """采集命中行的**原文上下文**（`±3 行`）——**兼容层**（只给原文与窗口范围）。
 
-    返回 `(raw_context, start_line, end_line)`，行号是 **1-based**。
+    **新代码请用 `build_context_detail`**：它多返回**命中行在 `raw_context`
+    块内的 1-based 行号**（`hit_line_index`）。
+
+    **为什么留这个兼容层**：`build_context` 是 15.5 期（T254）的既有接口，
+    既有测试与调用方按 3 元组解包——改成 4 元组会让**既有测试全红**
+    （R19「既有测试只改 1 条」）。命中行号由**同一个函数**算出
+    （**唯一出处**，不复制公式），两个入口共用它。
+    """
+    text, start, end, _hit_index = build_context_detail(lines, index)
+    return text, start, end
+
+
+def build_context_detail(lines: Sequence[str], index: int) -> tuple[str, int, int, int]:
+    """采集命中行的**原文上下文**（`±3 行`）+ **块内命中行号**。
+
+    返回 `(raw_context, start_line, end_line, hit_line_index)`，行号 **1-based**。
 
     - 窗口取 **原始行**（含被清洗的行——R14：清洗不删行）；
     - 命中行含 `|` → 向上找最近表头，前置 `【表头】` 标注，
       并把表头行**从窗口里挪到最前面**（不重复出现，表头行仍可见）；
     - 总长 ≤ `CONTEXT_MAX_LENGTH`（2000 字）。
+
+    **`hit_line_index` = 命中行在 `raw_context` 块里的 1-based 行号**
+    （**不是**原文行号——`raw_context` 是**重组过的文本**：
+    表头被挪到最前、原表头行被跳过 → 两个坐标系**不是一回事**）。
+
+    **统一公式，表格行无需特判**：构造 `parts` 时顺手记下命中行落在第几段
+    → 表头 `append` 在最前，命中行的段号**自动 +1**。
+    命中行被 `CONTEXT_MAX_LENGTH` 截断掉 → **`0`**（定位不到，前端不高亮）。
     """
     total = len(lines)
     if total == 0 or index < 0 or index >= total:
-        return "", 0, 0
+        return "", 0, 0, 0
 
     start = max(0, index - CONTEXT_WINDOW)
     end = min(total, index + CONTEXT_WINDOW + 1)
@@ -372,15 +395,27 @@ def build_context(lines: Sequence[str], index: int) -> tuple[str, int, int]:
     parts: list[str] = []
     if header_index is not None:
         parts.append(TABLE_HEADER_PREFIX + (lines[header_index] or "").strip())
+    # **命中行落在 `parts` 的第几段**（1-based）——表格行时自动 +1（表头占第 1 段）。
+    hit_part_index = 0
     for offset in range(start, end):
         if header_index is not None and offset == header_index:
             continue
+        if offset == index:
+            hit_part_index = len(parts) + 1
         parts.append((lines[offset] or "").strip())
 
     text = "\n".join(parts)
     if len(text) > CONTEXT_MAX_LENGTH:
         text = text[:CONTEXT_MAX_LENGTH]
-    return text, start + 1, end
+        # **命中行可能被截断掉**（定位不到 → 0，前端不高亮）。
+        # 判据：按**原始分段**算出命中段的结束位置，与截断后的长度比。
+        if hit_part_index:
+            prefix_len = len("\n".join(parts[: hit_part_index - 1]))
+            hit_start = prefix_len + 1 if hit_part_index > 1 else 0
+            hit_end = hit_start + len(parts[hit_part_index - 1])
+            if hit_end > len(text):
+                hit_part_index = 0
+    return text, start + 1, end, hit_part_index
 
 
 def _chapter_entities(
@@ -403,7 +438,9 @@ def _chapter_entities(
         name = normalize_entity_name(raw_line)
         if len(name) < min_name_length or not _looks_like_text(name):
             continue
-        context, context_start, context_end = build_context(lines, index)
+        context, context_start, context_end, hit_index = build_context_detail(
+            lines, index
+        )
         entities.append(
             RequirementEntity(
                 entity_type="function",
@@ -416,6 +453,9 @@ def _chapter_entities(
                 context=context,
                 context_start=context_start,
                 context_end=context_end,
+                # **块内命中行号**（15.6 期 T261 · P0-2）：前端高亮用它，
+                # **不用** `context_lines`（那是原文窗口范围）。
+                hit_line_index=hit_index,
             )
         )
     return entities
@@ -611,6 +651,7 @@ __all__ = [
     "TABLE_HEADER_PREFIX",
     "ChapterInput",
     "build_context",
+    "build_context_detail",
     "build_candidates",
     "classify_noise",
     "extract_entities",

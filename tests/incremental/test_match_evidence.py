@@ -593,3 +593,223 @@ def test_ac_439_snapshot_saved_even_with_zero_candidates(
     assert len(rows) == 1, "零候选也要留一行存档（每轮一份）"
     assert rows[0].candidate_count == 0
     assert json.loads(rows[0].payload) == []
+
+
+# ---------------------------------------------------------------- T261 落库（context_text / hit_line_index / hop_confidence）
+
+TEXT_PLAIN = "\n".join(
+    [
+        "第一行正文",
+        "第二行正文",
+        "账号密码登录",
+        "第四行正文",
+        "第五行正文",
+    ]
+)
+
+TEXT_TABLE = "\n".join(
+    [
+        "接口名 | 方法 | 变更类型 | 说明",
+        "|---|---|---|---|",
+        "/file/recycle/list | POST | 新增 | 分页查询回收站",
+    ]
+)
+
+
+def _result_rows(db: Session, analysis_id: int) -> list[IncrementalMatchResult]:
+    """本分析的结果行（`expire_all` 后重读）。"""
+    db.expire_all()
+    return list(
+        db.scalars(
+            select(IncrementalMatchResult).where(
+                IncrementalMatchResult.analysis_id == analysis_id
+            )
+        )
+    )
+
+
+def _run_with_text(
+    client: TestClient, db: Session, *, text: str, match: str = "modify"
+) -> tuple[dict, int, list[IncrementalMatchResult]]:
+    """建一条分析并跑一轮匹配（`match` 决定类别：`modify` / `depend`）。"""
+    chain = H.build_chain(db, chapters=[("1 支付", text)])
+    function = chain["structure"]["function"]
+    analysis_id = _create_analysis(client, db, chain)
+    payload = json.dumps(
+        {
+            "match": match,
+            "matched_target_type": "function",
+            "matched_target_id": function.id,
+            "impact_level": "low",
+            "confidence": 0.9,
+            "reasons": ["同一功能"],
+        }
+    )
+    _run_match(db, chain, analysis_id, queue=[payload])
+    return chain, analysis_id, _result_rows(db, analysis_id)
+
+
+def test_ac_440_changed_row_writes_context_text(client: TestClient, db: Session) -> None:
+    """AC-440（D2 放宽）：`changed` 行的 `context_text` **非空**，AI 两段恒空。"""
+    _chain, _analysis_id, rows = _run_with_text(client, db, text=TEXT_PLAIN)
+
+    changed_rows = [row for row in rows if row.category == "changed"]
+    assert changed_rows, "Mock 的 modify 结论应产出 changed 行"
+    for row in changed_rows:
+        payload = json.loads(row.context_text)
+        assert payload["raw_context"], "changed 行的 raw_context 应非空"
+        assert "账号密码登录" in payload["raw_context"]
+        assert payload["ai_description"] == ""
+        assert payload["ai_status"] == "skipped"
+        assert payload["context_lines"]["start"] >= 1
+        assert payload["context_lines"]["end"] >= payload["context_lines"]["start"]
+
+
+def test_ac_441_affected_row_writes_context_text(
+    client: TestClient, db: Session
+) -> None:
+    """AC-441：`affected` 行的 `context_text` **非空**（与 `changed` 同口径）。"""
+    _chain, _analysis_id, rows = _run_with_text(client, db, text=TEXT_PLAIN, match="depend")
+
+    affected_rows = [row for row in rows if row.category == "affected"]
+    assert affected_rows, "Mock 的 depend 结论应产出 affected 行"
+    for row in affected_rows:
+        payload = json.loads(row.context_text)
+        assert payload["raw_context"]
+        assert payload["ai_description"] == ""
+        assert payload["ai_status"] == "skipped"
+
+
+def test_ac_440_hit_line_index_points_to_hit_line_in_block(
+    client: TestClient, db: Session
+) -> None:
+    """AC-440 / P0-2：`hit_line_index` 指向 **`raw_context` 块内**的命中行。"""
+    _chain, _analysis_id, rows = _run_with_text(client, db, text=TEXT_PLAIN)
+
+    row = next(row for row in rows if row.entity_name == "账号密码登录")
+    assert row.hit_line_index, "命中行号应非空（定位不到才是 0 → 落库为 NULL）"
+    payload = json.loads(row.context_text)
+    block_lines = payload["raw_context"].split("\n")
+    assert 1 <= row.hit_line_index <= len(block_lines)
+    assert block_lines[row.hit_line_index - 1].strip() == "账号密码登录"
+
+
+def test_ac_440_hit_line_index_for_table_row(client: TestClient, db: Session) -> None:
+    """**表格行**的命中行号（表头被挪到最前 → 偏移与普通行不同，P0-2 的关键）。
+
+    块内构成：`【表头】…` / `|---|---|` / 命中行 → 命中行在**第 3 段**
+    （表头占第 1 段；分隔行仍在窗口里——清洗不删行，R14）。
+    """
+    _chain, _analysis_id, rows = _run_with_text(client, db, text=TEXT_TABLE)
+
+    row = next(
+        row for row in rows if row.entity_name.startswith("/file/recycle/list")
+    )
+    payload = json.loads(row.context_text)
+    block_lines = payload["raw_context"].split("\n")
+    assert block_lines[0].startswith("【表头】"), "表格行的块首行是【表头】"
+    assert row.hit_line_index == 3, "命中行在【表头】与分隔行之后（第 3 段）"
+    assert "/file/recycle/list" in block_lines[row.hit_line_index - 1]
+
+
+def test_ac_440_hit_line_index_is_not_context_lines_start(
+    client: TestClient, db: Session
+) -> None:
+    """**两个坐标系不能混**：`hit_line_index` ≠ `context_lines.start`。"""
+    _chain, _analysis_id, rows = _run_with_text(client, db, text=TEXT_PLAIN)
+
+    row = next(row for row in rows if row.entity_name == "账号密码登录")
+    payload = json.loads(row.context_text)
+    assert payload["context_lines"]["start"] == 1, "原文窗口从第 1 行开始"
+    assert row.hit_line_index == 3, "块内命中行是第 3 段（≠ 原文行号）"
+
+
+def test_ac_440_hit_line_index_is_null_when_truncated(
+    client: TestClient, db: Session
+) -> None:
+    """**命中行被 `CONTEXT_MAX_LENGTH` 截断掉 → `hit_line_index` 落 `NULL`**。
+
+    定位不到就不能给前端一个假行号（前端会高亮错行）。
+    """
+    long_line = "填" * 2500
+    _chain, _analysis_id, rows = _run_with_text(
+        client, db, text=f"{long_line}\n账号密码登录"
+    )
+
+    row = next(row for row in rows if row.entity_name == "账号密码登录")
+    assert row.hit_line_index is None, "定位不到时应落 NULL（不是 0、不是假行号）"
+    payload = json.loads(row.context_text)
+    assert len(payload["raw_context"]) < 2500, "上下文确实被截断了"
+
+
+def test_ac_443_no_diffusion_means_null_hop_confidence(
+    client: TestClient, db: Session
+) -> None:
+    """AC-443：没有扩散 → `graph_path` 与 `hop_confidence` **都是 `None`**。
+
+    **不是空数组**——空数组会被前端当成「有扩散但 0 跳」。
+    """
+    _chain, _analysis_id, rows = _run_with_text(client, db, text=TEXT_PLAIN)
+
+    for row in rows:
+        assert row.graph_path is None
+        assert row.hop_confidence is None
+
+
+def test_ac_442_hop_confidence_aligns_with_graph_path(
+    client: TestClient, db: Session
+) -> None:
+    """AC-442：逐跳数组与 `graph_path` **逐位对应**（落库侧）。
+
+    本用例**不依赖真实图快照**——直接改写 `scope.hops_for` 的返回，
+    验证「落库时逐位对齐」这条契约（引擎侧口径见 `test_graph_walk.py`）。
+    """
+    from app.incremental import service as inc_service
+
+    chain = H.build_chain(db, chapters=[("1 支付", TEXT_PLAIN)])
+    function = chain["structure"]["function"]
+    analysis_id = _create_analysis(client, db, chain)
+
+    hops = (
+        {"chapter_id": 10, "confidence": Decimal("1.0"), "direction": "downstream"},
+        {"chapter_id": 20, "confidence": Decimal("0.85"), "direction": "downstream"},
+    )
+    root_chapter_id = int(chain["chapters"][0].id)
+    original = inc_service.match_scope.expand_scope
+
+    def _fake_expand_scope(session, **kwargs):
+        scope = original(session, **kwargs)
+        object.__setattr__(scope, "downstream_paths", {root_chapter_id: (10, 20)})
+        object.__setattr__(scope, "downstream_hops", {root_chapter_id: hops})
+        return scope
+
+    inc_service.match_scope.expand_scope = _fake_expand_scope
+    try:
+        _run_match(
+            db,
+            chain,
+            analysis_id,
+            queue=[
+                json.dumps(
+                    {
+                        "match": "modify",
+                        "matched_target_type": "function",
+                        "matched_target_id": function.id,
+                        "impact_level": "low",
+                        "confidence": 0.9,
+                        "reasons": ["同一功能"],
+                    }
+                )
+            ],
+        )
+    finally:
+        inc_service.match_scope.expand_scope = original
+
+    rows = _result_rows(db, analysis_id)
+    row = next(item for item in rows if item.hop_confidence is not None)
+    assert row.graph_path == [10, 20]
+    assert len(row.hop_confidence) == len(row.graph_path)
+    assert [item["chapter_id"] for item in row.hop_confidence] == row.graph_path
+    assert row.hop_confidence[0]["confidence"] == 1.0
+    assert row.hop_confidence[1]["confidence"] == 0.85
+    assert {item["direction"] for item in row.hop_confidence} == {"downstream"}

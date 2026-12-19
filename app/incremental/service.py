@@ -2758,9 +2758,14 @@ def execute_match_run(
                     if evidence.get("degraded"):
                         degraded_chapters.add(outcome.root_chapter_id)
             chain = scope.path_for(outcome.root_chapter_id)
-            # **15.5 期 T256.2**：语义补全结果写进 JSON 信封。
-            # **只有新增类**有 `context_text`（P2-7），所以别的类别不受影响。
-            context_text = None
+            # **15.6 期 T261 · D2**：`context_text` **所有类别都写**
+            # （15.5 期 T254 的 P2-7「只有新增类写」被 D2 推翻）——
+            # 详情抽屉③段要展示「需求侧原文」，`changed` / `affected` 行同样需要。
+            #
+            # **AI 两段对非新增类恒空**（`ai_description=''` / `ai_status='skipped'`）——
+            # 语义补全只对新增类有意义（其余类别有基线侧正文可比对）。
+            ai_description = ""
+            ai_status = "skipped"
             if outcome.category == "new":
                 index = semantic_index.get(outcome.entity_name)
                 description = (
@@ -2777,11 +2782,18 @@ def execute_match_run(
                     # **尝试过但补不出来** → 固定兜底文案（spec §3.7 / D7）
                     ai_status = "unavailable"
                     ai_description = match_semantic.FALLBACK_DESCRIPTION
-                context_text = _context_envelope(
-                    contexts.get(outcome.entity_name),
-                    ai_description=ai_description,
-                    ai_status=ai_status,
-                )
+            context_text = _context_envelope(
+                contexts.get(outcome.entity_name),
+                ai_description=ai_description,
+                ai_status=ai_status,
+            )
+            # **15.6 期 T261 · P0-2**：命中行在 `raw_context` **块内**的行号
+            # （定位不到 = `0` → 前端不高亮）。
+            entity = contexts.get(outcome.entity_name)
+            hit_line_index = entity.hit_line_index if entity is not None else 0
+            # **15.6 期 T261 · P0-3**：逐跳置信度（与 `graph_path` **逐位对齐**）。
+            # 无扩散 → `None`（**不是 `[]`**——空数组会被当成「有扩散但 0 跳」）。
+            hops = scope.hops_for(outcome.root_chapter_id)
             rows.append(
                 IncrementalMatchResult(
                     analysis_id=analysis.id,
@@ -2800,12 +2812,27 @@ def execute_match_run(
                         else None
                     ),
                     graph_path=list(chain) if chain else None,
+                    # **逐跳明细**：`confidence` 是 Decimal → JSON 序列化成数字
+                    hop_confidence=(
+                        [
+                            {
+                                "chapter_id": item["chapter_id"],
+                                "confidence": float(item["confidence"]),
+                                "direction": item["direction"],
+                            }
+                            for item in hops
+                        ]
+                        if hops
+                        else None
+                    ),
+                    # **块内命中行号**（P0-2）：定位不到（`0`）→ 落 `NULL`
+                    hit_line_index=hit_line_index or None,
                     guard_note=outcome.guard_note,
                     # 15 期 T246：模型的「目标模块名」随结果行落库，
                     # 草稿从它取值（为空 = 交给用户填）。
                     target_module_name=outcome.target_module_name,
-                    # **15.5 期 T254 · P2-7**：**只有新增类**写 `context_text`
-                    # （Tab ② 之外无消费方，避免 MEDIUMTEXT 无谓膨胀）。
+                    # **15.6 期 T261 · D2**：**所有类别都写** `context_text`
+                    # （AI 两段仅新增类有值）。
                     context_text=context_text,
                     status="active",
                 )

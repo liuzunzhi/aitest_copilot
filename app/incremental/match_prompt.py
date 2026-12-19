@@ -158,6 +158,11 @@ class RequirementEntity:
     是命中行的**原文上下文**（±3 行，表格行含 `【表头】`）。
     三个字段都带**默认值且放在末尾**——既有构造点（`matcher` / 单测）
     一个都不用改，向后兼容。
+
+    **15.6 期 T261 新增**：`hit_line_index` = **命中行在 `context` 块内的
+    1-based 行号**（**不是**原文行号——`context` 是重组过的文本，
+    表头被挪到最前 → 两个坐标系不是一回事）。定位不到时为 `0`。
+    同样**带默认值放末尾** → 既有构造点零改动。
     """
 
     entity_type: str
@@ -169,6 +174,7 @@ class RequirementEntity:
     context: str = ""
     context_start: int = 0
     context_end: int = 0
+    hit_line_index: int = 0
 
 
 @dataclass(frozen=True)
