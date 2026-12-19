@@ -16,10 +16,10 @@
 | 任务号区间 | **T259 ~ T271 + T261.1 + T265.1**（15.5 期收尾 T258；**T261.1 是 2026-12-18 评审新增的子任务**，见 §6.1；**T265.1 是 2026-12-19 实施期新增的子任务**，见 §6.2 偏差 #1） |
 | AC 区间 | **AC-433 ~ AC-457**（15.5 期收尾 AC-432；**AC-457** = 2026-12-17 Review 追加的「撤销同事务」断言） |
 | 后端全量基线 | **2783 passed / 0 failed**（15.5 期收官实跑 2026-12-16，干净库 `aitest_copilot_clean`，串行 11m47s）—— **15.6 期起始基线** |
-| **后端全量（当前）** | **2844 passed / 0 failed**（2026-12-19 T261 实跑，干净库串行 10m47s；= 2835 + 9 条新增落库用例）—— 登记的存量红 `test_ac_185_timeout_kills_the_child_process` **本轮跑绿**（仍按存量红登记、不修） |
+| **后端全量（当前）** | **2850 passed / 0 failed**（2026-12-19 T262 实跑，干净库串行 10m13s；= 2844 + 6 条新增详情用例）—— 登记的存量红 `test_ac_185_timeout_kills_the_child_process` **连续两轮跑绿**（仍按存量红登记、不修） |
 | e2e 基线 | **144 条**（PROGRESS §4 登记：15.5 期收官 22 条 + 历史 122 条），存量红 **2 条**（`ac_31_lifecycle` / `ac_33_34_archived`） |
 | 前端基线 | `npm run build` 零报错；`npm run lint` **33 warnings / 0 errors**，本期**零新增** |
-| 契约脚本基线 | `EXPECTED_ENDPOINTS = 19`、`EXPECTED_PAIRS = 31` —— 本期改为 **20 / 32**（**端点数已在 T266 改成 20**；**字段组 32 仍待 T262**） |
+| 契约脚本基线 | `EXPECTED_ENDPOINTS = 19`、`EXPECTED_PAIRS = 31` —— 本期改为 **20 / 32**（**端点数已在 T266 改成 20**；**字段组 32 已在 T262 改成 32**） |
 | 干净库 | `aitest_copilot_clean`（全量回归必须用它） |
 | e2e 库 | `aitest_copilot_e2e`（`scripts/run_e2e.py` 自动处理） |
 | 已知存量红 | ① e2e `test_ac_31_lifecycle` ② e2e `test_ac_33_34_archived` ③ 后端 `tests/automation/test_runner.py::test_ac_185_timeout_kills_the_child_process`（**stash 复核过** → 非本期引入；**不修、不阻塞交付**） |
@@ -309,16 +309,27 @@ $env:DB_DSN="mysql+pymysql://aitest:aitestpass123@127.0.0.1:3306/aitest_copilot_
 
 ### T262 · 详情端点加 5 个字段 + 契约脚本同步
 
+### T262 · 详情端点加 5 个字段 + 契约脚本同步
+
+> **✅ 已完成（2026-12-19，commit `ad29a2f`）**。
+> **⚠️ 与原计划的两处偏差**（见 §6.2 偏差 #11）：
+> ① **字段组 +1 的来源不同**：原计划写「`MatchEntityDetailOut` 加 5 个字段
+> → 字段组 +1」——**说法有误**（那一组只是**多 5 个字段名**，**组数不变**）；
+> 真正让 31 → 32 的是**新增 `MatchRevokeOut` ↔ `MatchRevokeResult` 这一对**
+> （T265 加了后端 schema、T266 加了前端接口，**T262 补配**）；
+> ② **`MatchRevokeOut` 在 T265 就已存在**（本 Task 只是**补进契约脚本的 PAIRS**），
+> 不再新增。
+
 **前置**：T260 + T261。
 **产出**
 
 | 文件 | 动作 |
 |---|---|
-| `app/incremental/schemas.py` | 改：`MatchEntityDetailOut` 加 `candidate_snapshot` / `hit_line_index` / `hop_confidence` / `path_confidence_threshold` / **`context_lines`**（**评审修订 P0-1：此前根本没返回——本期必须补上**）；新增 `MatchRevokeOut`（`revoked` / `result_id` / `label_id`） |
+| `app/incremental/schemas.py` | 改：`MatchEntityDetailOut` 加 `candidate_snapshot` / `hit_line_index` / `hop_confidence` / `path_confidence_threshold` / **`context_lines`**（**评审修订 P0-1：此前根本没返回——本期必须补上**）；`MatchRevokeOut` **T265 已加**（本 Task 零改动） |
 | `app/incremental/service.py` | 改：`_match_context_fields` **加解 `context_lines`**（从 `context_text` 信封解出 `{start, end}`；**坏信封时给 `None`，不 500**）+ `get_match_result` 取清单（**按 `analysis_id` 查**，R16）+ 下发 `path_confidence_threshold`（按 `hop_confidence[i].direction` 取对应方向的闸② 实际值） |
-| `scripts/check_frontend_contract.py` | 改：`EXPECTED_PAIRS` 31 → **32**（`MatchEntityDetailOut` 加 **5** 个字段，同名字段组 **+1**）。**端点数本 Task 不动**（仍 19）——前端开始调 revoke 是 T266 |
+| `scripts/check_frontend_contract.py` | 改：`EXPECTED_PAIRS` 31 → **32**（**新增 `MatchRevokeOut` ↔ `MatchRevokeResult` 一对**；`MatchEntityDetailOut` 那组同步点名 5 个新字段）。**端点数本 Task 不动**（仍 20——T266 已改成 20） |
 | `web/src/api/index.ts` | 改：`MatchEntityDetail` 加 **5** 个字段 + 新增 `MatchCandidateSnapshotItem` / `MatchHopConfidence` 类型 |
-| `tests/incremental/test_match_evidence.py` | 改：AC-440 ~ AC-444 |
+| `tests/incremental/test_match_evidence.py` | 改：AC-440 ~ AC-444（新增 6 条） |
 
 **验证命令**
 
@@ -335,7 +346,7 @@ $env:DB_DSN="mysql+pymysql://aitest:aitestpass123@127.0.0.1:3306/aitest_copilot_
 | **`context_lines` 返回** | `context_lines` **非空且有 `start` / `end`**（**P0-1：此前根本没返回**）；**坏信封时给 `None` 且不 500**（读侧容错） |
 | **同源 join** | 同分析的**两条**结果行的 `candidate_snapshot` **逐字节相同**（R16） |
 | 阈值下发 | `path_confidence_threshold` = 该行方向的闸② 实际值（下游 `None` 或配置值；上游 `0.50`）；**不是** `0.70` |
-| 契约脚本 | **19 端点 / 32 字段组**全绿（端点数在 **T266** 才变 20——前端开始调 revoke 那一刻） |
+| 契约脚本 | **20 端点 / 32 字段组**全绿（端点数 T266 已改成 20；**字段组 32 在本 Task 落地**） |
 | **变异测试** | ① 前端多一个字段 → 脚本报红「`MatchEntityDetailOut` ↔ `MatchEntityDetail` 字段不一致」；② **`_match_context_fields` 不解 `context_lines`** → **AC-440 红** + 契约脚本报红 |
 
 > **⚠️ 本 Task 只加「读」字段**；revoke 端点本身在 T265、前端调用在 T266。
@@ -343,6 +354,10 @@ $env:DB_DSN="mysql+pymysql://aitest:aitestpass123@127.0.0.1:3306/aitest_copilot_
 > 前端还没调 revoke（那是 T266），端点集合**仍是 19**。
 > **→ 本 Task 的锚点：端点仍 19，字段组 31 → 32。**
 > **端点数 19 → 20 与 `_MATCH_ANALYSIS_PATH` 正则的扩，放到 T266**（前端真正调用的那一刻）。
+>
+> **⚠️ 实跑注记**：T262 实施时（2026-12-19）**T266 已经完成**，
+> 所以端点数**已经是 20**、正则**已经扩过**——本 Task 的锚点变成
+> 「**端点 20（不动）/ 字段组 31 → 32**」。
 
 ---
 
@@ -694,7 +709,7 @@ T265.1（0041 迁移 + 唯一键修复）── T265（撤销端点）── T26
   ├── T260（候选清单落库）─┐  ✅ 已完成
   ├── T261.1（引擎层逐跳）─┼→ T261（结果行落库）─┐  ✅ 已完成（引擎 + 落库）
   ├── T268（F-1）── T269（G-2）              ├→ T262（详情端点 + 契约）→ T263（③段）/ T264（④段）
-  └── T269（G-2）                           ┘
+  └── T269（G-2）                           ┘                  ✅ 已完成
   └── T259（补 test_match_evidence.py 的迁移用例）  ✅ 已完成
 
 T267（已评审展示）      ✅ 已完成        [零依赖，可任意插空]
@@ -713,8 +728,8 @@ T271（收尾）依赖以上全部
 - **不可并行**：`T260 → T262`（落库 → 读侧）；
   `T261.1 → T261 → T262`（引擎 → 落库 → 读侧）；
   `T269 → T268`（模板与输出契约 → F-1 的模块名）。
-- **已完成**：`T265.1 → T265 → T266`（撤销闭环）、`T267`（已评审展示）、`T259`、`T260`、`T261.1`、`T261`。
-- **建议顺序**：`T262 → T263 / T264`
+- **已完成**：`T265.1 → T265 → T266`（撤销闭环）、`T267`（已评审展示）、`T259`、`T260`、`T261.1`、`T261`、`T262`。
+- **建议顺序**：`T263 / T264`
   → `T269 → T268` → `T270` → `T271`。
 
 ---
@@ -769,6 +784,7 @@ T271（收尾）依赖以上全部
 | **T260**（候选清单落库）<br>代码 `af50afa` / 清场 `a592a74` | `pytest tests/incremental/test_match_evidence.py --junitxml=var/pytest-t260.xml`<br>`pytest tests/incremental -k "match" --junitxml=var/pytest-match.xml`<br>后端全量（干净库串行） | 本文件 **15 passed**（T259 的 11 + T260 的 4）<br>增量回归 `-k "match"` **463 passed**（零回归）<br>后端全量 **2824 passed / 1 failed**（14m15s；那 1 条 = 登记的存量红 `ac_185`，T259 那轮跑绿过 → **环境抖动**，非本期引入）<br>**变异测试 4/4 全部被捕获**：① 不落库 → AC-439「恰好 1 行」红（0 行）② 重跑不删旧行 → 撞 `uk_imatchcand_analysis` 1062 红 ③ payload 多一个字段 → 「字段集漂移」红 ④ `candidate_count` 写错 → 「候选数一致」红 | **无前台改动**（纯后端落库）。实测：跑一轮 → 清单表**恰好 1 行**；`candidate_count` == `len(candidates)` == payload 长度；每条 payload **恰好 9 个字段**；payload 的 `name` / `description` 与 `MatchCandidate` **逐字一致**、且与 `match_prompt._render_candidate` 渲染的行**同源**；**重跑同一分析仍 1 行**（候选数 +1 跟着变，不是追加、不是 1062）；**零候选也留 1 行**（`candidate_count=0`、payload=`[]`）；payload 字节数 ≤ 400 × 候选数（**不是成千条副本**）。**R3 豁免核对**：`git diff` 里的 `delete(` 只命中 `IncrementalMatchCandidate`（候选清单存档表）**一处**，业务表零删除 |
 | **T261.1**（引擎层逐跳置信度）<br>commit `3769a69` | `pytest tests/incremental/test_graph_walk.py tests/incremental/test_match_scope.py --junitxml=var/pytest-t2611.xml`<br>`pytest tests/incremental --junitxml=var/pytest-inc-t2611.xml`<br>后端全量（干净库串行） | 定向 **66 passed**（新增 11 条：引擎 7 + scope 4）<br>增量全量 **1354 passed**（零回归）<br>后端全量 **2835 passed / 1 failed**（10m46s；那 1 条 = 登记的存量红 `ac_185`，**环境抖动**，非本期引入）<br>**变异测试 3/3 全部被捕获**：① `hop_confidences` 少一个元素 → 长度红 ② 末位取**单边**置信度 → 「末位 == `path_confidence`」红 ③ 上游逐跳明细**不跟着链一起翻** → 「逐位对齐」红（`[10,20,30] != [30,20,10]`） | **无前台改动**（纯引擎层，不连库）。**R21 / Z21 逐行核对**：`git diff -U0 app/incremental/graph_walk.py` 只有 **2 处 hunk**（`hop_confidences` 字段声明 + `WalkPath(...)` 构造处一行 `hop_confidences=_cumulative_confidences(new_chain)`）——`new_confidence` 计算式 / `global_visited` 剪枝 / `cycle_cut_count` 计数 / `threshold` 过滤**逐行未变**。实测：逐跳长度 == 跳数；末位恰等于既有 `path_confidence`（`0.8×0.5=0.40`）；首值 == 首边置信度；逐跳是**累计**值（第 2 跳 0.40 ≠ 单边 0.5）；`NULL` 边按 1.0 参与；**落库侧逐跳明细与链逐位对齐**（含根那一格 `confidence=1.0`）；上游链与逐跳**一起翻**；根 / 未命中 / 降级 → `hops_for` 返回 **`None`**（不是空元组） |
 | **T261**（结果行落库）<br>commit `bfad858` | `pytest tests/incremental/test_match_noise_and_context.py --junitxml=var/pytest-t261a.xml`<br>`pytest tests/incremental/test_match_evidence.py -k "ac_44 or hop or hit_line or context_text" --junitxml=var/pytest-t261.xml`<br>`pytest tests/incremental --junitxml=var/pytest-inc-t261.xml`<br>后端全量（干净库串行） | 既有那条改动文件 **58 passed**（`test_ac_424_changed_row_context_text_is_null` 已按 D2 改写）<br>新增用例 **10 passed**（AC-440 / AC-441 / AC-442 / AC-443 + 命中行号三种情形）<br>增量全量 **1362 passed**（零回归）<br>后端全量 **2844 passed / 0 failed**（10m47s；登记的存量红 `ac_185` **本轮跑绿**）<br>**变异测试 4/4 全部被捕获**：① 表格行的命中行号**不因表头 +1** → 表格行用例红（2 ≠ 3）② `context_text` 又退回「只有新增类写」→ 4 条红 ③ `hop_confidence` 无扩散时写 `[]` → AC-443 红 ④ `hit_line_index` 落 `0` 而不是 `NULL` → 「截断 → NULL」用例红 | **无前台改动**（纯后端落库）。实测：`changed` / `affected` 行的 `context_text` **非空**（`raw_context` 含 ±3 行原文、`ai_description==''`、`ai_status=='skipped'`）；`new` 行信封**仍是 5 个字段**（不变）；普通行 `hit_line_index=3`（块内第 3 段）而 `context_lines.start=1`（**两个坐标系不混**）；**表格行** `hit_line_index=3`（`【表头】` 占第 1 段、分隔行第 2 段 → 与普通行偏移不同，正是 P0-2 要钉的）；命中行被长度截断 → 落 **`NULL`**；无扩散 → `graph_path` 与 `hop_confidence` **都是 `NULL`**（不是 `[]`）；有扩散 → 逐跳数组与 `graph_path` **逐位对应**、`direction` 与链方向一致 |
+| **T262**（详情端点 5 字段 + 契约）<br>commit `ad29a2f` | `pytest tests/incremental/test_match_evidence.py -k "detail" --junitxml=var/pytest-t262.xml`<br>`python scripts/check_frontend_contract.py`<br>`npm run build` + `npm run lint`（前端类型改动）<br>`pytest tests/incremental --junitxml=var/pytest-inc-t262.xml`<br>后端全量（干净库串行） | 新用例 **6 passed**（5 个字段返回 / 清单同源 / 坏信封容错 / 空信封容错 / `hop_confidence` 为 `None` / 阈值按方向取）<br>契约脚本**绿**：**20 端点 / 32 字段组**（`MatchEntityDetailOut ↔ MatchEntityDetail` 30 个字段一致；`MatchRevokeOut ↔ MatchRevokeResult` 3 个字段一致）<br>前端 build 零报错；lint **33 warnings / 0 errors**（**零新增**）<br>增量全量 **1368 passed**（零回归）<br>后端全量 **2850 passed / 0 failed**（10m13s）<br>**变异测试 4/4 全部被捕获**：① `_match_context_fields` **不解 `context_lines`** → AC-440 红 ② 上游阈值**写死 0.70** → 「上游闸② 固定 0.50」红 ③ 阈值**兜底 0.7** → 方向用例红 ④ 前端**多一个字段** → 契约脚本报红「`MatchEntityDetailOut` ↔ `MatchEntityDetail` 字段不一致」 | 实测：详情响应含 **5 个新字段**；**P0-1 兑现** —— `context_lines` **非空且有 start / end**（此前根本没返回）；坏信封 / 空信封 → `context_lines` 给 **`None`** 且**不 500**；同分析**两条**结果行的 `candidate_snapshot` **逐字节相同**（R16，每条恰好 9 个字段）；无扩散 → `hop_confidence` 与 `path_confidence_threshold` **都是 `None`**；上游方向 → 阈值 **`0.5`**（**不是**行级的 `0.7`） |
 
 ---
 
@@ -820,3 +836,4 @@ T271（收尾）依赖以上全部
 | **8** | **T260** | ① `app/models/incremental.py` **零改动**（模型在 T265.1 已加全）；② `app/incremental/match_prompt.py` **零改动**（原计划「如需要加类型导入」→ 实测不需要）；③ **多改 1 个文件 `tests/e2e/support.py`**（R14 清场清单**提前做**）；④ 用例比 AC-439 多钉两处（**字段集恰好 9 个**（`==` 而非 `⊇`，防存档格式漂移）· **零候选也留 1 行**） | ③ 本 Task 开始往这张表写数据，**清场必须跟上**（`FOREIGN_KEY_CHECKS=0` 时 CASCADE 不生效 → 孤儿行）；原计划放在 T263，但「写数据的 Task 先补清场」比「等读侧 Task 补」更稳；④ 「每轮一份」的语义要求**零候选那一轮也留痕**（否则「这轮模型看到的是空清单」查无实据）；`==` 而非 `⊇` 才能挡住「多存一个字段」（`asdict` 式的格式漂移） |
 | **9** | **T261.1** | ① **逐跳值的算法位置改了**：原计划「`walk` 的队列里带逐跳值（队列 5 元组 → 6 元组）」→ 实改为**由边链推导**（`_cumulative_confidences(new_chain)`，**一行**）；② **落库的逐跳数组比引擎侧多一格**——**含根那一跳**（`confidence=1.0`），才能与 `graph_path` **逐位相等**；③ **多改 1 个文件 `tests/incremental/test_match_scope.py`**（`hops_for` 的对齐 / 翻转 / `None` 语义要有用例） | ① 队列带值要改**构造 / 解包 / 追加三处**——Z21 要求「加字段 + 一行记录」，实改后 `git diff -U0 graph_walk.py` 只有**字段声明 + 一行**（BFS / 断环 / 连乘 / 剪枝**逐行未变**）；边链里本来就有每条边的置信度，累计值由它推导，**零风险**；② `graph_path` 存的是**含根的链**，逐跳数组若不含根就**整体错位一位**（AC-442 要求逐位相等）；③ `hops_for` 是**落库侧的契约**（方向、顺序、`None` 语义），只有引擎层用例钉不住 |
 | **10** | **T261** | ① **`build_context` 没改成 4 元组**——新增 `build_context_detail`（4 元组），`build_context` **保留为 3 元组兼容层**；② **`hit_line_index` 定位不到时落 `NULL`**（原计划说返回 `0`）；③ 用例比 AC 多钉两处（**两个坐标系不混**：`hit_line_index` ≠ `context_lines.start` · **命中行被长度截断 → 落 `NULL`） | ① `build_context` 是 15.5 期（T254）的既有接口，既有测试按 3 元组解包——改签名会让**既有测试全红**（R19「既有测试只改 1 条」）；**命中行号仍只有一处算法**（`build_context_detail` 内部算，两个入口共用），不复制公式；② `0` 不是合法的「块内行号」，前端拿 `0` 去高亮会指向**第 0 行**；③ 两个坐标系混用是本期 P0-1 / P0-2 要防的**头号bug**（「拿 `context_lines.start` 去高亮 → 高亮错行」），必须有用例钉住 |
+| **11** | **T262** | ① **字段组 31 → 32 的来源与原计划不同**：原计划写「`MatchEntityDetailOut` 加 5 个字段 → 字段组 +1」——**说法有误**（那一组只是**多 5 个字段名**，**组数不变**）；真正 +1 的是**新增 `MatchRevokeOut` ↔ `MatchRevokeResult` 这一对**（T265 加后端 schema、T266 加前端接口，**T262 补配**）；② **`MatchRevokeOut` 本 Task 零改动**（T265 已加）；③ 本 Task 实施时 **T266 已完成** → 契约脚本的**端点数已经是 20**（原计划的锚点写的是「端点仍 19」） | ① 「多字段」与「多一组」是两件事：契约脚本的 `EXPECTED_PAIRS` 数的是**同名字段组**（schema ↔ interface 的**对**），`MatchEntityDetailOut` ↔ `MatchEntityDetail` 本来就是**一对**——加字段只影响**组内字段名核对**；② 契约脚本的价值是「**字段名对不上要等到运行时才发现**」，revoke 那一对**漏配 = 少查一处**（既有的 15.5 期教训：宁可多配不可漏配）；③ 实施顺序与计划不同时，**锚点按实跑事实写**（不然下一个 Task 会照着「端点仍 19」去核对） |

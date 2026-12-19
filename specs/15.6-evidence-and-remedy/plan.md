@@ -493,6 +493,12 @@ hop_confidence=list(hops) if hops else None,      # 与 graph_path 一一对应
 > **⚠️ 契约脚本的字段组**：`MatchEntityDetailOut` 加 **5 个字段**（`candidate_snapshot` /
 > `hit_line_index` / `hop_confidence` / `path_confidence_threshold` / `context_lines`）→
 > `EXPECTED_PAIRS` 31 → **32**（**同名字段组 +1**，不是 +5）。
+>
+> **⚠️ 实施落点修正（T262 实跑后）**：上面「加 5 个字段 → 字段组 +1」的**说法有误**——
+> `MatchEntityDetailOut` ↔ `MatchEntityDetail` 本来就是**同一对**，加字段只影响
+> **组内字段名核对**（组数不变）。真正让 `EXPECTED_PAIRS` 31 → 32 的是
+> **新增 `MatchRevokeOut` ↔ `MatchRevokeResult` 这一对**
+> （后端 schema 在 T265 加、前端接口在 T266 加，**T262 补进 PAIRS**）。
 
 > **⚠️ `path_confidence_threshold` 为 `None` 的语义**：前端**一律不标红**（不是标红全部）。
 
@@ -880,6 +886,10 @@ hop_confidence=list(hops) if hops else None,      # 与 graph_path 一一对应
 | `context_text` 又退回「**只有新增类写**」（实施期 T261 实测） | AC-440 / AC-441 / 既有那条改动用例红 |
 | `hop_confidence` 无扩散时写 **`[]`** 而不是 `NULL`（实施期 T261 实测） | AC-443（`hop_confidence is None` 红） |
 | `hit_line_index` 定位不到时落 **`0`** 而不是 `NULL`（实施期 T261 实测） | 「截断 → `NULL`」用例红 |
+| `_match_context_fields` **不解 `context_lines`**（实施期 T262 实测） | AC-440（`context_lines` 非空断言红）+ 契约脚本报红 |
+| 上游阈值**写死 `0.70`**（实施期 T262 实测） | 「上游闸② 固定 0.50」红（`0.7 != 0.5`） |
+| 阈值**兜底 `0.7`**（无方向时给 0.7 而不是 `None`，实施期 T262 实测） | 方向阈值用例红 |
+| 前端**多一个字段**（实施期 T262 实测） | 契约脚本报红「`MatchEntityDetailOut` ↔ `MatchEntityDetail` 字段不一致」 |
 | e2e 造 10 条（不是 11 条） | AC-449 |
 
 ---
