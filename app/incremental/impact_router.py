@@ -415,6 +415,10 @@ def adopt_new_draft(
         draft_id=draft_id,
         parent_id=payload.parent_id,
         parent_module_name=payload.parent_module_name,
+        # **15.6 期 T268.3.1 · D15（人工调整）**：透传**覆盖参数**
+        # （**`None` = 不覆盖** → 既有调用逐字不变）。
+        name=payload.name,
+        description=payload.description,
     )
     return NewDraftAdoptOut(
         id=draft.id,

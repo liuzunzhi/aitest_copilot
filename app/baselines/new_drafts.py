@@ -452,6 +452,10 @@ def _adopt_function(
     actor: User,
     parent_id: int | None,
     parent_module_name: str | None = None,
+    # **15.6 期 T268.3.1 · D15（人工调整）**：**覆盖后**的实体名 / 描述
+    # （**已由 `adopt_draft` 归一化**——这里收到的是**最终值**）。
+    entity_name: str | None = None,
+    entity_description: str | None = None,
 ) -> tuple[BaselineFunction, BaselineModule | None, bool]:
     """采纳一条功能草稿。
 
@@ -484,20 +488,26 @@ def _adopt_function(
     else:
         raise AdoptTargetInvalid("功能草稿必须指定所属模块")
 
+    # **15.6 期 T268.3.1 · D15**：**重名检查用「覆盖后的名字」**——
+    # 用 `draft.name` 查重会**漏检**「改名后与既有功能重名」
+    # → 建出**两个同名功能**（基线里同名功能会让后续检索出歧义）。
+    final_name = entity_name or draft.name
+    final_description = entity_description or draft.description
+
     duplicated = session.scalar(
         select(BaselineFunction.id).where(
             BaselineFunction.module_id == module.id,
-            BaselineFunction.name == draft.name,
+            BaselineFunction.name == final_name,
         )
     )
     if duplicated is not None:
-        raise NewDraftDuplicate(f"模块「{module.name}」下已有同名功能「{draft.name}」")
+        raise NewDraftDuplicate(f"模块「{module.name}」下已有同名功能「{final_name}」")
 
     function = BaselineFunction(
         project_id=draft.project_id,
         module_id=module.id,
-        name=draft.name,
-        description=draft.description,
+        name=final_name,
+        description=final_description,
         source_type="document_derived",
         created_by=actor.id,
         **_trace_fields(draft),
@@ -513,6 +523,9 @@ def _adopt_feature_point(
     draft: BaselineNewDraft,
     actor: User,
     parent_id: int | None,
+    # **15.6 期 T268.3.1 · D15（人工调整）**：**覆盖后**的实体名 / 描述。
+    entity_name: str | None = None,
+    entity_description: str | None = None,
 ) -> BaselineFeaturePoint:
     if parent_id is None:
         raise AdoptTargetInvalid("功能点草稿必须指定所属功能")
@@ -520,20 +533,24 @@ def _adopt_feature_point(
         session, project_id=draft.project_id, function_id=parent_id
     )
 
+    # **D15**：重名检查同样用**覆盖后的名字**（漏检 → 两个同名功能点）。
+    final_name = entity_name or draft.name
+    final_description = entity_description or draft.description
+
     duplicated = session.scalar(
         select(BaselineFeaturePoint.id).where(
             BaselineFeaturePoint.function_id == function.id,
-            BaselineFeaturePoint.name == draft.name,
+            BaselineFeaturePoint.name == final_name,
         )
     )
     if duplicated is not None:
-        raise NewDraftDuplicate(f"功能「{function.name}」下已有同名功能点「{draft.name}」")
+        raise NewDraftDuplicate(f"功能「{function.name}」下已有同名功能点「{final_name}」")
 
     point = BaselineFeaturePoint(
         project_id=draft.project_id,
         function_id=function.id,
-        name=draft.name,
-        description=draft.description,
+        name=final_name,
+        description=final_description,
         source_type="document_derived",
         created_by=actor.id,
         **_trace_fields(draft),
@@ -548,6 +565,9 @@ def _adopt_process_scenario(
     *,
     draft: BaselineNewDraft,
     actor: User,
+    # **15.6 期 T268.3.1 · D15（人工调整）**：**覆盖后**的实体名 / 描述。
+    entity_name: str | None = None,
+    entity_description: str | None = None,
 ) -> ProcessBaseline:
     """流程场景：`parent_id` 忽略（流程基线没有父级）。
 
@@ -555,19 +575,23 @@ def _adopt_process_scenario(
     `('function','feature_point')`，加 `process_scenario` 会污染既有约束
     （spec §3.9）。标签只保留在草稿行上（`status='adopted'` 可查）。
     """
+    # **D15**：重名检查同样用**覆盖后的名字**。
+    final_name = entity_name or draft.name
+    final_description = entity_description or draft.description
+
     duplicated = session.scalar(
         select(ProcessBaseline.id).where(
             ProcessBaseline.project_id == draft.project_id,
-            ProcessBaseline.name == draft.name,
+            ProcessBaseline.name == final_name,
         )
     )
     if duplicated is not None:
-        raise NewDraftDuplicate(f"已存在同名流程场景「{draft.name}」")
+        raise NewDraftDuplicate(f"已存在同名流程场景「{final_name}」")
 
     scenario = ProcessBaseline(
         project_id=draft.project_id,
-        name=draft.name,
-        description=draft.description,
+        name=final_name,
+        description=final_description,
         source_type="document_derived",
         created_by=actor.id,
         **_trace_fields(draft),
@@ -585,6 +609,16 @@ def adopt_draft(
     draft_id: int,
     parent_id: int | None = None,
     parent_module_name: str | None = None,
+    # **15.6 期 T268.3.1 · D15（人工调整）**：两个**覆盖参数**——
+    # **默认 `None` = 不覆盖**（既有调用逐字不变）。
+    #
+    # **覆盖语义**（**空串 = 不覆盖**）：
+    # - `None` → **不覆盖**，用草稿行的值；
+    # - `""` / 纯空白 → **不覆盖**（前端弹窗里用户**清空**输入框 → 传空串；
+    #   若当「覆盖成空」→ 实体名会**变成空** → **静默的数据损坏**）；
+    # - 非空字符串 → **覆盖**。
+    name: str | None = None,
+    description: str | None = None,
 ) -> tuple[BaselineNewDraft, object]:
     """采纳草稿，生成真实基线实体（T190）。
 
@@ -606,6 +640,12 @@ def adopt_draft(
 
     **这是「全新模块里的新功能」的兜底**：只让用户从已有模块里选的话，
     这种情况**根本没法采纳**（阻断级缺陷）。
+
+    **人工调整（15.6 期 T268.3.1 · D15）**：`name` / `description` 是
+    **覆盖参数**（默认 `None` = 不覆盖）——
+    AI 推导的**默认值**用户可以在**采纳弹窗**里改（「大体对、细节要调」）。
+    **草稿行本身不改**（`update_draft` 零改动）→
+    **「AI 推的」与「人改的」两件事分开留痕**（草稿行留原值 + 审计记差异）。
     """
     draft = _load_draft(session, project_id=project_id, draft_id=draft_id)
     _ensure_pending(draft)
@@ -620,6 +660,16 @@ def adopt_draft(
         "entity_type": draft.entity_type,
     }
 
+    # **15.6 期 T268.3.1 · D15（人工调整）**：算出**最终**的名字 / 描述。
+    #
+    # **覆盖参数一律归一化**：`None` / 空串 / 纯空白 → **不覆盖**（用草稿行的值）。
+    # **为什么不改草稿行**：草稿行是**审计痕迹**——它要能回答
+    # 「**模型当时推的是什么**」；改了它就答不出来了。
+    entity_name = (name or "").strip() or draft.name
+    entity_description = (
+        (description or "").strip() or draft.description
+    )
+
     created_module: BaselineModule | None = None
     if draft.entity_type == "function":
         entity, created_module, _created = _adopt_function(
@@ -628,13 +678,26 @@ def adopt_draft(
             actor=actor,
             parent_id=parent_id,
             parent_module_name=parent_module_name,
+            entity_name=entity_name,
+            entity_description=entity_description,
         )
     elif draft.entity_type == "feature_point":
         entity = _adopt_feature_point(
-            session, draft=draft, actor=actor, parent_id=parent_id
+            session,
+            draft=draft,
+            actor=actor,
+            parent_id=parent_id,
+            entity_name=entity_name,
+            entity_description=entity_description,
         )
     else:
-        entity = _adopt_process_scenario(session, draft=draft, actor=actor)
+        entity = _adopt_process_scenario(
+            session,
+            draft=draft,
+            actor=actor,
+            entity_name=entity_name,
+            entity_description=entity_description,
+        )
 
     # 标签只给功能 / 功能点写（流程场景无落点）；且必须有分析记录，
     # 否则没有 `source_analysis_id` 可挂，标签会变成查不到出处的孤儿。
@@ -683,6 +746,12 @@ def adopt_draft(
             "entity_type": draft.entity_type,
             "entity_id": entity.id,
             "source_method": "incremental_new",
+            # **15.6 期 T268.3.1 · D15（人工调整）**：**记「草稿行名 → 实体名」**
+            # ——草稿行保留 AI 推导的原值、实体用**人改的值**，
+            # 这俩不一样 → **审计里必须看得出**，否则事后没人说得清
+            # 「这个功能为什么叫这个名字」。
+            "draft_name": draft.name,
+            "entity_name": getattr(entity, "name", None),
             # 15 期 T246：**新建模块这件事要留痕**——
             # 采纳一条草稿顺带建了个模块，审计里必须看得到，
             # 否则「基线里怎么多了个模块」没人说得清。

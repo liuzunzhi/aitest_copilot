@@ -555,10 +555,19 @@ class NewDraftAdoptIn(BaseModel):
 
     **两者都空** → 400 `ADOPT_TARGET_INVALID`（「所属模块」必须明确）。
     **两者都给** → `parent_id` 优先（它更精确）。
+
+    **人工调整（15.6 期 T268.3.1 · D15）**：`name` / `description` 是
+    **覆盖参数**（**都可选、默认 `None`**）——
+    用户在**采纳弹窗**里改了 AI 推导的值 → 传进来。
+    **不传 / 传空串** → **不覆盖**（沿用草稿行的值），
+    **既有调用逐字不变**（15 期 T246 的 `parent_id` / `parent_module_name` 路径）。
     """
 
     parent_id: int | None = None
     parent_module_name: str | None = None
+    # **D15 · 人工调整**：覆盖参数（`None` / 空串 = 不覆盖）
+    name: str | None = None
+    description: str | None = None
 
 
 class NewDraftAdoptOut(BaseModel):
