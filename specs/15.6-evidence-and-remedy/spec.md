@@ -130,6 +130,7 @@ incremental_labels ← 写 1 映射   incremental_labels  ← 什么都没有 �
 | 4 | **「已评审」前端展示** | 14-L4 | 前端接 `GET .../applied-labels` + 顶部提示条 + 行级 Tag |
 | 5 | **导出 CSV 跨页覆盖** | 14-L3 | e2e 造 11 条 + 1 条断言（**不改产品代码**） |
 | 6 | **AI 推导所属模块 + Prompt 进模板表** | F-1 + G-2 | 合并进**一条 `0041` 迁移** |
+| 7 | **人工调整**——**采纳弹窗内可改** `parent_module_name` / `name` / `description` **三个字段** | **D15**（F-1 的延伸） | `adopt_draft` 加 `name` / `description` **覆盖参数**（**不碰 `update_draft`**）+ `NewDraftAdoptIn` 加字段 + 采纳弹窗 |
 
 ### 2.2 本期不做（红线，违反即返工）
 
@@ -206,6 +207,7 @@ incremental_labels ← 写 1 映射   incremental_labels  ← 什么都没有 �
 | **D12** | 0041 是否合并三组列 | **合并成一条** | 一条迁移吃三组列（F-1 + G-2 + 15-L1/L2）+ 新表；要么全上要么全不上 |
 | **D13** | 15.5 文档债 + 收官总结 | **已完成**（本轮已改） | 本期不再重复——视为已完成项 |
 | **D14** | 14-L3 是否本期做 | **做** | e2e 造 11 条 + 1 条断言；**不改产品代码** |
+| **D15** | **人工调整**——AI 推导的字段**能不能改** | **能改**——**在采纳弹窗内**改 `parent_module_name` / `name` / `description` **三个字段**（**2026-12-20 用户拍板**） | ① **AI 推导给的是「默认值」，不是「不可改的答案」**——「大体对、细节要调」是常态；② **落点在采纳弹窗**（不是行内编辑）——采纳**是唯一必然发生的一步**，在这一步拦一次最省事；③ **`adopt_draft` 加 `name` / `description` 覆盖参数**（**默认 `None` = 不覆盖**）——**不碰 `update_draft`**（**N11 / R24 只锁 `update_draft`**，`adopt_draft` 是**加参数**不是改行为）；④ **`parent_module_name` 已经能传**（15 期 T246 就有），**本期只是把它搬进弹窗**并加**「AI 推导」灰字**提示；⑤ **`entity_type` 本期不做**——功能↔功能点变了，**基线结构与标签体系都跟着变**（`_adopt_function` / `_adopt_feature_point` 两条路径 + 标签类型），**超出「细节调整」范畴** |
 
 **三项「拍板后必须守住」的约束**（**写进红线的 R16 / R17 / R18，执行期逐条自检**）：
 
@@ -807,6 +809,21 @@ service.revoke_match_result(session, project_id, analysis_id, result_id, actor)
 > 所以 `user_typed` 态**没有落点**；
 > ③ 采纳后草稿 `status='adopted'` → `_ensure_pending` 拦住任何后续修改，
 > **「`PATCH` 拒绝改」是防一个不存在的漏洞**。
+>
+> **（✅ D15 已拍板 · 2026-12-20）人工调整——采纳弹窗内可改三个字段**：
+> | 字段 | AI 推导出处 | 「细节可能不对」的具体表现 |
+> |---|---|---|
+> | `parent_module_name` | **语义补全**（F-1） | 模型判错了归属模块 |
+> | `name` | **实体抽取** | 措辞不对（接口路径 / 生僻命名） |
+> | `description` | **语义补全** | 业务用途说错了 |
+>
+> **弹窗里的默认值 = 草稿行当前的 `name` / `description` / `parent_module_name`**；
+> 用户**没改的字段传 `None`** → 后端**不覆盖**（保持草稿行的值）。
+>
+> **为什么不在行内编辑做**：
+> ① 采纳**是唯一必然发生的一步**——在行内改，用户可能改了却不采纳（白改）；
+> ② 「所属模块」的**行内下拉只改前端 state**（`parents[draft.id]`），**刷新就没、也不落库**——改成「弹窗内改 + 采纳时生效」才能真正落库；
+> ③ **不碰 `update_draft`**（N11 / R24）——`adopt_draft` **加覆盖参数**即可。
 
 ### 6.8 G-2：Prompt 进模板表 → **前端零改动**
 
@@ -915,6 +932,7 @@ service.revoke_match_result(session, project_id, analysis_id, result_id, actor)
 |---|---|
 | **AC-455** | 给定执行 `0041` 的 `downgrade`，则三组列与新表**全部消失**，且**草稿行、结果行、批次行一个不少**（只丢证据，不丢业务数据） |
 | **AC-456** | 给定 `check_migration.py --table incremental_match_candidates` / `--column incremental_match_results.hop_confidence` / `--column baseline_new_drafts.module_name_source`，则**零漂移** |
+| **AC-458** | **（D15 · 2026-12-20 新增）**给定采纳弹窗打开，当用户改了 `name` / `description` / `parent_module_name` **任一个** → 确认采纳 → **实体是改后的值**（不是草稿行的旧值）+ `module_name_source='confirmed'`；**三个都没改** → **实体仍是草稿行的值**（**不覆盖**）；**改的是模块名** → **同名模块复用 / 不存在则自动新建**（15 期 T246 口径不变） |
 
 ---
 

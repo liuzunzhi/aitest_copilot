@@ -683,6 +683,79 @@ hop_confidence=list(hops) if hops else None,      # 与 graph_path 一一对应
 >    （模型没给 → 留 `None`——**「模型没推导」与「模型推导了」是两回事**）；
 > ③ **多调一次模型**的变异被「新用例」抓到（`provider.calls` 断言 2 次）。
 
+#### 2.7.2 「人工调整」（**D15 · 2026-12-20 用户拍板**）
+
+> **背景**：AI 推导**大体没问题，但细节可能不对**——「AI 推导给的是**默认值**，不是**不可改的答案**」。
+> 「大致对 + 细节要调」是常态，不是例外。
+
+**改哪些字段（三个）**：
+
+| 字段 | AI 推导出处 | 「细节可能不对」的具体表现 | 现状 |
+|---|---|---|---|
+| `parent_module_name` | 语义补全（F-1） | 模型判错了归属模块 | **`adopt_draft` 已能传**（15 期 T246） |
+| `name` | 实体抽取 | 措辞不对 | **走 `update_draft` 能改**（行内编辑） |
+| `description` | 语义补全 | 业务用途说错了 | **走 `update_draft` 能改**（行内编辑） |
+
+> **`entity_type` 本期不做**——功能↔功能点变了，**基线结构与标签体系都跟着变**
+> （`_adopt_function` / `_adopt_feature_point` 两条路径 + 标签类型），
+> **超出「细节调整」范畴**。
+
+**落点：采纳弹窗内**（**不是行内编辑**）——
+
+| 为什么 | 说明 |
+|---|---|
+| ① 采纳**是唯一必然发生的一步** | 在行内改，用户可能改了却不采纳（**白改**） |
+| ② 「所属模块」的**行内下拉只改前端 state** | `parents[draft.id]` **刷新就没、也不落库**——改成「弹窗内改 + 采纳时生效」才能真正落库 |
+| ③ **不碰 `update_draft`** | N11 / R24 / Z16 **只锁 `update_draft`**；`adopt_draft` 是**加覆盖参数**（默认 `None` = 不覆盖），**不是改既有行为** |
+
+**后端改动（D15）**：
+
+```python
+def adopt_draft(
+    session, *, project_id, actor, draft_id,
+    parent_id=None, parent_module_name=None,
+    # **D15 · 人工调整**：三个覆盖参数（**默认 None = 不覆盖**）
+    name: str | None = None,
+    description: str | None = None,
+) -> tuple[BaselineNewDraft, object]:
+```
+
+**覆盖语义（关键）**：
+
+| 传参 | 行为 |
+|---|---|
+| `name=None` | **不覆盖**——实体名 = 草稿行的 `name` |
+| `name="新名"` | **覆盖**——实体名 = 传入值（**空串视为「不覆盖」**） |
+| `description=None` | **不覆盖** |
+| `description="新描述"` | **覆盖** |
+
+> **为什么不直接改草稿行**（`draft.name = ...` 再建实体）：
+> ① **草稿行是审计痕迹**——`adopted` 之后它要能回答「**模型当时推的是什么**」；
+> ② 覆盖后**草稿行仍保留 AI 推导的原值** → **「AI 推的 vs 人改的」两件事分开留痕**（这正是「人工调整」的价值所在）；
+> ③ **`_adopt_function` 读的是 `draft.name` / `draft.description`**——要覆盖得**一路传下去**（`_adopt_function` / `_adopt_feature_point` / `_adopt_process_scenario` 三条路径），**不能靠改草稿行绕过**。
+
+**`NewDraftAdoptIn` 加字段**（`app/incremental/schemas.py`）：
+
+```python
+class NewDraftAdoptIn(BaseModel):
+    parent_id: int | None = None
+    parent_module_name: str | None = None
+    # **D15 · 人工调整**
+    name: str | None = None
+    description: str | None = None
+```
+
+> **既有调用零改动**——三个字段**都带默认值 `None`**，**既有前端不传**（15 期 T246 的 `parent_id` / `parent_module_name` 路径）**行为逐字不变**。
+
+**前端改动**（T268.3.2）：
+
+| 文件 | 动作 |
+|---|---|
+| `web/src/pages/MatchNewDraftPanel.tsx` | 采纳弹窗（**三个可改字段** + 「AI 推导」灰字 + 确认按钮） |
+| `web/src/api/index.ts` | `adoptNewDraft` 的 body 类型加 `name` / `description` |
+
+> **「AI 推导」灰字**：弹窗里 `parent_module_name` 旁标灰字——**告诉用户「这是模型推的，你可以改」**，而不是「这是最终答案」。
+
 #### 2.7.1 `module_name_source` 的三态状态机（**评审修订 P2-6：去掉 `user_typed`**）
 
 > **⚠️ 评审发现的架构假设错误（原四态机作废）**：
@@ -717,6 +790,9 @@ hop_confidence=list(hops) if hops else None,      # 与 graph_path 一一对应
 > **`update_draft` 因此零改动**——**Z16 的范围反而更小了**
 > （`new_drafts.py` 只需在 `adopt_draft` 里加一行 `draft.module_name_source = 'confirmed'`）。
 > **本期不给草稿新增「编辑模块名」能力**（那是产品功能新增，超出本期范围）。
+>
+> **（✅ D15 已拍板 · 2026-12-20）「人工调整」**——`update_draft` **仍然零改动**，
+> 但**采纳那一刻**用户能改三个字段。见 §2.7.2。
 
 **⚠️ `module_name_source` 的写入点（两个）**：
 
@@ -812,7 +888,8 @@ hop_confidence=list(hops) if hops else None,      # 与 graph_path 一一对应
 | `app/incremental/match_router.py` | 改 | 新增 revoke 端点 |
 | `app/incremental/schemas.py` | 改 | `MatchEntityDetailOut` 加 **5** 字段（**含 `context_lines`**，P0-1）+ 新 `MatchRevokeOut` |
 | `app/baselines/service.py` | 改 | `clear_label` 加 `skip_permission_check`（**唯一允许动的既有行为**，默认 `False`） |
-| `app/baselines/new_drafts.py` | 改 | `adopt_draft` 加**一行** `module_name_source='confirmed'`（**`update_draft` 零改动**——P2-6 修订后不需要「拒绝改」逻辑） |
+| `app/baselines/new_drafts.py` | 改 | `adopt_draft` 加**一行** `module_name_source='confirmed'`（**`update_draft` 零改动**——P2-6 修订后不需要「拒绝改」逻辑）<br>**（D15 · 人工调整）**`adopt_draft` **加覆盖参数** `name` / `description`（默认 `None` = 不覆盖）→ **一路传到** `_adopt_function` / `_adopt_feature_point` / `_adopt_process_scenario` 三条路径（**`update_draft` 仍零改动**） |
+| `app/incremental/schemas.py`（**D15**） | 改 | `NewDraftAdoptIn` 加 `name` / `description` 两个可选字段（**默认 `None`** → 既有调用零改动） |
 | `app/common/errors.py` | **不动** | N2 / N9 |
 
 ### 3.2 迁移（1 新建）
@@ -828,8 +905,8 @@ hop_confidence=list(hops) if hops else None,      # 与 graph_path 一一对应
 | `web/src/pages/MatchTraceDrawer.tsx` | 改（③段重做 + ④段逐跳置信度） |
 | `web/src/pages/MatchEntityTable.tsx` | 改（操作列加【撤销】+ 行级【已固化】Tag） |
 | `web/src/pages/MatchAnalysisPanel.tsx` | 改（顶部「已评审」提示条 + 撤销回调 + 撤销后刷新 + 去掉 `?? 0.7` 兜底） |
-| `web/src/pages/MatchNewDraftPanel.tsx` | 改（「AI 推导」灰字 + 采纳强制确认弹窗） |
-| `web/src/api/index.ts` | 改（类型 + `revokeMatchResult`） |
+| `web/src/pages/MatchNewDraftPanel.tsx` | 改（「AI 推导」灰字 + 采纳强制确认弹窗）<br>**（D15 · 人工调整）**采纳弹窗内**三个可改字段**（`name` / `description` / `parent_module_name`） |
+| `web/src/api/index.ts` | 改（类型 + `revokeMatchResult`）<br>**（D15）**`adoptNewDraft` 的 body 类型加 `name` / `description` |
 
 ### 3.4 测试
 
@@ -872,6 +949,7 @@ hop_confidence=list(hops) if hops else None,      # 与 graph_path 一一对应
 | Z20 | 既有测试**只改 1 条**（spec §7.1 #1） | `git diff tests/` 只含该处 + 新建文件 |
 | **Z21** | **（P0-3）`graph_walk.py` 的改动只允许「加字段 + 加一行记录」** | `git diff -U0 app/incremental/graph_walk.py` 逐行确认：**新增 `hop_confidences` 字段声明** + **一行 `new_hop_confidences = hop_confidences + (new_confidence,)`**；**`new_confidence` 的计算式、`global_visited` 剪枝、`cycle_cut_count` 计数、`threshold` 过滤全部零改动** |
 | **Z22** | **（P0-1）`context_lines` 必须在详情端点返回** | 契约脚本跑绿（`MatchEntityDetailOut` ↔ 前端 `MatchEntityDetail` 字段名一致）；AC-440 断言 `context_lines.start` / `.end` 非零 |
+| **Z23** | **（D15 · 人工调整）`adopt_draft` 的改动只允许「加覆盖参数」**——**不碰 `update_draft`**（Z16 / N11 / R24 **只锁 `update_draft`**，`adopt_draft` 是**加参数**不是改行为） | `git diff -U0 app/baselines/new_drafts.py`：`update_draft` **零改动**；`adopt_draft` **只加参数 + 三条路径的传参**（**不改任何既有判定逻辑**）；**三个覆盖参数默认 `None` → 既有调用行为逐字不变**（用例断言：不传参时实体名 / 描述 = 草稿行的值） |
 
 ---
 
