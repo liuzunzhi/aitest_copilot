@@ -309,8 +309,6 @@ $env:DB_DSN="mysql+pymysql://aitest:aitestpass123@127.0.0.1:3306/aitest_copilot_
 
 ### T262 · 详情端点加 5 个字段 + 契约脚本同步
 
-### T262 · 详情端点加 5 个字段 + 契约脚本同步
-
 > **✅ 已完成（2026-12-19，commit `ad29a2f`）**。
 > **⚠️ 与原计划的两处偏差**（见 §6.2 偏差 #11）：
 > ① **字段组 +1 的来源不同**：原计划写「`MatchEntityDetailOut` 加 5 个字段
