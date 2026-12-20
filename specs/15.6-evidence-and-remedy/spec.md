@@ -830,11 +830,11 @@ service.revoke_match_result(session, project_id, analysis_id, result_id, actor)
 | 2 | [test_match_noise_and_context.py:441](file:///d:/aitest_copilot/tests/incremental/test_match_noise_and_context.py#L441) `test_ac_424_detail_endpoint_returns_context_fields` | 断言详情端点 `raw_context` 非空 + `ai_description == ""` + `ai_status == "skipped"` | **零改动**（该用例跑的是 `new` 行 / 或断言仍成立）→ 实际**确认零改动** | 它的断言在 D2 之后**仍然成立**（`raw_context` 非空 + AI 两段空）→ **不需要改** |
 | 3 | ① [test_new_drafts_migration.py:115](file:///d:/aitest_copilot/tests/baselines/test_new_drafts_migration.py#L115) `test_ac_301_table_has_exactly_26_columns`（原 `..._25_columns`）<br>② [test_match_prompt_alignment.py:334](file:///d:/aitest_copilot/tests/incremental/test_match_prompt_alignment.py#L334) | ① 断言 `baseline_new_drafts` **恰好 25 列**<br>② 硬编码 `assert current == "0040"` | ① 列数断言 **25 → 26**（加 `module_name_source`，用例改名）<br>② 改成**「不低于」** `assert int(current) >= 40`（该文件 line 184 本来就已用 `assert_migration_at_least`） | **0041 迁移的必然连带**，不改必红：① 该用例 docstring 明写「将来给它加列，这条断言转红正是想要的效果」；② 库 head 从 0040 前移到 0041 后硬编码比较必红。**两条都是对迁移事实的断言更新，不是为了让测试变绿**（§6.2 偏差 #5） |
 | 4 | **T268.1（F-1）**：既有 `test_match_evidence.py` 的 **AC-454 防漂移钉子**（3 条）<br>① `test_ac_454_template_seeded_version_1_and_verbatim_prompt`<br>② `test_ac_454_migration_constant_copy_matches_module_constant`<br>③ `test_ac_455_downgrade_drops_evidence_keeps_business_rows` | 断言「模板正文 / 迁移副本 / 模块常量**三者逐字一致**」（`== MATCH_SEMANTIC_SYSTEM_PROMPT`） | **T268.1 不改这三条用例**（**零改动**）→ 它们**当场转红**（模块常量加了 `module_name`，与迁移 `0041` 的逐字副本不再一致）<br>**由 T269 修**（把「加 `module_name` 后的正文」升版迁进 `prompt_templates`） | **不是「为了让测试变绿」的改断言，是 T269 的必然连带**：这三条钉的正是「**模板正文不许与代码漂移**」——T268 改了正文契约，T269 就必须把新正文**迁进表**，否则模板表里的正文是**旧的**（模型会按旧契约输出、没有 `module_name`）。**这正是 `T268 → T269` 顺序不可颠倒的实证**（tasks §6.2 偏差 #14） |
-| 5 | **T268.1（F-1）**：[test_impact_api.py:496](file:///d:/aitest_copilot/tests/incremental/test_impact_api.py#L496) `test_new_drafts_list_pagination` | 断言草稿列表返回的**字段集** `set(item) == {...}`（**全等**，不是 `⊇`） | 加了 `module_name_source` → **多一个字段** → 转红<br>**由 T268.2 修**（4 处 payload 装配点补齐后，字段集自然一致） | **新增字段的必然连带**（不是「为了让测试变绿」）：`module_name_source` 要被前端读到，**4 处装配点必须都透出**（`new_drafts.py:141` 列表 / `impact_router.py` 的 PATCH / SKIP 两处 `NewDraftOut(...)`）——漏一处 → 列表接口返回不了这个字段。**该用例的「全等」断言恰恰是防漏装配的钉子**（若是 `⊇` 就抓不到了） |
+| 5 | **T268.1（F-1）**：[test_impact_api.py:496](file:///d:/aitest_copilot/tests/incremental/test_impact_api.py#L496) `test_new_drafts_list_pagination` | 断言草稿列表返回的**字段集** `set(item) == {...}`（**全等**，不是 `⊇`） | 加了 `module_name_source` → **多一个字段** → 转红<br>**由 T268.2 修**（3 处 payload 装配点补齐后，字段集自然一致）<br>**T268.2 实施时改法**：字段集里**加一行** `"module_name_source"`（**只加字段名，不改断言结构**） | **新增字段的必然连带**（不是「为了让测试变绿」）：`module_name_source` 要被前端读到，**3 处装配点必须都透出**（`new_drafts.py` 的列表 / `impact_router.py` 的 PATCH / SKIP）——漏一处 → 那个口径读不到这个字段。**该用例的「全等」断言恰恰是防漏装配的钉子**（若是 `⊇` 就抓不到了）。**T268.2 实测**：改完后 **24 passed**（该文件） |
 
 > **除上面第 1、3、4、5 条外，本期对既有测试文件的改动为零**（`git diff tests/` 只应出现 #1 + #3 的两处 + 新建文件）。
 > **第 1、3 条改动前必须在本任务的汇报里说明**（`验证约定` §2 第 6 条）。
-> **第 4、5 条是「转红 → 由后续 Task 修」，不是「改断言」**（T268.1 实测：后端全量 2860 passed / 4 failed，**4 条红全部是这两条**）。
+> **第 4、5 条是「转红 → 由后续 Task 修」，不是「改断言」**（T268.1 实测：后端全量 2860 passed / 4 failed，**4 条红全部是这两条**；**T268.2 已修掉 #5**，剩 #4 由 T269 修）。
 
 ### 7.2 逐条核对：既有断言是否受影响
 
@@ -856,7 +856,8 @@ service.revoke_match_result(session, project_id, analysis_id, result_id, actor)
 | 14 | `aggregate` 的「只收 `status='active'` 的行」 | ✅ **行为符合预期** | 撤销后行 `archived` → **自动退出累加视图**（D7 的实现就是这样，不需要额外改动） |
 | 15 | **`test_complete_descriptions_*`（10 条纯函数用例）· T268.1 实测** | ✅ **确认零改动仍绿** | `complete_descriptions` 现在是 `complete_details` 的**薄包装**（只回 `description`）→ **返回形状不变**（`{index: 描述}`）。**T268.1 实跑 27 passed**。**「既有 10 条用例零改动」是 T268 的核心约束之一**（plan §2.7 的「替代方案」）——若改成直接返回 `dict[int, dict]`，这 10 条**全红**（实测：变异⑤ → 9 条红） |
 | 16 | **AC-454 防漂移钉子**（3 条）· T268.1 实测 | ⚠️ **当场转红 → 由 T269 修** | 模块常量加了 `module_name` → 与迁移 `0041` 的逐字副本不再一致。**T268.1 零改动这三条用例**（不改断言）→ **T269 修**（把新正文升版迁进 `prompt_templates`）。**这是 `T268 → T269` 顺序不可颠倒的实证**（tasks §6.2 偏差 #14） |
-| 17 | `test_new_drafts_list_pagination` 的**字段集全等断言** · T268.1 实测 | ⚠️ **当场转红 → 由 T268.2 修** | `module_name_source` 是**新增字段** → 4 处 payload 装配点必须都补齐。**该用例的「全等」断言正是防漏装配的钉子**（若写成 `⊇` 就抓不到了） |
+| 17 | `test_new_drafts_list_pagination` 的**字段集全等断言** · T268.1 实测 | ⚠️ **当场转红 → 已由 T268.2 修** | `module_name_source` 是**新增字段** → 3 处 payload 装配点必须都补齐。**该用例的「全等」断言正是防漏装配的钉子**（若写成 `⊇` 就抓不到了）。**T268.2 实测**：24 passed ✅ |
+| 18 | **3 处 payload 装配点的「透出真值」** · T268.2 实测 | ✅ **新增 2 条用例** | **字段集断言只验「键在不在」**——装配点写成 `module_name_source=None` 也能过，**值没透出**前端照样读不到 → 必须**逐条断言真值**（列表 / PATCH / SKIP 三条路径各断言一次）。**变异测试 A/B/C 各改一处装配点 → 3 条都被抓到** ✅ |
 
 ### 7.3 AC 清单（AC-433 ~ AC-457）
 

@@ -952,6 +952,11 @@ hop_confidence=list(hops) if hops else None,      # 与 graph_path 一一对应
 | **`module_name` 的空串 / 纯空白也当有效**（不归一化成 `None`，实施期 T268.1 实测） | 归一化用例红 |
 | **在 `complete_descriptions` 里多调一次模型**（实施期 T268.1 实测） | 既有「整批只调一次」红 |
 | **在 `service.py` 里多调一次模型**（专门问模块名，实施期 T268.1 实测） | 本 Task 的「不增加调用次数」用例红（`provider.calls` = 3 ≠ 2） |
+| **列表装配点不透出真值**（`module_name_source=None`，实施期 T268.2 实测） | 「三处装配点透出真值」用例红 |
+| **PATCH 装配点不透出真值**（实施期 T268.2 实测） | 同上用例红 |
+| **SKIP 装配点不透出真值**（实施期 T268.2 实测） | 同上用例红 |
+| **前端字段改名**（`module_name_source` → `moduleNameSource`，实施期 T268.2 实测） | 契约脚本报红「前端多出的字段：['moduleNameSource']」 |
+| 契约清单里删掉字段名（实施期 T268.2 实测） | **脚本仍绿**——该清单是**补充白名单**，不是必检项（**字段名不对仍会报红**） |
 
 ---
 
