@@ -652,6 +652,13 @@ hop_confidence=list(hops) if hops else None,      # 与 graph_path 一一对应
 > **既有 10 条用例零改动**，新调用方用 `complete_details`。
 > **✅ 采纳这个替代方案**（**既有测试零改动** > 改断言）。
 
+> **✅ T268.1 实跑确认（2026-12-20）**：
+> ① `complete_details` 返回 `dict[int, dict]`（`{"description":…, "module_name":…}`）；
+> ② `complete_descriptions` 是**薄包装**（`{k: v["description"]}`）→
+>    **既有 10 条纯函数用例零改动仍绿**（实跑 **27 passed**）；
+> ③ **变异测试实测**：把薄包装去掉（直接返回 `dict[int, dict]`）→
+>    **9 条红**（既有 8 条 + 新增 1 条）——**薄包装确实护住了既有用例**。
+
 **落库链路**：
 ```
 语义补全（1 次调用） → module_name
@@ -668,6 +675,13 @@ hop_confidence=list(hops) if hops else None,      # 与 graph_path 一一对应
 **F-1 的落点是草稿的 `parent_module_name`**（草稿表已有该列，迁移 0038）。
 **取值优先级**：`module_name`（语义补全）**优先**；为空则回落 `target_module_name`（匹配侧）；
 都为空 → `None`（交给用户填）。
+
+> **✅ T268.1 实跑确认（2026-12-20）**：
+> ① 优先级**两个都存在**才验得出（只测回落测不出谁优先）→ 新增用例
+>    `test_ac_450_semantic_module_name_wins_over_target_module_name`；
+> ② `module_name_source` **只在模型真给了模块名时**写 `ai_suggested`
+>    （模型没给 → 留 `None`——**「模型没推导」与「模型推导了」是两回事**）；
+> ③ **多调一次模型**的变异被「新用例」抓到（`provider.calls` 断言 2 次）。
 
 #### 2.7.1 `module_name_source` 的三态状态机（**评审修订 P2-6：去掉 `user_typed`**）
 
@@ -930,6 +944,14 @@ hop_confidence=list(hops) if hops else None,      # 与 graph_path 一一对应
 | **阈值 `None` 时标红全部**（实施期 T264 实测） | 「阈值 `None` 不标红」红 |
 | **逐跳标红误用行级阈值 `0.70`**（两条阈值混用，实施期 T264 实测） | AC-446 语义红 + **R17 grep 红** |
 | **恢复 `?? 0.7` 兜底**（实施期 T264 实测） | **R17 grep 红** |
+| **`complete_details` 不取 `module_name`**（实施期 T268.1 实测） | **3 条红**（`complete_details` 返回值 + AC-450 预填 + 优先级用例） |
+| **`adopt_draft` 采纳后仍写 `ai_suggested`**（实施期 T268.1 实测） | AC-451 / AC-452 **2 条红** |
+| **草稿创建时不写 `ai_suggested`**（实施期 T268.1 实测） | AC-450 **2 条红** |
+| **取值优先级反过来**（匹配侧优先于语义补全侧，实施期 T268.1 实测） | 「优先级」用例红（**两个都存在**才验得出——只测回落测不出谁优先） |
+| **`complete_descriptions` 不做薄包装**（直接返回 `dict[int, dict]`，实施期 T268.1 实测） | **9 条红**（含**既有 8 条**——薄包装确实护住了既有用例） |
+| **`module_name` 的空串 / 纯空白也当有效**（不归一化成 `None`，实施期 T268.1 实测） | 归一化用例红 |
+| **在 `complete_descriptions` 里多调一次模型**（实施期 T268.1 实测） | 既有「整批只调一次」红 |
+| **在 `service.py` 里多调一次模型**（专门问模块名，实施期 T268.1 实测） | 本 Task 的「不增加调用次数」用例红（`provider.calls` = 3 ≠ 2） |
 
 ---
 

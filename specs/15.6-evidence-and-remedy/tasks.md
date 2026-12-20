@@ -13,10 +13,10 @@
 | 迁移 head（本期开始前） | **0040** |
 | **迁移 head（当前，2026-12-19 实跑）** | **0041** ✅ —— 五库（`local-clean` / `local-v2` / `local-e2e`）**全部对齐**；`0041` 已含**唯一键修复**（见 §6.2 偏差 #1） |
 | 本期目标 head | **`0041`**（一条迁移吃三组：D12；**实施期额外含唯一键修复**） |
-| 任务号区间 | **T259 ~ T271 + T261.1 + T265.1**（15.5 期收尾 T258；**T261.1 是 2026-12-18 评审新增的子任务**，见 §6.1；**T265.1 是 2026-12-19 实施期新增的子任务**，见 §6.2 偏差 #1） |
+| 任务号区间 | **T259 ~ T271 + T261.1 + T265.1 + T268.1 / T268.2 / T268.3**（15.5 期收尾 T258；**T261.1 是 2026-12-18 评审新增的子任务**，见 §6.1；**T265.1 是 2026-12-19 实施期新增的子任务**，见 §6.2 偏差 #1；**T268.1~T268.3 是 2026-12-20 用户拍板拆分的子任务**，见 §6.2 偏差 #14） |
 | AC 区间 | **AC-433 ~ AC-457**（15.5 期收尾 AC-432；**AC-457** = 2026-12-17 Review 追加的「撤销同事务」断言） |
 | 后端全量基线 | **2783 passed / 0 failed**（15.5 期收官实跑 2026-12-16，干净库 `aitest_copilot_clean`，串行 11m47s）—— **15.6 期起始基线** |
-| **后端全量（当前）** | **2850 passed / 0 failed**（2026-12-19 T262 实跑，干净库串行 10m13s；= 2844 + 6 条新增详情用例）—— 登记的存量红 `test_ac_185_timeout_kills_the_child_process` **连续两轮跑绿**（仍按存量红登记、不修） |
+| **后端全量（当前）** | **2860 passed / 4 failed**（2026-12-20 T268.1 实跑，干净库串行 12m02s；= 2850 + 14 条新增 F-1 用例 − 4 条**预期内连带红**）<br>**4 条红全是「本 Task 的必然连带」，不是回归**：① ③ ④ = **AC-454 的防漂移钉子**（模块常量加了 `module_name` → 与迁移 `0041` 的逐字副本不再一致）→ **由 T269 修**（把新正文升版迁进模板表）；② = `test_impact_api.py::test_new_drafts_list_pagination` 的**字段集全等断言**（`module_name_source` 新增）→ **由 T268.2 修**（4 处 payload 装配点补齐）<br>登记的存量红 `test_ac_185_timeout_kills_the_child_process` **本轮跑绿**（仍按存量红登记、不修） |
 | e2e 基线 | **144 条**（PROGRESS §4 登记：15.5 期收官 22 条 + 历史 122 条），存量红 **2 条**（`ac_31_lifecycle` / `ac_33_34_archived`）<br>**15.6 期累计新增 13 条**（T263 4 + T264 4 + T266 3 + T267 2）→ **当前 157 条**（2026-12-19 `pytest tests/e2e -m e2e --collect-only` 实测；`-k "match"` 子集 **46 passed**） |
 | 前端基线 | `npm run build` 零报错；`npm run lint` **33 warnings / 0 errors**，本期**零新增** |
 | 契约脚本基线 | `EXPECTED_ENDPOINTS = 19`、`EXPECTED_PAIRS = 31` —— 本期改为 **20 / 32**（**端点数已在 T266 改成 20**；**字段组 32 已在 T262 改成 32**） |
@@ -580,7 +580,27 @@ cd web; npm run build; npm run lint; cd ..
 
 ### T268 · 后端：F-1 的 `module_name` 顺带返回 + `module_name_source` 状态机
 
-**前置**：T259（草稿列）+ T269（模板与输出契约）。
+> **⏳ 进行中（2026-12-20）· 拆成三个提交**（用户拍板，**不破 R12「≤ 5 文件」**）：
+>
+> | 子任务 | 文件数 | 内容 | 状态 |
+> |---|---|---|---|
+> | **T268.1** | **5** | `match_semantic.py` + `service.py` + `new_drafts.py` + `schemas.py` + 新测试 | ✅ **已完成**（2026-12-20，commit `de0fd36`） |
+> | **T268.2** | **3** | `impact_router.py`（3 处 payload 装配）+ `api/index.ts` + `check_frontend_contract.py` | ⏳ 待做 |
+> | **T268.3** | **1** | `MatchNewDraftPanel.tsx`（「AI 推导」灰字 + 采纳强制确认弹窗 + 2 个新 testid） | ⏳ 待做 |
+>
+> **T268.1 的三处连带**（**T268.2 一并处理**）：
+> ① **契约脚本会红**（后端 `NewDraftOut` 加了字段 → 前端 `NewDraft` 接口没有）→
+>    动 `api/index.ts` + `check_frontend_contract.py`（**字段组数不变，仍是 32**——同一对里多一个字段名）；
+> ② **草稿的 payload 装配点 4 处**（`new_drafts.py:141` 列表 / `impact_router.py` 的 PATCH / SKIP）→
+>    `module_name_source` **四处都要透出**，否则列表接口返回不了这个字段；
+> ③ **AC-454 的防漂移钉子必红**（模块常量改了 → 与迁移 `0041` 的逐字副本不再一致）→
+>    **由 T269 修**（把「加 `module_name` 后的正文」升版迁进 `prompt_templates`）。
+
+**前置**：T259（草稿列 `module_name_source`，已随 T265.1 的 0041 落地）。
+**⚠️ 依赖方向更正（2026-12-20）**：原写「前置：T259 + **T269**」——**方向是反的**。
+本 Task **不依赖 T269**；**恰恰相反，是 `T269` 依赖本 Task**——
+`T269`（G-2）迁表的是**本 Task 改过的 Prompt 正文**（输出契约加 `module_name`）。
+→ 正确顺序 **`T268 → T269`**（见 §3 依赖图）。
 **产出**
 
 | 文件 | 动作 |
@@ -615,7 +635,10 @@ cd web; npm run build; npm run lint; cd ..
 
 ### T269 · 后端：G-2 语义补全 Prompt 进模板表
 
-**前置**：T259（模板播种）。
+**前置**：T259（模板播种，已随 T265.1 的 0041 落地）+ **T268**（F-1 改过的 Prompt 正文）。
+**⚠️ 依赖方向更正（2026-12-20）**：原写「前置：T259」——**漏了 T268**。
+本 Task 迁表的是 **`T268` 改过的 Prompt 正文**（输出契约加 `module_name`）→
+**必须 T268 先做完**（见 §3 依赖图）。
 **产出**
 
 | 文件 | 动作 |
@@ -726,33 +749,54 @@ cd web; npm run build; npm run lint; cd ..
 ## 3. 任务依赖
 
 ```
-T265.1（0041 迁移 + 唯一键修复）── T265（撤销端点）── T266（前端撤销）
-  ✅ 已完成                                     ✅ 已完成        ✅ 已完成
-  ├── T260（候选清单落库）─┐  ✅ 已完成
-  ├── T261.1（引擎层逐跳）─┼→ T261（结果行落库）─┐  ✅ 已完成（引擎 + 落库）
-  ├── T268（F-1）── T269（G-2）              ├→ T262（详情端点 + 契约）→ T263（③段）✅ / T264（④段）✅
-  └── T269（G-2）                           ┘                  ✅ 已完成
-  └── T259（补 test_match_evidence.py 的迁移用例）  ✅ 已完成
+【链一 · 撤销闭环】
+  T265.1（0041 迁移 + 唯一键修复）→ T265（撤销端点）→ T266（前端撤销）
 
-T267（已评审展示）      ✅ 已完成        [零依赖，可任意插空]
-T270（CSV 跨页）        [零依赖，纯测试，可任意插空]
+【链二 · 证据落库 → 读侧 → 前端】
+  T265.1 → T260（候选清单落库）→ T262（详情端点 + 契约）
+  T265.1 → T261.1（引擎层逐跳）→ T261（结果行落库）→ T262
+  T262 → T263（③段）
+  T262 → T264（④段）
 
-T271（收尾）依赖以上全部
+【链三 · 迁移用例】
+  T265.1 → T259（补 test_match_evidence.py 的迁移用例）
+          （0041 迁移本体已由 T265.1 接手 → T259 缩为「只补迁移用例」）
+
+【链四 · F-1 + G-2】
+  T265.1 → T268（F-1：module_name + module_name_source 三态）→ T269（G-2：Prompt 进模板表）
+          （T269 迁表的是 T268 改过的 Prompt 正文 → 顺序不可颠倒）
+
+【零依赖 · 可任意插空】
+  T267（已评审展示）
+  T270（CSV 跨页 · 纯测试）
+
+【收尾】
+  T271（收尾：全量回归 + 真实文档重跑 + PROGRESS + 收官总结）→ 依赖以上全部
 ```
 
+> **图例**：`A → B` 表示「**A 先于 B**」（A 是 B 的前置）。
+> 本图**只画依赖**；各 Task 的完成状态看 **§2 里 Task 标题旁的「✅ 已完成」标注**。
+>
 > **⚠️ 实施期的依赖变化（2026-12-19）**：原图里 `T265` 是「独立、最先做」，
 > **实际它依赖 0041 的唯一键修复**（见 §6.2 偏差 #1 / #2）→
 > 改为 **`T265.1 → T265 → T266`** 一条链。
 > 相应地，`T259` 的**迁移部分**已被 T265.1 做完（T259 只剩补测试用例）。
+>
+> **⚠️ F-1 / G-2 的箭头方向已更正（2026-12-20）**：原图把 `T268 ── T269` 画成
+> 无向的一横、`T269` 还**出现了两次**，且图下的说明写成了 `T269 → T268`——
+> **方向是反的**。正确依赖是 **`T268 → T269`**：
+> `T269`（G-2）迁表的是 **`T268` 改过的 Prompt 正文**（输出契约加 `module_name`），
+> **T268 必须先做**（见 tasks §2 T268「前置」行）。
 
-- **可并行**：`T260` / `T261.1` / `T268` / `T269` 四条**互不依赖**的链
-  （它们都只依赖 0041 存在）；`T270` 零依赖可任意插空（`T267` 已完成）。
-- **不可并行**：`T260 → T262`（落库 → 读侧）；
-  `T261.1 → T261 → T262`（引擎 → 落库 → 读侧）；
-  `T269 → T268`（模板与输出契约 → F-1 的模块名）。
-- **已完成**：`T265.1 → T265 → T266`（撤销闭环）、`T267`（已评审展示）、`T259`、`T260`、`T261.1`、`T261`、`T262`、`T263`、`T264`。
-- **建议顺序**：`T269 → T268`
-  → `T270` → `T271`。
+- **已完成的链**：`T265.1 → T265 → T266`（撤销闭环）、`T265.1 → T260 → T262 → T263 / T264`、
+  `T265.1 → T261.1 → T261 → T262`、`T265.1 → T259`、`T267`（零依赖）。
+- **不可并行（顺序不可颠倒）**：
+  - `T265.1 → T265 → T266`（0041 唯一键 → 撤销端点 → 前端）；
+  - `T261.1 → T261 → T262`（引擎 → 落库 → 读侧）、`T260 → T262`（落库 → 读侧）；
+  - **`T268 → T269`**（F-1 的 Prompt 正文 → G-2 迁表）。
+- **可并行**：`T260` / `T261.1` / `T268` 三条链**互不依赖**（都只依赖 0041 存在）；
+  `T270` 零依赖（纯测试）可任意插空。
+- **建议顺序**：**`T268 → T269`** → `T270` → `T271`。
 
 ---
 
@@ -809,6 +853,7 @@ T271（收尾）依赖以上全部
 | **T262**（详情端点 5 字段 + 契约）<br>commit `ad29a2f` | `pytest tests/incremental/test_match_evidence.py -k "detail" --junitxml=var/pytest-t262.xml`<br>`python scripts/check_frontend_contract.py`<br>`npm run build` + `npm run lint`（前端类型改动）<br>`pytest tests/incremental --junitxml=var/pytest-inc-t262.xml`<br>后端全量（干净库串行） | 新用例 **6 passed**（5 个字段返回 / 清单同源 / 坏信封容错 / 空信封容错 / `hop_confidence` 为 `None` / 阈值按方向取）<br>契约脚本**绿**：**20 端点 / 32 字段组**（`MatchEntityDetailOut ↔ MatchEntityDetail` 30 个字段一致；`MatchRevokeOut ↔ MatchRevokeResult` 3 个字段一致）<br>前端 build 零报错；lint **33 warnings / 0 errors**（**零新增**）<br>增量全量 **1368 passed**（零回归）<br>后端全量 **2850 passed / 0 failed**（10m13s）<br>**变异测试 4/4 全部被捕获**：① `_match_context_fields` **不解 `context_lines`** → AC-440 红 ② 上游阈值**写死 0.70** → 「上游闸② 固定 0.50」红 ③ 阈值**兜底 0.7** → 方向用例红 ④ 前端**多一个字段** → 契约脚本报红「`MatchEntityDetailOut` ↔ `MatchEntityDetail` 字段不一致」 | 实测：详情响应含 **5 个新字段**；**P0-1 兑现** —— `context_lines` **非空且有 start / end**（此前根本没返回）；坏信封 / 空信封 → `context_lines` 给 **`None`** 且**不 500**；同分析**两条**结果行的 `candidate_snapshot` **逐字节相同**（R16，每条恰好 9 个字段）；无扩散 → `hop_confidence` 与 `path_confidence_threshold` **都是 `None`**；上游方向 → 阈值 **`0.5`**（**不是**行级的 `0.7`） |
 | **T263**（前端③段重做）<br>代码 `870274f` / 测试增强 `ee46126` | `npm run build` + `npm run lint`<br>`python scripts/check_frontend_contract.py`<br>`run_e2e.py -k "ac_445 and empty"`（变异 R4 前后各一次）<br>`run_e2e.py -k "match"` | build 零报错（`tsc -b` + `vite build` 通过）；lint **33 warnings / 0 errors**（**零新增**）<br>契约脚本**绿**：**20 端点 / 32 字段组**（**零改动**——本 Task 不动后端 schema）<br>新 e2e **4 passed**；`-k "match"` 全量 **42 passed**（38 既有 + 4 新，零回归）<br>**变异测试 4/4 全部被捕获**：① 高亮**固定第 1 行** → **两条 AC-440 红** ② 命中判定改成**按名字**比对 → AC-445「命中计数」红 ③ 候选清单**默认展开** → 「默认折叠」红 ④ 空态文案**多几个字** → 「逐字相等」红（**这条第一轮是假绿**：`to_contain_text` 没抓到 → 改成 `to_have_text` 后才抓到） | 截图落 **`.screenshots/T263/`**（5 张，逐张看过）。看到：① 需求侧原文块 **monospace / 灰底 / 可滚动**，**命中行黄底高亮**且**只有一行**高亮；② 表格行场景命中行高亮在**块内第 3 行**（表头占第 1 段、分隔行第 2 段 → 与普通行偏移不同，**正是 P0-2 要钉的**）；③ 候选区**默认折叠**（只露出「模型这一轮看到的候选清单（N 条）· 展开」+「共 N 条」），展开后**命中的那条绿底 +【命中】Tag**，其余无 Tag；④ 收起后**列表消失**；⑤ 空态显示「本批无候选清单存档」**且①④段照常渲染**（不白屏）。**红线实测（非目测）**：抽屉 `scrollWidth == clientWidth`（**无横向溢出**）；高亮行下标用 `page.evaluate` 读父元素 children 序号（**不是**目测） |
 | **T264**（前端④段逐跳置信度）<br>commit `396537c` | `npm run build` + `npm run lint`<br>`python scripts/check_frontend_contract.py`<br>`run_e2e.py -k "ac_446"`（变异 M1~M4 各一次）<br>`run_e2e.py -k "match"` | build 零报错；lint **33 warnings / 0 errors**（**零新增**）<br>契约脚本**绿**：**20 端点 / 32 字段组**（**零改动**）<br>新 e2e **4 passed**；`-k "match"` 全量 **46 passed**（42 既有 + 4 新，零回归）<br>**变异测试 4/4 全部被捕获**：① 置信度**固定取第 0 项** → **2 条红** ② 阈值 `None` 时**标红全部** → 「阈值 None 不标红」红 ③ 逐跳标红**误用行级阈值 0.70** → 语义红 + **R17 grep 红** ④ 恢复 `?? 0.7` 兜底 → **R17 grep 红**<br>**⚠️ 变异②第一版没被抓到**：写成 `?? 0`（与「None 不标红」**语义等价**）→ 4 条全绿 → 换成 spec §6.4 点名的错误语义（「None 时标红全部」）才抓到 | 截图落 **`.screenshots/T264/`**（3 张，逐张看过）。看到：① ④段每个跳的 Tag 后有**两位小数置信度**（上游方向：`0.40` **红色加粗**标红、`1.00` 正常黑色）；② 主表行级【⚠ 0.60】是**橙色 antd Tag**，与④段的**红色文本**是**两个不同元素**（testid 不同）；③ 下游方向（阈值 `None`）两跳置信度**都是黑色、一跳都不标红**；④ 存量批次（`hop_confidence` 为 `NULL`）④段**链路照常显示**、**无置信度数字**、**不白屏**。**实测数据**：上游方向后端下发阈值 **= 0.50**（闸② 上游固定值）、下游方向 **= `None`**（默认不设阈值）——**两条都显式断言过**（只断言「标红了」钉不住「阈值是 0.50」）。**红线实测**：④段 `scrollWidth - clientWidth <= 0`（无横向溢出） |
+| **T268.1**（F-1 后端核心）<br>commit `de0fd36` | `pytest tests/incremental/test_match_semantic_template.py tests/incremental/test_match_semantic.py --junitxml=var/pytest-t2681-final.xml`<br>`pytest tests/incremental --junitxml=var/pytest-inc-t2681.xml`<br>后端全量（干净库串行）<br>变异测试 8 条 | 新用例 **14 passed**（新文件）+ 既有 `test_match_semantic.py` **27 passed** = 合计 **41 passed**（**既有 10 条纯函数用例零改动仍绿**）<br>增量全量 **1377 passed / 4 failed**（4m14s）<br>后端全量 **2860 passed / 4 failed**（12m02s）——**4 条红全是预期内连带**：AC-454 防漂移 ×3（→ T269 修）+ `test_impact_api` 字段集全等 ×1（→ T268.2 修）<br>**变异测试 8/8 全部被捕获**：① 不取 `module_name` → **3 条红** ② 采纳后仍写 `ai_suggested` → AC-451/452 **2 条红** ③ 创建时不写 `ai_suggested` → AC-450 **2 条红** ④ **优先级反过来**（匹配侧优先）→ 「优先级」用例红 ⑤ `complete_descriptions` **不做薄包装** → **9 条红**（含既有 8 条） ⑥ **空串 / 纯空白也当有效模块名** → 归一化用例红 ⑦ 在 `complete_descriptions` 里**多调一次模型** → 既有「整批只调一次」红 ⑧ 在 `service.py` 里**多调一次模型** → **本 Task 的「不增加调用次数」用例红** | **无前台改动**（纯后端）。核对结论：① 模型给了模块名 → 草稿 `parent_module_name='分享模块'` + `module_name_source='ai_suggested'`；② 模型**没给** → `module_name_source` 是 **`None`**（**不是** `ai_suggested`）且 `parent_module_name` 也空着；③ **两个模块名都有** → **语义补全侧优先**（`语义补全侧模块` > `匹配侧模块`）——**两个都存在才钉得住优先级**（只测回落测不出谁优先）；④ 语义补全没给 → **回落匹配侧** `target_module_name`；⑤ 采纳 `ai_suggested` 的草稿 → `module_name_source` 变 **`confirmed`**；⑥ 采纳用户自己填的草稿 → **也是 `confirmed`**（**三态无 `user_typed`**）；⑦ **`update_draft` 逐字不变**（`module_name_source` 不动，`name` 改了但来源标记不变）；⑧ **调用次数 = 匹配 1 + 补全 1 = 2**（`module_name` 是**同一次调用的副产物**）。**R24 逐行核对**：`git diff -U0 app/baselines/new_drafts.py` **只有 1 处 hunk**（`adopt_draft` 里那一行 + 注释），**`update_draft` 未改**。**R12 核对**：**5 个文件**（后端 4 + 新测试 1）≤ 5 ✅。**R2/R4/R10/R15/R20 核对**：`git diff` 对 `errors.py` / `models/incremental.py` / `web/package.json` / `matcher.py` / `aggregate.py` / `apply.py` / `diffusion_config.py` / `match_config.py` **全部为空** ✅ |
 
 ---
 
@@ -863,3 +908,4 @@ T271（收尾）依赖以上全部
 | **11** | **T262** | ① **字段组 31 → 32 的来源与原计划不同**：原计划写「`MatchEntityDetailOut` 加 5 个字段 → 字段组 +1」——**说法有误**（那一组只是**多 5 个字段名**，**组数不变**）；真正 +1 的是**新增 `MatchRevokeOut` ↔ `MatchRevokeResult` 这一对**（T265 加后端 schema、T266 加前端接口，**T262 补配**）；② **`MatchRevokeOut` 本 Task 零改动**（T265 已加）；③ 本 Task 实施时 **T266 已完成** → 契约脚本的**端点数已经是 20**（原计划的锚点写的是「端点仍 19」） | ① 「多字段」与「多一组」是两件事：契约脚本的 `EXPECTED_PAIRS` 数的是**同名字段组**（schema ↔ interface 的**对**），`MatchEntityDetailOut` ↔ `MatchEntityDetail` 本来就是**一对**——加字段只影响**组内字段名核对**；② 契约脚本的价值是「**字段名对不上要等到运行时才发现**」，revoke 那一对**漏配 = 少查一处**（既有的 15.5 期教训：宁可多配不可漏配）；③ 实施顺序与计划不同时，**锚点按实跑事实写**（不然下一个 Task 会照着「端点仍 19」去核对） |
 | **12** | **T263** | ① e2e 用例**独立成文件** `tests/e2e/test_match_context_drawer_ui.py`（**不是**原计划写的 `test_match_evidence_ui.py`）；② `seed_match_results` **扩了三列**（`context_text` / `hit_line_index` / `hop_confidence`）——原计划只写「新增 `seed_match_candidates(...)`」；③ 空态断言从 `to_contain_text` 改 `to_have_text`（**逐字相等**）；④ `web/src/api/index.ts` **零改动**（T262 已把 5 个字段与 `MatchCandidateSnapshotItem` 补全） | ① `test_match_evidence_ui.py` 是 **T267 的文件**——本 Task 初版直接写进去会**覆盖别人的用例**（实施时已 `git checkout --` 恢复）；沿用 T266 的处置：**各 Task 独立文件不合并**；② **命中行高亮必须有原文块**才能测——不改 `seed_match_results` 就**造不出带 `raw_context` 的行**（原计划漏了这一步）；③ 变异测试 R4 实测：把空态文案改成「本批无候选清单存档（候选清单为空）」后，`to_contain_text` **照样通过** → **假绿**（用例没真正盯住文案）→ 改逐字相等后该变异**报红**；④ 类型是 T262 的产出，本 Task 只读不写 |
 | **13** | **T264** | ① e2e 用例**独立成文件** `tests/e2e/test_match_hop_confidence_ui.py`（**不是**原计划写的 `test_match_evidence_ui.py`——那是 T267 的）；② **多改 1 个文件 `MatchEntityTable.tsx`**；③ **R17 的 grep 断言口径改了**（原计划写 `Select-String -Pattern "0\.5|0\.7"`）；④ `web/src/api/index.ts` **零改动**（T262 已补全 `MatchHopConfidence`）；⑤ **变异②第一版没被抓到**（写法与正确语义等价）→ 换写法才抓到 | ① 同偏差 #12 / #4：各 Task 独立文件不合并；② 兜底 `?? 0.7` 去掉后，`lowConfidenceThreshold` 的类型**必须**从 `number` 改 `number | undefined`（否则 `tsc -b` 编译不过）；**阈值未下发时一律不标红**（不拿猜的阈值判用户的结论）；③ **原口径会误伤** `MatchChapterTree.tsx:92` 的 `opacity: 0.55`（**`0.5` 是 `0.55` 的子串**）→ 误伤会让断言**形同虚设**（真出现硬编码 `0.5` 也照样红，但 `0.55` 平白报错）；改为**去注释 + 词边界**（`(?<![\w.])0\.[57](?![\w.])`）→ 实测 `web/src` 全部源码**零命中**（`0.55` 不误伤、注释里的 `0.70` 不算硬编码）；④ 类型是 T262 的产出；⑤ 变异写成 `?? 0` 时，「阈值 None 不标红」与「阈值 None 标红全部」**语义等价**（置信度不可能 < 0）→ 4 条全绿，**假绿**；换成 spec §6.4 点名的错误语义才被抓到——**教训：变异必须改变可观测行为，不是改个写法** |
+| **14** | **T268.1** | ① **T268 拆成三个提交**（T268.1 / T268.2 / T268.3）——原计划单 Task 8 个文件**破 R12**；② **新增字段 → 4 处 payload 装配点连带**（`new_drafts.py:141` 列表 / `impact_router.py` 的 PATCH / SKIP 两处 `NewDraftOut(...)`）；③ **AC-454 的防漂移钉子当场转红**（3 条）——模块常量改了 → 与迁移 `0041` 的逐字副本不再一致；④ **契约脚本会红**（后端加字段 → 前端接口没有）；⑤ `test_impact_api.py::test_new_drafts_list_pagination` 的**字段集断言转红**（`set(item) == {...}` 是**全等**断言） | ① **R12「单任务 ≤ 5 文件」**：T268.1 = 5（后端 4 + 新测试 1）/ T268.2 = 3（payload 装配 + 契约 + 前端类型）/ T268.3 = 1（前端 UI）——**三提交各 ≤ 5，不破 R12**（用户拍板）；② ④ ⑤ 是**新增字段的必然连带**（不是「为了让测试变绿」）：`module_name_source` 要被前端读到，**4 处装配点必须都透出**，漏一处 → 列表接口返回不了这个字段；**字段组数仍是 32**（同一对里多一个字段名，不是多一组）；③ **是本 Task 的预期结果，不是回归**——`T269`（G-2）会把「加 `module_name` 后的正文」升版迁进 `prompt_templates`，**由 T269 修这 3 条红**（这正是 `T268 → T269` 顺序不可颠倒的实证） |
