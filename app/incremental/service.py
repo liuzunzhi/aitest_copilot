@@ -2738,11 +2738,20 @@ def execute_match_run(
         # 实体名在 `extract_entities` 里**跨章去重**，所以它是唯一键。
         contexts = {entity.name: entity for entity in entities}
         # **15.5 期 T256.2**：待补全的新增类实体（**批量 1 次调用**）。
+        # **15.6 期 T268.1（F-1）**：改用 `complete_details`——
+        # 同一次调用顺带返回归属模块（`module_name`），**不增加调用次数**。
         semantic_items, semantic_index = _semantic_items(entities, run.outcomes)
-        semantic_result = match_semantic.complete_descriptions(
+        semantic_details = match_semantic.complete_details(
             provider=provider,
             items=semantic_items,
         )
+        # 实体名 → 模型给的模块名（**只有模型真给了才进这个表**）。
+        # 落草稿时按实体名回查（草稿是按结果行落的，行上带实体名）。
+        semantic_modules: dict[str, str] = {}
+        for entity_name, index in semantic_index.items():
+            detail = semantic_details.get(index)
+            if detail and detail["module_name"]:
+                semantic_modules[entity_name] = detail["module_name"]
         for outcome in run.outcomes:
             evidence = None
             if outcome.matched_target_id is not None:
@@ -2768,9 +2777,8 @@ def execute_match_run(
             ai_status = "skipped"
             if outcome.category == "new":
                 index = semantic_index.get(outcome.entity_name)
-                description = (
-                    semantic_result.get(index) if index is not None else None
-                )
+                detail = semantic_details.get(index) if index is not None else None
+                description = detail["description"] if detail else None
                 if index is None:
                     # **没进补全清单**（普通中文功能名）→ 没尝试补 → `skipped`
                     ai_status = "skipped"
@@ -2851,7 +2859,11 @@ def execute_match_run(
             session.add_all(rows)
             session.flush()
             # T237：新增类结果同事务落草稿（Tab ② 的数据来源）
-            materialize_new_drafts(session, analysis=analysis)
+            # **15.6 期 T268.1（F-1）**：把模型顺带给的**模块名**一并传下去
+            #（`module_name` 优先于匹配侧的 `target_module_name`）。
+            materialize_new_drafts(
+                session, analysis=analysis, semantic_modules=semantic_modules
+            )
 
         stats = dict(analysis.stats or {})
         stats.update(run.stats)
@@ -3301,7 +3313,12 @@ def _draft_description(row: IncrementalMatchResult) -> str | None:
     return None
 
 
-def materialize_new_drafts(session: Session, *, analysis: IncrementalAnalysis) -> int:
+def materialize_new_drafts(
+    session: Session,
+    *,
+    analysis: IncrementalAnalysis,
+    semantic_modules: dict[str, str] | None = None,
+) -> int:
     """把 `category='new'` 的匹配行落成草稿（Tab ② 的数据来源）。
 
     **何时调用**：`execute_match_run` 写完结果行之后**同事务**调用——
@@ -3310,7 +3327,12 @@ def materialize_new_drafts(session: Session, *, analysis: IncrementalAnalysis) -
     溯源继承归属分析记录的 `document_id` / `document_version_id`
     （spec §3.8.5），章节取结果行的 `root_chapter_id`；
     已经是草稿的行（`draft_id` 非空）跳过。
+
+    **15.6 期 T268.1（F-1）**：`semantic_modules` 是**实体名 → 模型给的模块名**
+    （语义补全侧顺带返回的）。取值优先级：
+    `module_name`（语义补全）> `target_module_name`（匹配侧）> `None`。
     """
+    semantic_modules = semantic_modules or {}
     rows = session.scalars(
         select(IncrementalMatchResult).where(
             IncrementalMatchResult.analysis_id == analysis.id,
@@ -3331,7 +3353,14 @@ def materialize_new_drafts(session: Session, *, analysis: IncrementalAnalysis) -
         # **为空是有意义的**：模型在基线里找不到对应模块时会**留空**，
         # 这时草稿的「所属模块」**空着交给用户填**——
         # 而不是硬凑一个不相干的旧模块。
-        module_name = (row.target_module_name or "").strip() or None
+        #
+        # **15.6 期 T268.1（F-1）**：**语义补全侧**的 `module_name` **优先**；
+        # 它为空才回落匹配侧的 `target_module_name`。
+        module_name = (
+            (semantic_modules.get(row.entity_name) or "").strip()
+            or (row.target_module_name or "").strip()
+            or None
+        )
         # **15.5 期 T256.2**：草稿的 `description` 取**语义补全结果**。
         #
         # **只在创建时写初始值**（不是每次读都覆盖）——用户编辑过草稿后，
@@ -3365,6 +3394,17 @@ def materialize_new_drafts(session: Session, *, analysis: IncrementalAnalysis) -
         # 而 `payload` 目前也不认这个字段——加参数就得动那个文件。
         # 直接赋值与「加参数」等价（同一事务内 `flush`），且不碰写路径。
         draft.source_match_result_id = row.id
+        # **15.6 期 T268.1（F-1）**：模块名的**来源标记**。
+        #
+        # **三态**（评审修订 P2-6）：`ai_suggested`（模型顺带返回了）/ `confirmed`
+        # （用户采纳时确认）/ `None`（模型没给，交给用户填）。
+        #
+        # **只写 `ai_suggested` 的那一态**——`confirmed` 由 `adopt_draft` 写
+        # （`new_drafts.py` 的 `adopt_draft` 里加一行）。
+        # **不写 `user_typed`**：草稿行本就**没有模块名编辑能力**，
+        # 「保存草稿时用户手输模块名」在当前架构里**没有落点**。
+        if semantic_modules.get(row.entity_name):
+            draft.module_name_source = "ai_suggested"
         created += 1
     session.flush()
     return created

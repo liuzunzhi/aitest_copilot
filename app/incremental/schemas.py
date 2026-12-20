@@ -491,6 +491,17 @@ class NewDraftOut(BaseModel):
     description: str | None = None
     parent_hint: str | None = None
     parent_module_name: str | None = None
+    # **15.6 期 T268.1（F-1）**：模块名的**来源标记**（三态）。
+    #
+    # | 值 | 含义 |
+    # |---|---|
+    # | `null` | 草稿创建时**没有**模块名（模型没给、用户也没选） |
+    # | `ai_suggested` | **模型顺带返回**了 `module_name`（F-1） |
+    # | `confirmed` | **用户采纳时**选了 / 输入了模块名 |
+    #
+    # **没有 `user_typed` 态**（评审修订 P2-6）：采纳时无法区分「选的」还是
+    # 「输入的」，草稿行本就**没有模块名编辑能力**。
+    module_name_source: str | None = None
     label_type: str
     confidence: float | None = None
     rationale: str | None = None

@@ -119,17 +119,25 @@ CONTEXT_PROMPT_LIMIT = 500
 # 新增一条模板要**加一个迁移**（0041），而本期任务清单里没有这一项——
 # 「改文案不用发版」的好处在这里让位给「本期范围可控」。
 # 代价登记在 tasks.md §6。
+#
+# **15.6 期 T268.1（F-1）**：输出契约**加 `module_name`**——
+# 模型在补描述时**顺带**说出这个实体的归属模块（**同一次调用，不增加调用次数**）。
+#
+# ⚠️ **这条常量与迁移 `0041` 里那份逐字副本必须一致**（AC-454 的防漂移钉子）——
+# 迁移是**历史快照**，不许 import 别的迁移（改模块常量会连带改历史迁移）。
+# → **T269** 会把「加 `module_name` 后的正文」升版迁进 `prompt_templates`。
 MATCH_SEMANTIC_SYSTEM_PROMPT = """[MATCH_SEMANTIC] 你是需求语义补全助手。给定一批新需求实体和它们的原文上下文，为每个实体补一句**业务用途**说明。
 
 要求：
 - 只描述这个实体**是干什么用的**（业务语义），不要复述原文、不要输出接口路径、不要输出字段名；
 - 每条说明**一句话**，不超过 200 字；
 - 原文里**没有**业务信息时（只有路径、只有表头、只有编号），description 留空字符串；
+- **归属模块**：能判断出这个实体属于哪个业务模块时，在 module_name 里给出模块名；**判断不出就留空**，不要硬凑；
 - 只输出 JSON 数组，不要输出任何其他内容。
 
 输出格式：
 [
-  {"index": 0, "description": "这条实体的业务用途说明"}
+  {"index": 0, "description": "这条实体的业务用途说明", "module_name": "这条实体归属的模块名"}
 ]"""
 
 
@@ -157,8 +165,10 @@ def build_semantic_prompt(items: list[SemanticItem]) -> str:
         if context:
             lines.append(f"  原文上下文：{context}")
     lines.append(
-        '## 输出要求\n只输出 JSON 数组，元素形如 {"index": 0, "description": "..."}；'
-        "index 用上面给出的编号；没有业务信息时 description 留空字符串。"
+        '## 输出要求\n只输出 JSON 数组，元素形如 '
+        '{"index": 0, "description": "...", "module_name": "..."}；'
+        "index 用上面给出的编号；没有业务信息时 description 留空字符串；"
+        "判断不出归属模块时 module_name 留空字符串。"
     )
     return "\n".join(lines)
 
@@ -266,20 +276,41 @@ def _normalize_description(value: object) -> str | None:
     return text
 
 
-def complete_descriptions(
+def _normalize_module_name(value: object) -> str | None:
+    """把模型给的**模块名**收敛成「非空字符串 / `None`」。
+
+    **15.6 期 T268.1（F-1）**：`module_name` **可缺省**——
+    模型判断不出归属模块时**留空**（不硬凑旧模块，这是 15 期 T246 的老规矩）。
+
+    - 不是字符串 → `None`（模型给了数字 / 对象 / 列表都不认）；
+    - 去空白后为空 → `None`。
+    """
+    if not isinstance(value, str):
+        return None
+    text = " ".join(value.split())
+    return text or None
+
+
+def complete_details(
     *,
     provider,
     items: list[SemanticItem],
     system_prompt: str = MATCH_SEMANTIC_SYSTEM_PROMPT,
-) -> dict[int, str | None]:
-    """批量补全语义描述（**每批 1 次调用**）。
+) -> dict[int, dict[str, str | None]]:
+    """批量补全语义描述**与归属模块**（**每批 1 次调用**）。
 
-    返回 `{index: 描述或 None}`——**键覆盖全部传入的 `items`**：
-    补全失败的条目是 `None`（调用方据此写兜底文案 + `ai_status='unavailable'`）。
+    返回 `{index: {"description": 描述或 None, "module_name": 模块名或 None}}`——
+    **键覆盖全部传入的 `items`**：补全失败的条目两个值都是 `None`
+    （调用方据此写兜底文案 + `ai_status='unavailable'`）。
 
-    **绝不抛异常**：调用失败 / 解析失败 / 输出形状不对 → 全部 `None`。
+    **15.6 期 T268.1（F-1）**：`module_name` 是**同一次调用的副产物**——
+    模型在补描述时顺带说出归属模块，**不增加调用次数**。
+
+    **绝不抛异常**：调用失败 / 解析失败 / 输出形状不对 → 全部降级。
     """
-    result: dict[int, str | None] = {item.index: None for item in items}
+    result: dict[int, dict[str, str | None]] = {
+        item.index: {"description": None, "module_name": None} for item in items
+    }
     if not items:
         return result
 
@@ -307,13 +338,37 @@ def complete_descriptions(
             continue
         if not (0 <= index < total):
             continue
-        if index not in result or result[index] is not None:
+        if index not in result or result[index]["description"] is not None:
             # 重复 index：**第一条有效值胜出**
             continue
         description = _normalize_description(entry.get("description"))
         if description is not None:
-            result[index] = description
+            result[index]["description"] = description
+        # **模块名跟着同一条取**（模型可能在同一条里给了两个字段）
+        result[index]["module_name"] = _normalize_module_name(entry.get("module_name"))
     return result
+
+
+def complete_descriptions(
+    *,
+    provider,
+    items: list[SemanticItem],
+    system_prompt: str = MATCH_SEMANTIC_SYSTEM_PROMPT,
+) -> dict[int, str | None]:
+    """批量补全语义描述（**每批 1 次调用**）。
+
+    返回 `{index: 描述或 None}`——**键覆盖全部传入的 `items`**：
+    补全失败的条目是 `None`（调用方据此写兜底文案 + `ai_status='unavailable'`）。
+
+    **15.6 期 T268.1**：本函数现在是 `complete_details` 的**薄包装**
+    （只回 `description`）——**既有 10 条纯函数用例零改动**。
+
+    **绝不抛异常**：调用失败 / 解析失败 / 输出形状不对 → 全部 `None`。
+    """
+    details = complete_details(
+        provider=provider, items=items, system_prompt=system_prompt
+    )
+    return {index: value["description"] for index, value in details.items()}
 
 
 __all__ = [
@@ -323,6 +378,7 @@ __all__ = [
     "MATCH_SEMANTIC_SYSTEM_PROMPT",
     "SemanticItem",
     "build_semantic_prompt",
+    "complete_details",
     "complete_descriptions",
     "has_usable_description",
     "should_complete",

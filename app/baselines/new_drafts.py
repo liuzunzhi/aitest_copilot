@@ -651,6 +651,18 @@ def adopt_draft(
     draft.status = "adopted"
     draft.adopted_entity_type = draft.entity_type
     draft.adopted_entity_id = entity.id
+    # **15.6 期 T268.1（F-1）**：模块名的来源标记 → `confirmed`。
+    #
+    # **只在采纳时写这一行**（P2-6 修订后的**三态**）：
+    # `null`（模型没给）→ `ai_suggested`（模型顺带给了）→ **`confirmed`**（用户采纳了）。
+    #
+    # **为什么采纳时无条件写 `confirmed`**：采纳**必然**意味着用户确认了归属模块
+    # （前端在采纳时强制选 / 输入一个模块名）——不论那个名字是 AI 推导的
+    # 还是用户自己填的，**采纳那一刻都算「用户确认了」**。
+    #
+    # **没有 `user_typed` 态**（评审修订 P2-6）：采纳时无法区分「选的」还是
+    # 「输入的」，且草稿行本就**没有模块名编辑能力**。
+    draft.module_name_source = "confirmed"
     draft.updated_at = _now()
     session.flush()
 
