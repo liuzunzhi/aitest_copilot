@@ -139,6 +139,9 @@ def list_drafts(
             "description": row.description,
             "parent_hint": row.parent_hint,
             "parent_module_name": row.parent_module_name,
+            # **15.6 期 T268.2（F-1）**：模块名的**来源标记**（三态）。
+            # **只读透出**（不写、不改）——`ai_suggested` / `confirmed` / `null`。
+            "module_name_source": row.module_name_source,
             "label_type": row.label_type,
             "confidence": row.confidence,
             "rationale": row.rationale,

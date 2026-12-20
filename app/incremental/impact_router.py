@@ -371,6 +371,8 @@ def update_new_draft(
         description=draft.description,
         parent_hint=draft.parent_hint,
         parent_module_name=draft.parent_module_name,
+        # **15.6 期 T268.2（F-1）**：模块名的**来源标记**（三态）。
+        module_name_source=draft.module_name_source,
         label_type=draft.label_type,
         confidence=float(draft.confidence) if draft.confidence is not None else None,
         rationale=draft.rationale,
@@ -451,6 +453,8 @@ def skip_new_draft(
         description=draft.description,
         parent_hint=draft.parent_hint,
         parent_module_name=draft.parent_module_name,
+        # **15.6 期 T268.2（F-1）**：模块名的**来源标记**（三态）。
+        module_name_source=draft.module_name_source,
         label_type=draft.label_type,
         confidence=float(draft.confidence) if draft.confidence is not None else None,
         rationale=draft.rationale,

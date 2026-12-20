@@ -1893,6 +1893,19 @@ export interface NewDraft {
    * 这时「所属模块」**留空交给用户填**（而不是硬凑一个旧模块）。
    */
   parent_module_name: string | null
+  /**
+   * 归属模块名的**来源标记**（15.6 期 T268.2 · F-1）。
+   *
+   * | 值 | 含义 |
+   * |---|---|
+   * | `null` | 草稿创建时**没有**模块名（模型没给、用户也没选） |
+   * | `ai_suggested` | **模型顺带返回**了模块名（AI 推导） |
+   * | `confirmed` | **用户采纳时**选了 / 输入了模块名 |
+   *
+   * **没有 `user_typed`**（评审修订 P2-6）：采纳时无法区分「选的」还是
+   * 「输入的」，草稿行本就**没有模块名编辑能力**。
+   */
+  module_name_source: 'ai_suggested' | 'confirmed' | null
   label_type: string
   confidence: number | null
   rationale: string | null

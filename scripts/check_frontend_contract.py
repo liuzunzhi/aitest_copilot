@@ -134,6 +134,8 @@ PAIRS = [
         "parent_hint",
         # 15 期 T246：功能草稿的归属模块名（可为空 = 留给用户填）
         "parent_module_name",
+        # 15.6 期 T268.2（F-1）：模块名的**来源标记**（三态）
+        "module_name_source",
         "label_type",
         "confidence",
         "rationale",

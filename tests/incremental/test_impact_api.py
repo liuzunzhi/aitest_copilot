@@ -506,6 +506,8 @@ def test_new_drafts_list_pagination(client: TestClient, db: Session):
         "parent_hint",
         # 15 期 T246：功能草稿的归属模块名（可为空 = 留给用户填）
         "parent_module_name",
+        # 15.6 期 T268.2（F-1）：模块名的**来源标记**（三态）
+        "module_name_source",
         "label_type",
         "confidence",
         "rationale",
@@ -526,6 +528,85 @@ def test_new_drafts_list_pagination(client: TestClient, db: Session):
         headers=headers,
     ).json()
     assert pending["total"] == 3
+
+
+def test_module_name_source_passthrough_on_all_draft_endpoints(
+    client: TestClient, db: Session
+):
+    """**15.6 期 T268.2（F-1）**：`module_name_source` 在**三个响应口径**都透出**真值**。
+
+    **为什么要钉值而不只是钉字段集**：字段集断言只验「键在不在」，
+    装配点写成 `module_name_source=None` 也能过——**值没透出**前端照样读不到。
+    → 三条路径（**列表 / PATCH / SKIP**）**逐条**断言真值。
+
+    **三处装配点**（漏一处 → 那个口径读不到）：
+    | 路径 | 装配点 |
+    |---|---|
+    | 列表 | `new_drafts.py:141` 的 `list_drafts` items |
+    | PATCH | `impact_router.py` 的 `update_new_draft` |
+    | SKIP | `impact_router.py` 的 `skip_new_draft` |
+    """
+    chain = _chain(db)
+    analysis = _analysis(db, chain)
+    headers = H.login(client, chain["admin"])
+
+    draft = _draft(
+        db,
+        analysis,
+        chain,
+        name="AI 推导的草稿",
+        module_name_source="ai_suggested",
+    )
+    db.commit()
+
+    # ---- ① 列表 ----
+    listed = client.get(
+        f"{_url(chain, analysis)}/new-drafts",
+        params={"status": "pending"},
+        headers=headers,
+    ).json()
+    item = next(row for row in listed["items"] if row["id"] == draft.id)
+    assert item["module_name_source"] == "ai_suggested"
+
+    # ---- ② PATCH（编辑）----
+    base = H.BASE.format(project_id=chain["project"].id)
+    patched = client.patch(
+        f"{base}/new-drafts/{draft.id}",
+        json={"name": "AI 推导的草稿（改名）"},
+        headers=headers,
+    ).json()
+    assert patched["module_name_source"] == "ai_suggested"
+
+    # ---- ③ SKIP（丢弃）----
+    skipped = client.post(
+        f"{base}/new-drafts/{draft.id}/skip",
+        headers=headers,
+    ).json()
+    assert skipped["module_name_source"] == "ai_suggested"
+
+
+def test_module_name_source_is_null_for_drafts_without_module(
+    client: TestClient, db: Session
+):
+    """**15.6 期 T268.2（F-1）**：没有模块名的草稿 → `module_name_source` 是 **`null`**。
+
+    **不是** `'ai_suggested'`——「模型没推导」与「模型推导了」是两回事。
+    """
+    chain = _chain(db)
+    analysis = _analysis(db, chain)
+    headers = H.login(client, chain["admin"])
+
+    draft = _draft(db, analysis, chain, name="没有模块名的草稿")
+    db.commit()
+
+    listed = client.get(
+        f"{_url(chain, analysis)}/new-drafts",
+        params={"status": "pending"},
+        headers=headers,
+    ).json()
+    item = next(row for row in listed["items"] if row["id"] == draft.id)
+    assert item["module_name_source"] is None
+    assert item["parent_module_name"] is None
 
 
 def test_update_draft_only_changes_given_fields(client: TestClient, db: Session):
