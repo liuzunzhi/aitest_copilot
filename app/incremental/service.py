@@ -2741,9 +2741,15 @@ def execute_match_run(
         # **15.6 期 T268.1（F-1）**：改用 `complete_details`——
         # 同一次调用顺带返回归属模块（`module_name`），**不增加调用次数**。
         semantic_items, semantic_index = _semantic_items(entities, run.outcomes)
+        # **15.6 期 T269（G-2）**：语义补全的 Prompt **从模板表读**——
+        # 管理员改了库里的正文 → **改表即生效**（AC-453，**不发版**）。
+        #
+        # **模板缺失 / 停用 → 回落模块常量 + warning，不抛**（降级不拖垮整轮）。
+        semantic_prompt = match_semantic.load_semantic_template(session)
         semantic_details = match_semantic.complete_details(
             provider=provider,
             items=semantic_items,
+            system_prompt=semantic_prompt,
         )
         # 实体名 → 模型给的模块名（**只有模型真给了才进这个表**）。
         # 落草稿时按实体名回查（草稿是按结果行落的，行上带实体名）。

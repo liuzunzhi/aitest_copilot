@@ -41,7 +41,7 @@ from app.incremental.match_semantic import (
     complete_descriptions,
 )
 from app.models.baseline_new_drafts import BaselineNewDraft
-from app.models.incremental import IncrementalMatchResult
+from app.models.incremental import IncrementalMatchResult, PromptTemplate
 from app.models.user import User
 from tests.incremental import helpers as H
 from tests.incremental.test_match_api import (
@@ -174,6 +174,222 @@ def test_complete_details_empty_items_does_not_call():
 
     assert result == {}
     assert provider.calls == []
+
+
+# ---------------------------------------------------------------- G-2：模板进表（T269）
+
+
+def _semantic_template_row(db: Session):
+    """库里那条语义补全模板（**按名字取**——名字是稳定契约）。"""
+    from app.incremental.match_semantic import SEMANTIC_TEMPLATE_NAME
+
+    row = db.scalar(
+        select(PromptTemplate).where(PromptTemplate.name == SEMANTIC_TEMPLATE_NAME)
+    )
+    assert row is not None, "迁移 0041 应播种这条模板"
+    return row
+
+
+def test_ac_453_template_body_is_read_from_db(db: Session):
+    """**AC-453**：读侧取的是**库里模板的正文**（不是模块常量）。
+
+    **这条是 G-2 的核心**：正文从**代码常量**搬进了**模板表**——
+    读侧必须真的从库里读，否则「改表即生效」就是空话。
+    """
+    from app.incremental.match_semantic import (
+        MATCH_SEMANTIC_SYSTEM_PROMPT,
+        load_semantic_template,
+    )
+
+    template = _semantic_template_row(db)
+
+    assert load_semantic_template(db) == template.system_prompt
+    # **库里正文与模块常量逐字一致**（AC-454 的防漂移钉子）——
+    # T269 把「加 `module_name` 后的正文」迁进了表，两处必须一致。
+    assert template.system_prompt == MATCH_SEMANTIC_SYSTEM_PROMPT
+    # **前缀一字不动**（Mock 按 `startswith` 分流）
+    assert template.system_prompt.startswith("[MATCH_SEMANTIC]")
+
+
+def test_ac_453_modified_template_takes_effect_without_release(
+    client: TestClient, db: Session
+):
+    """**AC-453 核心**：改了库里的正文 → 跑匹配 → **补全用的是改后的**（不发版）。
+
+    **怎么验「用的是改后的」**：把模板正文**改成一个带自定义标记的版本**
+    → 跑匹配 → 断言**模型收到的 system prompt 里含那个标记**。
+
+    **为什么标记要看 system 而不是看结果**：Mock 按 `startswith` 分流，
+    改前缀会破坏分流 → **标记放在**首行**之后**（正文里加一行说明）。
+    """
+    from app.incremental import match_semantic
+
+    template = _semantic_template_row(db)
+    original = template.system_prompt
+    marker = "【本次由管理员改过的 Prompt】"
+    template.system_prompt = original.replace(
+        "要求：", f"{marker}\n要求：", 1
+    )
+    db.flush()
+    db.commit()
+
+    try:
+        chain, analysis_id = _interface_path_chain(client, db)
+        _baseline_function(db, chain)
+
+        _summary, provider, _analysis, _m = _run(
+            db, chain, analysis_id, queue=_match_queue("分享模块")
+        )
+
+        # **模型收到的 system prompt 含管理员改的那个标记**
+        semantic_calls = [
+            call
+            for call in provider.calls
+            if call.system.startswith("[MATCH_SEMANTIC]")
+        ]
+        assert semantic_calls, "没调到语义补全"
+        assert marker in semantic_calls[0].system, (
+            f"补全用的不是改后的 Prompt：{semantic_calls[0].system[:120]!r}"
+        )
+        # **模块常量没被动**（改表不改代码）
+        assert marker not in match_semantic.MATCH_SEMANTIC_SYSTEM_PROMPT
+        print("[断言] AC-453：改表即生效（模型收到的是改后的 Prompt）")
+    finally:
+        # **还原**（库里是**共享的**测试数据，不还原会污染后面的用例）
+        template.system_prompt = original
+        db.flush()
+        db.commit()
+
+
+def test_ac_453_missing_template_falls_back_to_constant(db: Session):
+    """**模板缺失 → 回落模块常量 + 不抛**（降级不拖垮整轮）。
+
+    **怎么制造「缺失」**：把模板行的 `status` 改成 `disabled`——
+    `load_semantic_template` 只取 `active` 的 → **读不到**（等价于缺失）。
+    """
+    from app.incremental.match_semantic import (
+        MATCH_SEMANTIC_SYSTEM_PROMPT,
+        load_semantic_template,
+    )
+
+    template = _semantic_template_row(db)
+    original_status = template.status
+    template.status = "disabled"
+    db.flush()
+
+    try:
+        # **不抛异常** + **回落模块常量**
+        assert load_semantic_template(db) == MATCH_SEMANTIC_SYSTEM_PROMPT
+        print("[断言] 模板停用 → 回落模块常量（不抛）")
+    finally:
+        template.status = original_status
+        db.flush()
+        db.commit()
+
+
+def test_ac_453_disabled_template_falls_back_to_constant(db: Session):
+    """**模板停用 → 回落模块常量 + 不抛**（`downgrade` 就是这么停用的）。"""
+    from app.incremental.match_semantic import (
+        MATCH_SEMANTIC_SYSTEM_PROMPT,
+        load_semantic_template,
+    )
+
+    template = _semantic_template_row(db)
+    original_status = template.status
+    template.status = "disabled"
+    db.flush()
+    db.commit()
+
+    try:
+        assert load_semantic_template(db) == MATCH_SEMANTIC_SYSTEM_PROMPT
+    finally:
+        template.status = original_status
+        db.flush()
+        db.commit()
+
+
+def test_ac_453_match_run_survives_missing_template(
+    client: TestClient, db: Session
+):
+    """**模板停用时，整轮匹配照常跑完**（不 500、结果行照落）。
+
+    **为什么必须单独钉**：降级路径的**真正风险**不是「读模板」那一步抛不抛，
+    而是**整轮匹配会不会挂**——语义补全是匹配的一环，
+    它降级不该拖垮整轮（spec D7「补全失败绝不阻断匹配」）。
+    """
+    template = _semantic_template_row(db)
+    original_status = template.status
+    template.status = "disabled"
+    db.flush()
+    db.commit()
+
+    try:
+        chain, analysis_id = _interface_path_chain(client, db)
+        _baseline_function(db, chain)
+
+        summary, provider, _analysis, _m = _run(
+            db, chain, analysis_id, queue=_match_queue()
+        )
+
+        # **结果行照落**
+        assert summary.result_count > 0
+        rows = db.scalars(
+            select(IncrementalMatchResult).where(
+                IncrementalMatchResult.analysis_id == analysis_id,
+                IncrementalMatchResult.category == "new",
+            )
+        ).all()
+        assert rows
+        # **调用次数不变**（匹配 1 次 + 补全 1 次 = 2 次）
+        assert len(provider.calls) == 2
+        print("[断言] 模板停用 → 整轮匹配照常跑完（结果行照落 + 调用次数不变）")
+    finally:
+        template.status = original_status
+        db.flush()
+        db.commit()
+
+
+def test_load_semantic_template_reads_the_single_row(db: Session):
+    """**同名只有一行**（唯一键保证）+ **改那一行的正文 → 读侧立刻读到改后的**。
+
+    **为什么是这条而不是「取版本号最高」**：
+    `prompt_templates` 的唯一键 `uk_ptemplates_type_name` = `(task_type, name)`
+    → **同名只可能有一行**；`version_no` 的真实语义是**就地自增**
+    （`template_service.update_template` 改正文时 `version_no += 1`，
+    **不新增行**）——**「同名多版」在当前表结构下不存在**。
+
+    → **「改表即生效」的真正含义**：管理员在系统设置里改正文
+    → **那一行的 `system_prompt` 变了** → 读侧**立刻读到改后的**。
+    """
+    from app.incremental.match_semantic import (
+        SEMANTIC_TEMPLATE_NAME,
+        load_semantic_template,
+    )
+
+    rows = list(
+        db.scalars(
+            select(PromptTemplate).where(
+                PromptTemplate.name == SEMANTIC_TEMPLATE_NAME
+            )
+        ).all()
+    )
+    # **同名只有一行**（唯一键 `(task_type, name)` 钉着）
+    assert len(rows) == 1, f"同名模板应只有 1 行，实际 {len(rows)} 行"
+    row = rows[0]
+
+    original = row.system_prompt
+    marker = "【读侧立刻读到的新正文】"
+    row.system_prompt = original + marker
+    db.flush()
+
+    try:
+        loaded = load_semantic_template(db)
+        assert loaded.endswith(marker), f"读侧没读到改后的正文：{loaded[-40:]!r}"
+        print("[断言] 同名只有一行 + 改那一行 → 读侧立刻读到改后的")
+    finally:
+        row.system_prompt = original
+        db.flush()
+        db.commit()
 
 
 # ---------------------------------------------------------------- 落库（AC-450）

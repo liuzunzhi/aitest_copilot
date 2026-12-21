@@ -51,6 +51,7 @@ from dataclasses import dataclass
 
 from app.llm.json_utils import strip_code_fence, strip_think_block
 from app.llm.schemas import LLMRequest
+from app.models.incremental import PromptTemplate
 
 logger = logging.getLogger(__name__)
 
@@ -139,6 +140,52 @@ MATCH_SEMANTIC_SYSTEM_PROMPT = """[MATCH_SEMANTIC] 你是需求语义补全助�
 [
   {"index": 0, "description": "这条实体的业务用途说明", "module_name": "这条实体归属的模块名"}
 ]"""
+
+
+# 语义补全模板的**名字**（与迁移 `0041` 播种的一致）。
+#
+# **按名字取，不按 id**（与 `_load_match_template` 同款）：模板 id 是自增的，
+# 迁移播种顺序一变就错；**名字是稳定契约**。
+SEMANTIC_TEMPLATE_NAME = "增量分析·语义补全·防呆"
+
+
+def load_semantic_template(session) -> str:
+    """读**语义补全的 System Prompt**（G-2 · 15.6 期 T269）。
+
+    **读侧口径**（与 `service._load_match_template` 同款）：
+    `task_type='incremental'` + `name='增量分析·语义补全·防呆'` + `status='active'`。
+
+    **缺失 / 停用 → 回落模块常量 + 记 warning，**绝不抛异常****——
+    与 `load_diffusion_config` / `load_upstream_config` 同一约定：
+    **Prompt 是「锦上添花」，不是「业务必需」**——
+    补全失败本来就该**降级成兜底文案**（`ai_status='unavailable'`），
+    **不能因为模板查不到就让整轮匹配 500**。
+
+    **同名只有一行**：唯一键 `uk_ptemplates_type_name` = `(task_type, name)`
+    → **同名不可能有多行**；`version_no` 的真实语义是**就地自增**
+    （`template_service.update_template` 改正文时 `version_no += 1`，**不新增行**）。
+
+    → **排序（`version_no` 降序）只是无害的兜底**：
+    万一将来表结构放开了这个约束，它保证**读到的是最新改过的那条**。
+    """
+    from sqlalchemy import select
+
+    row = session.scalar(
+        select(PromptTemplate)
+        .where(
+            PromptTemplate.task_type == "incremental",
+            PromptTemplate.name == SEMANTIC_TEMPLATE_NAME,
+            PromptTemplate.status == "active",
+        )
+        .order_by(PromptTemplate.version_no.desc(), PromptTemplate.id.desc())
+    )
+    if row is None:
+        logger.warning(
+            "语义补全模板不存在或已停用（%s）—— 回落模块常量",
+            SEMANTIC_TEMPLATE_NAME,
+        )
+        return MATCH_SEMANTIC_SYSTEM_PROMPT
+    return row.system_prompt
 
 
 @dataclass(frozen=True)
@@ -295,7 +342,7 @@ def complete_details(
     *,
     provider,
     items: list[SemanticItem],
-    system_prompt: str = MATCH_SEMANTIC_SYSTEM_PROMPT,
+    system_prompt: str | None = None,
 ) -> dict[int, dict[str, str | None]]:
     """批量补全语义描述**与归属模块**（**每批 1 次调用**）。
 
@@ -307,6 +354,13 @@ def complete_details(
     模型在补描述时顺带说出归属模块，**不增加调用次数**。
 
     **绝不抛异常**：调用失败 / 解析失败 / 输出形状不对 → 全部降级。
+
+    **15.6 期 T269（G-2）**：`system_prompt` 默认 **`None`** →
+    **回落模块常量**（本函数是**纯函数**，不连库）。
+    **生产路径**（读库里的模板正文）由 `service.execute_match_run` 用
+    `load_semantic_template(session)` 显式取好再传进来——
+    **这样既有 10 条纯函数用例零改动**（R19），
+    而**改表即生效**（AC-453）走的是生产路径。
     """
     result: dict[int, dict[str, str | None]] = {
         item.index: {"description": None, "module_name": None} for item in items
@@ -314,10 +368,13 @@ def complete_details(
     if not items:
         return result
 
+    effective_prompt = (
+        MATCH_SEMANTIC_SYSTEM_PROMPT if system_prompt is None else system_prompt
+    )
     prompt = build_semantic_prompt(items)
     try:
         response = provider.chat(
-            LLMRequest(system=system_prompt, user=prompt)
+            LLMRequest(system=effective_prompt, user=prompt)
         )
     except Exception as exc:  # noqa: BLE001 - 补全失败不拖垮整轮
         logger.warning("语义补全调用失败（全部降级为兜底文案）：%s", exc)
@@ -353,7 +410,7 @@ def complete_descriptions(
     *,
     provider,
     items: list[SemanticItem],
-    system_prompt: str = MATCH_SEMANTIC_SYSTEM_PROMPT,
+    system_prompt: str | None = None,
 ) -> dict[int, str | None]:
     """批量补全语义描述（**每批 1 次调用**）。
 
@@ -376,11 +433,13 @@ __all__ = [
     "FALLBACK_DESCRIPTION",
     "MATCH_SEMANTIC_PREFIX",
     "MATCH_SEMANTIC_SYSTEM_PROMPT",
+    "SEMANTIC_TEMPLATE_NAME",
     "SemanticItem",
     "build_semantic_prompt",
     "complete_details",
     "complete_descriptions",
     "has_usable_description",
+    "load_semantic_template",
     "should_complete",
     "table_row_description",
 ]
