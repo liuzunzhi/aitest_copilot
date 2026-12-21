@@ -638,6 +638,12 @@ def test_ac_319_edit_then_adopt_draft_ui(
         "采纳并写入基线 (1)"
     )
     admin_page.get_by_test_id("match-adopt-btn").click()
+    # **15.6 期 T268.3.2 · D15**：采纳**强制确认弹窗**——
+    # 点按钮**先开弹窗**（不直接采纳）→ 要在弹窗里点【确认采纳】。
+    expect(admin_page.get_by_test_id("match-draft-adopt-modal")).to_be_visible(
+        timeout=30_000
+    )
+    admin_page.get_by_test_id("match-draft-adopt-confirm").click()
     expect(admin_page.locator(".ant-message")).to_contain_text("已采纳并写入基线 1 条")
 
     assert function_source_method(project_id, "退款审核V2") == "incremental_new"

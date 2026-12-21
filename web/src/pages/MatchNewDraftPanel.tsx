@@ -22,6 +22,8 @@ import {
 } from '../api'
 import type { BaselineModule, NewDraft } from '../api'
 import { errorMessage } from '../api/client'
+import MatchDraftAdoptModal from './MatchDraftAdoptModal'
+import type { AdoptFormValue, ParentChoice } from './MatchDraftAdoptModal'
 import MatchDraftDetailDrawer from './MatchDraftDetailDrawer'
 
 interface Props {
@@ -39,23 +41,6 @@ interface EditingState {
   name: string
   description: string
   sourceChapterId: number | null
-}
-
-/**
- * 一条草稿的「所属模块」选择（15 期 T246）。
- *
- * **两种形态**：
- * - `moduleId` 有值 → 选了基线里**已有的模块**（传 id）；
- * - `moduleName` 有值、`moduleId` 为空 → 用户**敲了一个模块名**
- *   （可能是全新的，也可能与已有模块同名——**同名时后端会复用**）。
- *
- * **为什么不用一个联合类型**：antd `Select` 的 `value` 要么是
- * 「选项的 value」要么是字符串，两种语义混在一个 state 里
- * 会分不清「这是 id 还是名字」。拆成两个字段就没有歧义。
- */
-interface ParentChoice {
-  moduleId?: number
-  moduleName?: string
 }
 
 const ENTITY_TYPE_LABEL: Record<string, string> = {
@@ -107,6 +92,14 @@ export default function MatchNewDraftPanel({
   const [skippingId, setSkippingId] = useState<number | null>(null)
   /** 草稿 id → 采纳时挂的父级（模块 / 功能）。 */
   const [parents, setParents] = useState<Record<number, ParentChoice>>({})
+  /**
+   * **待采纳的草稿**（打开采纳弹窗时的快照）。
+   *
+   * **为什么存快照而不是每次从 `drafts` 现取**：弹窗里用户可能**改值**，
+   * 列表若在弹窗打开期间被刷新（reloadToken 变化）→ 现取会拿到**不同的行**
+   * → 弹窗里的编辑对象与最终采纳的对象**对不上**。
+   */
+  const [adoptTargets, setAdoptTargets] = useState<NewDraft[]>([])
   /** 递增触发重拉（保存 / 采纳后刷新列表，**不刷新页面**）。 */
   const [reloadToken, setReloadToken] = useState(0)
   /**
@@ -236,44 +229,58 @@ export default function MatchNewDraftPanel({
     }
   }
 
-  async function adoptSelected() {
+  /**
+   * 点【采纳并写入基线】→ **先开弹窗**（15.6 期 T268.3.2 · D15）。
+   *
+   * **为什么不再直接采纳**：D15 要求「**采纳弹窗内可改三个字段**」——
+   * AI 推的**默认值**（名字 / 描述 / 归属模块）**大概率对、细节可能不对**。
+   * 直接采纳 = 用户**没机会调整**。
+   *
+   * **「未选所属模块」不在这里拦**：弹窗里**有下拉框**，
+   * 用户可以在弹窗里选 / 改（弹窗默认值已预填 AI 推导的那个）。
+   */
+  function openAdoptModal() {
     const items = drafts.filter((draft) => selectedIds.includes(draft.id))
     if (!items.length) {
       message.warning('请先勾选要采纳的草稿')
       return
     }
-    const missing = items.filter((draft) => {
-      if (draft.entity_type !== 'function') return false
-      const choice = parents[draft.id]
-      return !choice?.moduleId && !choice?.moduleName
-    })
-    if (missing.length) {
-      message.warning(
-        `有 ${missing.length} 条功能草稿未选择「所属模块」（可从下拉选，也可直接输入新模块名）`,
-      )
-      return
-    }
+    setAdoptTargets(items)
+  }
+
+  /**
+   * 弹窗点【确认采纳】→ 逐条调采纳端点。
+   *
+   * **覆盖参数**（`name` / `description`）：弹窗里**没改**的字段传的就是
+   * **草稿行的原值**（默认值）→ 后端拿它当覆盖值，落库结果与「不覆盖」逐字相同。
+   * **清空描述** → 传空串 → 后端按「不覆盖」处理（plan §2.7.2 的覆盖语义表）。
+   */
+  async function confirmAdopt(values: AdoptFormValue[]) {
     setAdopting(true)
     let succeeded = 0
     const failures: string[] = []
-    for (const draft of items) {
-      const choice = parents[draft.id]
+    for (const item of values) {
+      const draft = adoptTargets.find((row) => row.id === item.draftId)
       try {
-        await adoptNewDraft(projectId, draft.id, {
+        await adoptNewDraft(projectId, item.draftId, {
           // **两种形态都给**：后端 `parent_id` 优先，
           // 没有 id 时才用 `parent_module_name`（同名复用 / 不存在则自动新建）。
-          parent_id: choice?.moduleId ?? null,
-          parent_module_name: choice?.moduleName ?? null,
+          parent_id: item.moduleId ?? null,
+          parent_module_name: item.moduleName ?? null,
+          // **人工调整**（D15）：改过的值覆盖，没改的传草稿原值。
+          name: item.name,
+          description: item.description,
         })
         succeeded += 1
       } catch (error) {
-        failures.push(`${draft.name}：${errorMessage(error)}`)
+        failures.push(`${draft?.name ?? item.draftId}：${errorMessage(error)}`)
       }
     }
     setAdopting(false)
     if (succeeded) message.success(`已采纳并写入基线 ${succeeded} 条`)
     if (failures.length) message.error(failures[0])
     setSelectedIds([])
+    setAdoptTargets([])
     refresh()
   }
 
@@ -550,7 +557,7 @@ export default function MatchNewDraftPanel({
           type="primary"
           loading={adopting}
           disabled={!canWrite || !selectedIds.length}
-          onClick={adoptSelected}
+          onClick={openAdoptModal}
           data-testid="match-adopt-btn"
         >
           采纳并写入基线 ({selectedIds.length})
@@ -571,6 +578,23 @@ export default function MatchNewDraftPanel({
        * 抽屉里的 `detail` 状态自然清空——**不会把上一条的上下文
        * 显示成这一条的**（那种「串味」比空白更糟）。
        */}
+      {/*
+       * **采纳弹窗**（15.6 期 T268.3.2 · D15「人工调整」· AC-458）。
+       *
+       * **强制确认**：采纳是**不可逆**的写操作（草稿变 `adopted`、
+       * 实体建出来、标签写下去）——没有确认等于没有后悔药（D10）。
+       *
+       * **弹窗里的三个字段都可改**：实体名 / 实体描述 / 所属模块。
+       */}
+      <MatchDraftAdoptModal
+        open={adoptTargets.length > 0}
+        drafts={adoptTargets}
+        modules={modules}
+        parents={parents}
+        onCancel={() => setAdoptTargets([])}
+        onConfirm={confirmAdopt}
+      />
+
       <MatchDraftDetailDrawer
         key={detailDraft?.id ?? 'none'}
         open={detailDraft != null}

@@ -848,6 +848,45 @@ def count_label_mappings(analysis_id: int) -> int:
         session.close()
 
 
+def adopt_audit(project_id: int, draft_id: int) -> dict | None:
+    """取一条草稿的**采纳审计行**（`action='baseline.new_draft.adopt'`）。
+
+    **为什么直连库**：`audit_logs` **没有读端点**（只写不读）——
+    要断言「审计里记了『草稿行名 → 实体名』/『模块名 A → B』」
+    只能查库（与 `count_labels` / `function_source_method` 同款口径）。
+
+    **返回**：`{before_data, after_data, action, created_at}`；
+    找不到返回 `None`（调用方自己断言「必须有」）。
+    """
+    import json
+
+    session = _session()
+    try:
+        row = session.execute(
+            text(
+                "SELECT action, before_data, after_data, created_at FROM audit_logs "
+                "WHERE project_id = :pid AND action = 'baseline.new_draft.adopt' "
+                "AND target_id = :tid ORDER BY id DESC LIMIT 1"
+            ),
+            {"pid": project_id, "tid": str(draft_id)},
+        ).first()
+        if row is None:
+            return None
+        before, after = row[1], row[2]
+        if isinstance(before, str):
+            before = json.loads(before)
+        if isinstance(after, str):
+            after = json.loads(after)
+        return {
+            "action": row[0],
+            "before_data": before or {},
+            "after_data": after or {},
+            "created_at": row[3],
+        }
+    finally:
+        session.close()
+
+
 def label_source_analysis(label_id: int) -> dict:
     """查一条基线标签的状态与来源分析（AC-323 的间接溯源证据）。"""
     session = _session()

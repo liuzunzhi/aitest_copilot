@@ -350,6 +350,12 @@ def test_match_solidify_adopt_new_entity_ui(
     shot(wide_admin_page, "t242-adopt-before")
 
     adopt.click()
+    # **15.6 期 T268.3.2 · D15**：采纳**强制确认弹窗**——
+    # 点按钮**先开弹窗**（不直接采纳）→ 要在弹窗里点【确认采纳】。
+    expect(wide_admin_page.get_by_test_id("match-draft-adopt-modal")).to_be_visible(
+        timeout=30_000
+    )
+    wide_admin_page.get_by_test_id("match-draft-adopt-confirm").click()
     expect(wide_admin_page.locator(".ant-message")).to_contain_text(
         "已采纳并写入基线 1 条", timeout=60_000
     )

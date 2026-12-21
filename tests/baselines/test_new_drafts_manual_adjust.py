@@ -376,6 +376,79 @@ def test_ac_458_audit_records_same_name_when_not_overridden(db: Session):
     assert after.get("draft_name") == "退款审核"
 
 
+# ---------------------------------------------------------------- 审计记「模块名 A → B」
+
+
+def test_ac_458_audit_records_module_name_difference(db: Session):
+    """**审计要记「草稿行的模块名 → 实际落库的模块名」**（T268.3.2）。
+
+    **为什么这条必须有**：用户在采纳弹窗里改了归属模块
+    （AI 推的模块名不一定对）→ 这是「**归属关系**」的变更 →
+    审计里必须看得出「模块名从 A 变成了 B」。
+
+    **光记实体名不够**：实体名改了、模块名没改是一回事；
+    模块名改了、实体名没改是**另一回事**——后者改的是**归属关系**。
+    """
+    user = _user(db)
+    project = _project(db)
+    analysis = _analysis(db, project, user)
+    # **草稿行的模块名 = AI 推的「支付模块」**
+    draft = _draft(db, analysis, name="退款审核", parent_module_name="支付模块")
+    db.commit()
+
+    # **采纳时改成「结算模块」（不存在 → 自动新建）**
+    _adopt(
+        db,
+        draft,
+        user,
+        parent_module_name="结算模块",
+    )
+    db.commit()
+
+    from app.models.system import AuditLog
+
+    audit = db.scalar(
+        select(AuditLog).where(
+            AuditLog.action == "baseline.new_draft.adopt",
+            AuditLog.target_id == draft.id,
+        )
+    )
+    assert audit is not None
+    after = audit.after_data or {}
+    # **草稿行的是「模型当时推的」**
+    assert after.get("draft_module_name") == "支付模块"
+    # **实际落库的是「最终归属的」**
+    assert after.get("parent_module_name") == "结算模块"
+    # **改了 → 两值不等**（审计里看得出差异）
+    assert after.get("parent_module_name") != after.get("draft_module_name")
+
+
+def test_ac_458_audit_records_same_module_name_when_unchanged(db: Session):
+    """**模块名没改**时两个值相同（审计里也在，但不构成差异）。"""
+    user = _user(db)
+    project = _project(db)
+    analysis = _analysis(db, project, user)
+    module = _module(db, project, user, name="支付模块")
+    draft = _draft(db, analysis, name="退款审核", parent_module_name="支付模块")
+    db.commit()
+
+    _adopt(db, draft, user, parent_id=module.id)
+    db.commit()
+
+    from app.models.system import AuditLog
+
+    audit = db.scalar(
+        select(AuditLog).where(
+            AuditLog.action == "baseline.new_draft.adopt",
+            AuditLog.target_id == draft.id,
+        )
+    )
+    assert audit is not None
+    after = audit.after_data or {}
+    assert after.get("draft_module_name") == "支付模块"
+    assert after.get("parent_module_name") == "支付模块"
+
+
 # ---------------------------------------------------------------- 新建模块路径（15 期 T246）
 
 

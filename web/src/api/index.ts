@@ -2075,6 +2075,18 @@ export async function adoptNewDraft(
   body: {
     parent_id?: number | null
     parent_module_name?: string | null
+    /**
+     * **人工调整（15.6 期 T268.3.2 · D15）**：覆盖「实体名」与「实体描述」。
+     *
+     * **语义**（plan §2.7.2 的覆盖语义表）：
+     * - `null` / `undefined` / `''` → **不覆盖**（沿用草稿行的值）；
+     * - 非空字符串 → **覆盖**。
+     *
+     * **为什么空串也是「不覆盖」**：用户在弹窗里**清空**输入框就是传空串——
+     * 若当「覆盖成空」，建出来的实体名会是**空的**（静默的数据损坏）。
+     */
+    name?: string | null
+    description?: string | null
   },
 ): Promise<{
   id: number

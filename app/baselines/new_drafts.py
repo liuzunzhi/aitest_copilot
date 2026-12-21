@@ -290,6 +290,22 @@ def skip_draft(
     return draft
 
 
+def _module_name_of(session: Session, entity: object) -> str | None:
+    """实体最终落库的**模块名**（只有**直接挂在模块下**的功能有）。
+
+    **为什么要在审计里记它**：用户在采纳弹窗里可能改了归属模块
+    （AI 推的模块名不一定对）——「归属关系被改过」这件事必须留痕。
+
+    **功能点**的父级是**功能**、功能的父级是**模块**——
+    功能点与流程场景都**没有模块行** → 返回 `None`。
+    """
+    module_id = getattr(entity, "module_id", None)
+    if module_id is None:
+        return None
+    module = session.get(BaselineModule, module_id)
+    return module.name if module is not None else None
+
+
 # ---------------------------------------------------------------- 采纳进基线
 
 
@@ -752,6 +768,14 @@ def adopt_draft(
             # 「这个功能为什么叫这个名字」。
             "draft_name": draft.name,
             "entity_name": getattr(entity, "name", None),
+            # **15.6 期 T268.3.2**：**记「草稿行的模块名 → 实际落库的模块名」**
+            # ——用户在采纳弹窗里可能改了归属模块（AI 推的模块名不一定对），
+            # 这一改是「**归属关系**」的变更 → **审计里必须看得出**。
+            #
+            # **两个值都记**：草稿行的是「模型当时推的」（审计痕迹），
+            # 实际的是「最终落库的」。
+            "draft_module_name": draft.parent_module_name,
+            "parent_module_name": _module_name_of(session, entity),
             # 15 期 T246：**新建模块这件事要留痕**——
             # 采纳一条草稿顺带建了个模块，审计里必须看得到，
             # 否则「基线里怎么多了个模块」没人说得清。
