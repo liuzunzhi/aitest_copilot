@@ -35,39 +35,85 @@
 - [x] 13.5-impact-analysis-ux (变更波及分析的 UI 与体验优化) —— **已收官**（2026-12-06，T204 ~ T211 全部完成：T204 后端只读联表补 `rationale` + `baseline_content`（零迁移）、T205 章节聚合索引纯函数 + 41 条 node 直跑校验、T206 带标签的章节树、T207 标签墙可点选筛选 + 树/表双向联动 + 409 Tooltip、T208 链路紧凑表格 + 传导路径列 + 双向高亮、T209 判定理由 Popover 三段 + 溯源可读化、T210 新增实体认知消除 + 草稿计数条、**T211 Tab 顺序 / 序号徽标 / 引导条 / 产出二次确认 + 全量回归 + 收官**）。三件套见 `specs/13.5-impact-analysis-ux/`；本期**零迁移**（head 保持 `0034`）、零新增端点、零新增依赖。原遗留占位 T212 ~ T217 **已作废并重排**，处置见 §3.1）
 - [x] 14-chapter-graph-simplification (章节引用图与增量扩散统一重构) —— **已收官**（2026-12-10，T212 ~ T228 全部完成）。目标：**章节引用图只存事实、不承载扩散策略；扩散规则全部收进增量分析模块的配置化图遍历器**。范围：引用图三态（待评审 / 已生效 / 已作废）+ 仅改关系类型的编辑 + 软作废 + 审计追溯；图快照两表并与基线 / 分析记录绑定；统一 `graph_walk` 替换两套重复实现；**S1 升级分块（正文 + 严格 1 跳引用章节摘要）**；波及链路收敛为结论清单的只读溯源详情。**任务号 T212 ~ T228，AC-338 ~ AC-367，迁移 `0035` / `0036`**。三件套：`specs/14-chapter-graph-simplification/`；整体方案：`.trae/documents/14-chapter-graph-simplification.md`；**收官总结见 `specs/14-chapter-graph-simplification/收官总结.md`**
 - [x] 15-incremental-analysis-refactor (增量分析终局重构) —— **已收官**（2026-12-12，T229 ~ T243 全部完成；**T244 旧轨退役独立提交、独立 Review，2026-12-13 已启动**）。目标：把「分析 → 确认 → 固化到基线」做成**一条闭环**（旧轨要跑第二遍裁决 + 点应用产出），用**行级 Diff** 兜住判定可信度，用**四道闸**焊死图扩散（跳数硬限 2 / 置信 <0.5 丢弃 / 单根 >50 截断 / 徽标只标跳数），Diff **超 2000 字降级为段落比对**。**架构裁决 C2**：新链路**仍用 `incremental_analyses`**（不新建表——另建表会让 `apply.write_labels` / `adopt_draft` 撞外键 1452），旧页面按 `template_name` 过滤；**零新建写路径**（复用 `write_labels` / `adopt_draft`，既有 `errors.py` 零改动）。**任务号 T229 ~ T244，AC-368 ~ AC-398，迁移 `0037`**。三件套：`specs/15-incremental-analysis-refactor/`；整体方案：`.trae/documents/15-incremental-analysis-refactor.md`；**收官总结见 `specs/15-incremental-analysis-refactor/收官总结.md`**
+- [x] 15.6-evidence-and-remedy (增量分析·精准比对「证据与纠错闭环」) —— **已收官**（2026-12-21，T259 ~ T271 全部完成）。目标：把「**模型判错了，用户既看不到证据、也不能撤销**」这条 15.5 hotfix 留下的病根**补上三个前提**——**证据落库**（候选清单每轮一份存档表 + `context_text` 写入范围放宽到所有类别 + 结果行加 `hop_confidence` / `hit_line_index`）、**③段重做**（需求侧原文 + 命中行高亮 + 候选清单折叠可展开、命中的那条高亮）、**④段逐跳置信度**（阈值后端下发）、**撤销端点**（标签置 `cleared` + 结果行归档 + **`category` 逐字不变** + **同事务**）、**「已评审」前端展示**（顶部提示条 + 行级【已固化】Tag）、**AI 推导所属模块**（`module_name` 顺带返回 + `module_name_source` 三态 + 采纳强制确认）、**人工调整**（D15：采纳弹窗内可改三个字段）、**语义补全 Prompt 进模板表**（G-2：改表即生效）、**CSV 跨页 e2e 补强**（14-L3，纯测试）。**任务号 T259 ~ T271，AC-433 ~ AC-458，迁移 `0041`**（一条吃三组 + 唯一键修复）。三件套：`specs/15.6-evidence-and-remedy/`；**收官总结见 `specs/15.6-evidence-and-remedy/收官总结.md`**
 - [x] 15.5-incremental-match-polish (增量分析「精准比对」体验补全) —— **已收官**（2026-12-16，T247 ~ T258 全部完成）。目标：把「精准比对」从**能跑**补到**看得懂**——**批次聚合**（跨批次累加视图 + 【来源批次】【来源版本】两列 + 视图切换 + 只读策略）、**失败不清空**（轮询上限 3 分钟 → **60 分钟** + 失败/超时不覆盖上一轮结果 + 手动【刷新结果】）、**新增实体语义补全**（AI 给新接口补一句人话 + `context_text` JSON 信封 + Tab ② **三段详情抽屉** + 草稿描述回显）。配套**清洗六规则**（图注 / 代码块 / 分隔行 / 表头 / 列表引导语）——清洗**只跳实体、不删行**（R14），被清洗行仍进原文上下文；**保守回退**（某章清洗后为空则回退未清洗结果）。**任务号 T247 ~ T258，AC-399 ~ AC-432，迁移 `0039` / `0040`（最终 head `0040`）**。三件套：`specs/15.5-incremental-match-polish/`；**收官总结见 `specs/15.5-incremental-match-polish/收官总结.md`**（含 **15.5 hotfix**：L2 约束词护栏从「强制改判」降级为「仅提示」，**AC-378 原文已被推翻**，现行口径见 15 期 spec §3.2.2）
 
 ## 3. 当前冲刺任务（⚠️ 务必先做这个）
 
-**当前状态**：**15.5 期已收官**（2026-12-16，T247 ~ T258 全部完成）。三件套见
-`specs/15.5-incremental-match-polish/{spec.md,plan.md,tasks.md}`，
-**收官总结见 `specs/15.5-incremental-match-polish/收官总结.md`**。
+**当前状态**：**15.6 期已收官**（2026-12-21，T259 ~ T271 全部完成）。三件套见
+`specs/15.6-evidence-and-remedy/{spec.md,plan.md,tasks.md}`，
+**收官总结见 `specs/15.6-evidence-and-remedy/收官总结.md`**。
+**上一期（已收官）：15.5 期 · 增量分析「精准比对」体验补全 —— T247 ~ T258 全部完成**，
+三件套见 `specs/15.5-incremental-match-polish/`，**收官总结见
+`specs/15.5-incremental-match-polish/收官总结.md`**。
 **上一期（已收官）：15 期 · 增量分析终局重构 —— T229 ~ T244 全部完成**，
 三件套见 `specs/15-incremental-analysis-refactor/`，**收官总结见
 `specs/15-incremental-analysis-refactor/收官总结.md`**，
 整体方案见 `.trae/documents/15-incremental-analysis-refactor.md`。
 
-**15.5 期一句话**：把「精准比对」从「能跑」补到「看得懂」——
-**批次聚合**（跨批次累加视图 + 来源批次/来源版本两列）、
-**失败不清空**（轮询 60 分钟 + 失败/超时不覆盖上一轮结果 + 手动【刷新结果】）、
-**新增实体语义补全**（AI 给新接口补一句人话 + Tab ② 三段详情抽屉）。
+**15.6 期一句话**：把「模型判错了，用户既看不到证据、也不能撤销」这条病根**补上三个前提**——
+**证据落库**（候选清单每轮一份存档表 + 原文 + 命中行 + 逐跳置信度）、
+**③段重做**（需求侧原文 + 命中行高亮 + 候选清单折叠可展开、命中的那条高亮）、
+**④段逐跳置信度**（阈值后端下发）、**撤销端点**（标签置 `cleared` + 结果行归档 +
+**`category` 逐字不变** + **同事务**）、**「已评审」前端展示**（顶部提示条 + 行级【已固化】Tag）、
+**AI 推导所属模块**（`module_name_source` 三态 + 采纳强制确认）、**D15 人工调整**（采纳弹窗内可改三个字段）、
+**G-2 语义补全 Prompt 进模板表**（改表即生效）、**CSV 跨页 e2e 补强**（14-L3，纯测试）。
 
-**15.5 期收官验证（T258 实跑，2026-12-16）**：后端全量 **2783 passed / 0 failed**
-（干净库 `aitest_copilot_clean`，**串行**，11m47s；`junitxml` 读出 `failures=0 errors=0 skipped=0`
-——**连「已知存量红」第 3 条 `test_ac_185_timeout_kills_the_child_process` 这次也过了**，
-但它仍是**登记在册的稳定红**，随时可能复现；本期对 `app/automation/` 与 `tests/automation/` **零改动**）、
+**15.6 期收官验证（T271 实跑，2026-12-21）**：后端全量 **2886 tests / 1 failure / 0 errors / 0 skipped**
+（干净库 `aitest_copilot_clean`，**串行**，14m27s；**唯一 1 条红是登记在册的存量红**
+`test_ac_185_timeout_kills_the_child_process`——**stash 复核过**：干净树上单跑**仍红** → **非本期引入**；
+本期对 `app/automation/` 与 `tests/automation/` **零改动**）、增量模块单独 **1390 passed / 0 failed**、
+e2e 全量 **163 passed / 2 failed**（12m36s，**2 条正是登记在册的存量红**
+`ac_31_lifecycle` / `ac_33_34_archived`，**已单独复跑确认**，**不新增**）、
 `npm run build` **零 TS 报错**、`npm run lint` **33 warnings / 0 errors**（**整期零新增**）、
-`check_frontend_contract.py` 通过（**19 端点 / 31 组字段**——15 期是 15 / 23）、
-迁移 head **`0040`**（五库齐平）、**真实文档重跑通过**（项目 32529 · 分析 13374 ·
-22 个实体 → **11 条结果行** · **噪声残留 0 条** · **8 条接口实体的 `ai_description` 非空且人工可读**）。
+`check_frontend_contract.py` 通过（**20 端点 / 32 字段组**——15 期是 15 / 23，15.5 期是 19 / 31）、
+迁移 head **`0041`**（**五库齐平**）、**真实文档重跑（真实 MiniMax-M3）通过**
+（项目 32521 · 分析 **13385** · 13 个实体 → **12 条结果行** · **12/12 条全有原文与命中行号** ·
+**候选清单恰好 1 轮 / 51 条**（每条 9 个字段）· **重跑同一分析后仍是 1 行**（不是追加）·
+详情端点 3 个有值字段齐：`candidate_snapshot` / `hit_line_index` / `context_lines`）。
 
-**15.5 期的 3 项明确不做**（登记到「下期规划」，见文末）：
+**15.6 期的两条「真实链路上不成立」**（**存量事实，不是本期引入** → 登记到「下期规划 / 技术债」）：
 
-| # | 项 | 为什么本期不做 |
+| # | 事项 | 实测结论 |
 |---|---|---|
-| N11 | Tab ②【新增实体】的**跨批次聚合** | 草稿有采纳 / 丢弃的生命周期，跨批次聚合会引出「跨批次采纳归属哪一批」的语义问题；本期用顶部 Alert 明确告知 |
-| N12 | **跨版本 / 跨文档聚合** | 本期聚合范围锁定「一版文档 ⟷ 一版基线」；跨版本要先定「来源版本列」如何升级为「来源文档」 |
-| — | **语义补全 Prompt 热改** | Prompt 目前是**模块常量**（不进 `prompt_templates`）；后续要支持文案热改，需加迁移 **`0041`** 把 Prompt 移入模板表 |
+| 1 | **④段逐跳置信度**在真实链路上**恒空** | `expand_scope` 的扩散路径**排除根章自己**，而结果行的 `root_chapter_id` **恒是分析根** → `path_for(root)` 恒 `None` → 全表 **653 行** `graph_path` 皆 `NULL`（**15 期 T236.2 的存量设计事实**）→ ④段由 **e2e + 后端单测**（AC-442 / AC-443）覆盖 |
+| 2 | **撤销闭环**在真实链路上**验不到** | 匹配模板 System Prompt（`0037` 播种 · v2）的输出契约**没有 `matched_target_id`** → 真实模型判 `modify` 时**给不出目标 id** → 落库前越界校验（AC-375）整条丢弃（`MATCH_TARGET_OUT_OF_CANDIDATES`）→ **「变更 / 受影响」类行落不了库**（**15 期偏差 #12 已登记**）→ 撤销闭环由 **e2e**（`test_match_revoke_ui.py`）覆盖 |
+
+### 3.0 15.6 期 · 增量分析·精准比对「证据与纠错闭环」（T259 ~ T271，AC-433 ~ AC-458）
+
+> 三件套：`specs/15.6-evidence-and-remedy/{spec.md,plan.md,tasks.md}`；
+> **收官总结见 `specs/15.6-evidence-and-remedy/收官总结.md`**。
+> 方案推演稿：`.trae/documents/15.6-evidence-and-remedy.md`。
+
+**要解决的三个结构性问题**（一条病根的三个面）：
+
+| 问题 | 现状 | 15.6 期做法 |
+|---|---|---|
+| **看不到证据** | 候选清单是 `match_context` 的**临时结构，从未落库**；`graph_path` **只存章节 id 不存标题**，全表无逐跳置信度列（15-L1 / 15-L2） | **证据落库**：候选清单**每轮一份**存新表 `incremental_match_candidates` + 结果行加 `hop_confidence` / `hit_line_index`；**③段重做**（原文 + 命中行高亮 + 候选清单折叠可展开）+ **④段逐跳置信度**（阈值后端下发） |
+| **不能撤销** | 撤销「受影响」要正确实现**需要后端新端点**——必须走 `incremental_labels` 映射才能避免**游离标签**；直接用 `clear_label` 会绕过（14-L1） | **撤销端点** `POST .../match-results/{id}/revoke`：标签置 `cleared` + 结果行归档 + **`category` 逐字不变** + **同事务**（AC-457）；前端【撤销】二次确认弹窗 |
+| **不知道哪几行要确认** | 「已评审」事实的**后端载体已落地**（审计 + 标签状态 + 映射行），但**前端零接线**（14-L4） | **「已评审」前端展示**：主表顶部提示条「本轮已评审 N 条 / 共 M 条」+ 行级【已固化】Tag |
+
+**另外三项**（本期一并做掉的遗留）：
+
+| 项 | 期望 | 15.6 期做法 |
+|---|---|---|
+| **F-1** | AI 能从实体名 / 上下文推导出新增实体所属的模块名 → 预填下拉 → 标「AI 推导」→ 采纳时**确认锁定** | 语义补全**同一次调用顺带返回** `module_name`（**不增加调用次数**）+ `module_name_source` **三态**（`null` / `ai_suggested` / `confirmed`）+ **D15 人工调整**（采纳弹窗内可改 `name` / `description` / `parent_module_name`） |
+| **G-2** | 语义补全 Prompt **进模板表**（改文案不用发版） | 迁移 `0041` 播种模板「增量分析·语义补全·防呆」+ 读侧 `load_semantic_template`（**缺失 / 停用 → 回落模块常量 + warning，不抛**） |
+| **14-L3** | 导出 CSV 的「**不受分页影响**」维度**真正覆盖**（旧用例只造 2 条 → **分页根本没触发**） | 新建 e2e 造 **11 条** → 后端分页真触发（`page=1` 10 条 / `page=2` 1 条 / `total=11`）+ 导出 **11 行**（**纯测试，零产品代码改动**） |
+
+**任务拆分（T259 ~ T271，单任务（含子任务）文件数 ≤ 5）**：
+
+| 批次 | 任务 | 内容 |
+|---|---|---|
+| P0-1 | T265.1 ~ T266 | 迁移 `0041`（三组 + 唯一键修复）/ 撤销端点 / 前端【撤销】 |
+| P0-2 | T267 | 「已评审」前端展示 |
+| P0-3 | T268 ~ T270 | F-1（`module_name` + 三态 + D15 三个子提交）/ G-2（Prompt 进模板表）/ CSV 跨页 e2e |
+| P1-1 | T259 ~ T264 · T271 | 迁移用例补全 / 候选清单落库 / 引擎逐跳 / 结果行落库 / 详情端点 + 契约 / 抽屉③段 / 抽屉④段 / 收尾 |
+
+**迁移**：`0041`（一条吃三组：**新表 `incremental_match_candidates`** + **`incremental_match_results` 加 `hop_confidence` / `hit_line_index` 并 `MODIFY context_text` 注释** + **`baseline_new_drafts` 加 `module_name_source`** + **播种语义补全模板**）+ **唯一键修复**（`uk_imatchresults_unique` 加 `id` 列）。
+**最终 head = `0041`**（五库齐平）。
+
+**15.6 期遗留项（本期不做）**：见文末「下期规划 / 技术债」的 **16 期登记**。
 
 ### 3.0 15.5 期 · 增量分析「精准比对」体验补全（T247 ~ T258，AC-399 ~ AC-432）
 
@@ -923,13 +969,13 @@ e2e `-k "baseline"` **35 passed**（60 deselected）、`-k "derive or process_ba
 
 | 项              | 值                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 后端全量 pytest | **2783 条**（12.11 期 1768 + 13 期 171 + 14 期 383 + 15 期 **288** + 15.5 期 **173**）；**15.5 期收官实跑 2783 passed / 0 failed**（干净库 `aitest_copilot_clean`，**串行**，11m47s；`junitxml` 读出 `failures=0 errors=0 skipped=0`——**连「已知存量红」第 3 条 `test_ac_185_timeout_kills_the_child_process` 这次也过了**，但它仍是**登记在册的稳定红**（stash 复核过：stash 掉本期全部改动后单跑仍红 → 非本期引入），随时可能复现；15.5 期对 `app/automation/` 与 `tests/automation/` **零改动**）。增量模块单独 **1333 passed / 0 failures**。**⚠ 必须串行**：`-n auto` 会 Deadlock（多 worker 压同一库）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| e2e             | **144 条**（12.11 期 99 + 13 期 6 + 14 期 6 + 15 期 **11** + 15.5 期 **22**：`test_match_batch_view_ui` 5 + `test_match_aggregate_view_ui` 8 + `test_match_analyzed_badge_ui` 2 + `test_match_draft_detail_ui` 4 + `test_match_poll_timeout` 2 + T258 收尾 1），一条命令 `.\.venv\Scripts\python.exe scripts\run_e2e.py`（8001/5174 + `aitest_copilot_e2e`）。**⚠ 清场**：`cleanup_e2e_data` 已加 `incremental_match_results`（含**孤儿行**删除分支——`FOREIGN_KEY_CHECKS=0` 下 CASCADE 不生效）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| 后端全量 pytest | **2886 条**（12.11 期 1768 + 13 期 171 + 14 期 383 + 15 期 **288** + 15.5 期 **173** + 15.6 期 **103**）；**15.6 期收官实跑 2886 tests / 1 failure / 0 errors / 0 skipped**（干净库 `aitest_copilot_clean`，**串行**，14m27s；**唯一 1 条失败是登记在册的存量红** `test_ac_185_timeout_kills_the_child_process`——**stash 复核过**：干净树上单跑**仍红** → **非本期引入**；本期对 `app/automation/` 与 `tests/automation/` **零改动**）。增量模块单独 **1390 passed / 0 failed**（`tests/incremental`）。**⚠ 必须串行**：`-n auto` 会 Deadlock（多 worker 压同一库） |
+| e2e             | **165 条**（`tests/e2e/` 下 test 函数总数，2026-12-21 脚本统计）；**15.6 期新增 21 条**（6 个新文件：`test_match_revoke_ui` 3 + `test_match_evidence_ui` 2 + `test_match_context_drawer_ui` 4 + `test_match_hop_confidence_ui` 4 + `test_match_manual_adjust_ui` 6 + `test_match_csv_paging_ui` 2），一条命令 `.\.venv\Scripts\python.exe scripts\run_e2e.py`（8001/5174 + `aitest_copilot_e2e`）。**15.6 期收官实跑 163 passed / 2 failed**（12m36s）——**失败的 2 条正是登记在册的存量红**（`test_ac_31_project_lifecycle_ui` / `test_ac_33_34_archived_project_ui`，**已单独复跑确认**，**不新增**）。**⚠ 清场**：`cleanup_e2e_data` 已加 `incremental_match_results` 与 `incremental_match_candidates`（两条都含**孤儿行**删除分支——`FOREIGN_KEY_CHECKS=0` 下 CASCADE 不生效） |
 | 前端构建 / Lint | `npm run build`（`web/`）；`npm run lint` **0 errors / 33 warnings**（T244 删掉 10 个旧轨组件后由 36 → 33，**减 3 条**——删掉的组件自带 3 条既有 `react(set-state-in-effect)`；**15 期与 15.5 期均零新增**）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| 前后端契约    | `.\.venv\Scripts\python.exe scripts\check_frontend_contract.py` → **19 端点 / 31 组字段**全部一致（15 期是 15 / 23）。脚本的 `backend_fields` / `frontend_fields` 已支持**继承 / extends**（否则 `MatchEntityDetail` 那对永远报红）。**15.5 期新增的 3 个端点挂在 `/incremental/` 下、不在 `/incremental/analyses/` 下**（项目级而非某一次分析的）——旧的端点族判据要求路径含 `analyses/{X}/`，**前后端都会漏收** → 集合比对「一致」但一个都没查（假绿）；已加独立的 `_MATCH_PROJECT_PATH` 判据                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| 前后端契约    | `.\.venv\Scripts\python.exe scripts\check_frontend_contract.py` → **20 端点 / 32 组字段**全部一致（15 期是 15 / 23，15.5 期是 19 / 31）。脚本的 `backend_fields` / `frontend_fields` 已支持**继承 / extends**（否则 `MatchEntityDetail` 那对永远报红）。**15.5 期新增的 3 个端点挂在 `/incremental/` 下、不在 `/incremental/analyses/` 下**（项目级而非某一次分析的）——旧的端点族判据要求路径含 `analyses/{X}/`，**前后端都会漏收** → 集合比对「一致」但一个都没查（假绿）；已加独立的 `_MATCH_PROJECT_PATH` 判据                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | 开跑前自检      | `.\.venv\Scripts\python.exe scripts\dev_check.py`（跑 e2e 时加 `--expect-db e2e`）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | 账号            | `admin` / `Admin12345`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| 迁移 head       | **`0040`**（06 期 T84 建 `0017`；`0018` 免审核开关；`0019` 第一遍模板修正；04 补期 `0020` 推导 / `0021` 分点审核；07 期 T99 建 `0022` 测试点；08 期 T105 建 `0023` 测试用例；09 期 T111 建 `0024` 自动化三表 + 清除原因枚举修正；10 期 T117 建 `0025` 流程基线四表 + 模板 CHECK 扩枚举；12 期 T129 建 `0026` 引用图 `source` 扩 `'ai'`、T130 建 `0027` 模板与留痕 `task_type` 扩枚举 + 播种「章节引用图·AI 引用分析」模板；12.5 期 T137 建 `0028` 引用图加 `status` 与 `rationale` 两列 + `ck_chlinks_status`；12.7 期 T151 建 `0029` 基线四表各加三列（`ui_elements` / `constraints` / `expected_results`）、`0030` 推导模板输出契约升级 + `version_no` +1；12.10 期 T181.5 建 `0031` 增量分析 `status` 扩 `'partial'`（单章容错）；12.11 期 T184 建 `0032` `llm_providers` 加 `disable_thinking`（TINYINT NOT NULL DEFAULT 0）与 `max_tokens`（INT UNSIGNED NULL）两列；13 期 T188 建 `0033` `baseline_new_drafts` 草稿表（23 列 / 4 CHECK / 4 索引）、T193 建 `0034` `incremental_conclusions.status`（active/archived）+ 唯一键扩为五列；14 期 T212 建 `0035` 引用图三态 `status` + 五个 `updated_*` / `voided_*` 列 + 删两个唯一键改普通索引、T216 建 `0036` 图快照两表 + 三个绑定列；15 期 T230 建 `0037` 匹配结果表 `incremental_match_results`（17 列 / 4 CHECK / 2 FK，唯一键 `(analysis_id, entity_type, entity_name, status)`）+ `incremental_analyses.root_chapter_ids`（JSON）+ 扩 `llm_run_logs.task_type` CHECK 加 `'incremental_match'` + 播种匹配模板「增量分析·匹配助手·防呆」（upsert，可重复执行）；**15.5 期 T253 建 `0038` 匹配结果表加 `context_text`（JSON 信封，MEDIUMTEXT）、T253 建 `0039` `baseline_new_drafts.source_match_result_id`、T255 建 `0040` 匹配模板 `version_no` 1 → 2（Prompt 加【实体抽取口径】段）**） |
+| 迁移 head       | **`0041`**（06 期 T84 建 `0017`；`0018` 免审核开关；`0019` 第一遍模板修正；04 补期 `0020` 推导 / `0021` 分点审核；07 期 T99 建 `0022` 测试点；08 期 T105 建 `0023` 测试用例；09 期 T111 建 `0024` 自动化三表 + 清除原因枚举修正；10 期 T117 建 `0025` 流程基线四表 + 模板 CHECK 扩枚举；12 期 T129 建 `0026` 引用图 `source` 扩 `'ai'`、T130 建 `0027` 模板与留痕 `task_type` 扩枚举 + 播种「章节引用图·AI 引用分析」模板；12.5 期 T137 建 `0028` 引用图加 `status` 与 `rationale` 两列 + `ck_chlinks_status`；12.7 期 T151 建 `0029` 基线四表各加三列（`ui_elements` / `constraints` / `expected_results`）、`0030` 推导模板输出契约升级 + `version_no` +1；12.10 期 T181.5 建 `0031` 增量分析 `status` 扩 `'partial'`（单章容错）；12.11 期 T184 建 `0032` `llm_providers` 加 `disable_thinking`（TINYINT NOT NULL DEFAULT 0）与 `max_tokens`（INT UNSIGNED NULL）两列；13 期 T188 建 `0033` `baseline_new_drafts` 草稿表（23 列 / 4 CHECK / 4 索引）、T193 建 `0034` `incremental_conclusions.status`（active/archived）+ 唯一键扩为五列；14 期 T212 建 `0035` 引用图三态 `status` + 五个 `updated_*` / `voided_*` 列 + 删两个唯一键改普通索引、T216 建 `0036` 图快照两表 + 三个绑定列；15 期 T230 建 `0037` 匹配结果表 `incremental_match_results`（17 列 / 4 CHECK / 2 FK，唯一键 `(analysis_id, entity_type, entity_name, status)`）+ `incremental_analyses.root_chapter_ids`（JSON）+ 扩 `llm_run_logs.task_type` CHECK 加 `'incremental_match'` + 播种匹配模板「增量分析·匹配助手·防呆」（upsert，可重复执行）；**15.5 期 T253 建 `0038` 匹配结果表加 `context_text`（JSON 信封，MEDIUMTEXT）、T253 建 `0039` `baseline_new_drafts.source_match_result_id`、T255 建 `0040` 匹配模板 `version_no` 1 → 2（Prompt 加【实体抽取口径】段）；15.6 期 T265.1 建 `0041`（一条吃三组：新表 `incremental_match_candidates` + `incremental_match_results` 加 `hop_confidence` / `hit_line_index` 并 `MODIFY context_text` 注释 + `baseline_new_drafts` 加 `module_name_source` + 播种语义补全模板 `增量分析·语义补全·防呆`）+ `uk_imatchresults_unique` 加 `id` 列**） |
 | 项目详情 Tab    | **8 个**（概览 / 文档 / 基线管理 / **增量分析** / 测试点 / 测试用例 / 自动化执行 / 成员）——**15 期 T244 旧轨退役后**：旧轨的「增量分析」Tab 已下线，**新链路沿用同名「增量分析」**成为唯一入口（顶层 Tab 名从「精准比对」**回归原名**，见 tasks.md §6 偏差 #57；页面内标题保留「增量分析 · 精准比对」）；**「基线管理」内含二级子菜单**（「功能基线」/「流程基线」），**「成员」内含二级子菜单**（「成员列表」/「加入申请」）；「版本快照」并入「文档」Tab 内的卡片                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | 流程基线数据    | 四张表 `process_baselines` / `process_baseline_steps` / `process_baseline_links` / `process_baseline_revisions`；**开发库当前均为 0 行**（本期只做能力落地，没往开发库塞业务数据；数据由用户自己建）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | 截图目录        | 仓库根 `.screenshots/`（`E2E_SCREENSHOT_DIR` 可覆盖）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
@@ -2487,6 +2533,19 @@ DB 列默认值仍为 `0`（存量语义红线），前端表单默认「思维�
 
 ## 下期规划 / 技术债
 
+### 16 期 · 15.6 期收尾登记（2026-12-21）
+
+> 来源：`specs/15.6-evidence-and-remedy/tasks.md` §6.2 偏差 #20 + 真实文档重跑实测。
+
+| # | 项 | 期望 | 前置 / 备注 |
+|---|---|---|---|
+| 1 | **匹配模板补 `matched_target_id` 输出契约** | 真实模型判 `modify` / `depend` 时能指名目标 → 「变更 / 受影响」类结果行**在真实链路上落得了库** → 15.6 期的「撤销闭环」能被真实文档验到 | **改的是 `prompt_templates` 表里的正文**（升 `version_no`），不是代码；**代价**：既有逐字锚点用例（`test_match_prompt_alignment`）要同步。详见「技术债」小节第 2 条 |
+| 2 | **`graph_path` 落点解耦** | 让结果行能记**扩散命中章**的传导链路（而不是恒为分析根）→ ④段逐跳置信度在真实链路上有数据 | 现状：扩散路径排除根章 + 结果行的 `root_chapter_id` 恒是分析根 → 两者相乘 → `graph_path` 恒 `NULL`（全表 653 行实测）。详见「技术债」小节第 3 条 |
+| 3 | **Tab ②【新增实体】的跨批次聚合**（N11 · 15.5 期登记） | 新增实体也能跨批次累加看 | **先定「跨批次采纳归属哪一批」** |
+| 4 | **跨版本 / 跨文档聚合**（N12 · 15.5 期登记） | 聚合范围从「一版文档 ⟷ 一版基线」放开到「多版文档 ⟷ 多版基线」 | 届时【来源版本】列可升级为【来源文档】 |
+| 5 | **测试点分析也支持跨批次累加视图**（15.5 期登记） | 07 期测试点分析也像精准比对一样支持跨批次累加 | 聚合查询在 `app/incremental/aggregate.py`（**不写死在 `match_router.py`**），16 期可搬迁复用 |
+| 6 | **基线快照老化机制**（14 期遗留 L2） | `baseline_snapshots.is_active` + 定期清理 | **清理策略未定**（谁该被删、删到哪一层） |
+
 ### 16 期 · 增量聚合能力的三项扩展（2026-12-16 · 15.5 期收尾登记）
 
 > 来源：`specs/15.5-incremental-match-polish/spec.md` §11「后续期（16 期）」。
@@ -2510,7 +2569,41 @@ DB 列默认值仍为 `0`（存量语义红线），前端表单默认「思维�
   > 快照按「同版本同 hash 复用」建，但**版本越攒越多、快照就越多**。删除层级也没定
   > （删快照头要连带删明细，明细还有 FK 到 `document_versions` 的 RESTRICT）。
   > **本期只登记，不实现**——见 §3.0 遗留项 **L2**、§6 待办。
-- **[15.5 期登记] 语义补全 Prompt 未进模板表**：`app/incremental/match_semantic.py` 的
-  `MATCH_SEMANTIC_SYSTEM_PROMPT` 是**模块常量**（改文案要发版）。本期刻意如此——
-  新增一条 `prompt_templates` 记录要加迁移 **`0041`**，而本期任务清单里没有这一项。
-  **后续如要支持文案热改**，需加 `0041` 把 Prompt 移入模板表。
+- **[15.5 期登记 · 15.6 期已做掉] 语义补全 Prompt 未进模板表**：`app/incremental/match_semantic.py` 的
+  `MATCH_SEMANTIC_SYSTEM_PROMPT` 原是**模块常量**（改文案要发版）。
+  **15.6 期 T269 已做掉**：迁移 `0041` 播种模板「增量分析·语义补全·防呆」，
+  读侧走 `load_semantic_template(session)`——**改表即生效，不发版**。
+  **降级口径**：模板缺失 / 停用 → **回落模块常量 + warning，绝不抛异常**。
+  **注意**：读侧在 `app/incremental/service.py`（调用方），**不在 `match_semantic.py`**——
+  `complete_details` 是**纯函数**，不能给它加必填 `session` 参数。
+
+- **[15.6 期登记] 匹配模板 System Prompt 的输出契约里没有 `matched_target_id`**：
+  匹配模板「增量分析·匹配助手·防呆」（`version_no=2`，迁移 `0037` 播种）的
+  输出契约只列了 `match` / `has_history` / `impact_level` / `confidence` / `reasons`
+  **五个键**，**没有 `matched_target_id` / `matched_target_type`**。
+  **后果（真实文档重跑实测，2026-12-21）**：真实模型判 `modify` / `depend` 时
+  **不给目标 id** → 落库前越界校验（AC-375）把整条**丢弃**
+  （`MATCH_TARGET_OUT_OF_CANDIDATES`）→ **真实链路上「变更 / 受影响」类结果行落不了库**。
+  **这是 15 期偏差 #12 登记过的存量事实**（「模板 System Prompt 未改动——真实模型漏给 id
+  的条会被越界丢弃并留痕，属于可解释的失败而非静默错配」），
+  **不是 15.6 期引入**，但它让 15.6 期的「撤销闭环」在真实链路上**验不到**。
+  **候选修法**（未拍板，登记待议）：给匹配模板升 `version_no=3`，
+  在输出契约里补 `matched_target_id` / `matched_target_type` 两个键
+  → **改的是模板正文（`prompt_templates` 表），不是代码**（与 T269 的读侧同一条路）。
+  **代价**：模板升版会让既有 `test_match_prompt_alignment` 的逐字锚点失效（需同步）。
+
+- **[15.6 期登记] 结果行的 `root_chapter_id` 恒是「分析根」→ `graph_path` 恒为 `NULL`**：
+  `match_scope.expand_scope` 的扩散路径**排除根章自己**（下游 `if path.to_chapter_id in roots: continue`；
+  上游的 `hit_ids` 同样排除 roots），而结果行的 `root_chapter_id` **恒是分析根**
+  （实体只从分析根抽取）→ `scope.path_for(root)` **恒为 `None`** → 落库时
+  `graph_path` / `hop_confidence` **恒为 `NULL`**。
+  **实测（2026-12-21）**：全表 **653 行**结果行的 `graph_path` 皆 `NULL`；
+  运行时探针确认「根章 `path_for` 全为 `None`」而**非根章**有值
+  （`(53340, 53348)` · 逐跳 2 段 · 置信 `1.0 → 0.95`）。
+  **后果**：详情抽屉④段「传导链路 + 逐跳置信度」在**真实链路上恒空**。
+  **这是 15 期 T236.2 的存量设计事实**（不是 15.6 期引入），
+  15.6 期的④段正确性由 **e2e**（`test_match_hop_confidence_ui.py` 4 条）
+  + **后端单测**（AC-442 / AC-443）覆盖。
+  **候选修法**（未拍板，登记待议）：要么让结果行记**扩散命中章**的链路
+  （需要「实体归属章」与「传导链落点」解耦），要么在 `scope-tree` 的
+  章节树上按 `scope.hops_for` 直接渲染④段（不落库）。
