@@ -134,7 +134,7 @@
 
 **变异测试**：M1（改成「首句截断 N 字」）→ AC-479 红；M2（抽不出就猜）→ AC-475 红。
 
-✅ **已完成**（T272 · 纯函数层，未接入 `extract_entities` —— 接入在 T273）
+✅ **已完成**（T272 · commit `ac9fea2` · 纯函数层，未接入 `extract_entities` —— 接入在 T273）
 
 **实施口径（3 处落地决定，均可单测钉住）**：
 
@@ -595,7 +595,7 @@ T281 ─────────────────────────
 
 | Task | 命令 | 实跑数字 / 结果 | 前台核对（截图落哪 · 看了哪几处 · 看到了什么） |
 |---|---|---|---|
-| T272 | `pytest tests/incremental/test_match_context.py --junitxml=var/pytest-t272.xml`<br>`pytest tests/incremental --junitxml=var/pytest-inc-t272.xml`<br>后端全量（干净库串行） | 新用例 **22 passed**（AC-479 ×13 / AC-475 ×6 / AC-474 ×3）<br>增量全量 **1412 passed / 0 failed**（基线 1390 + 新增 22，零回归）<br>后端全量 **2907 passed / 1 failed / 0 errors / 0 skipped**（13m29s，干净库 `aitest_copilot_clean`，**串行**）——**唯一 1 条红是登记在册的存量红** `test_ac_185_timeout_kills_the_child_process`（**非本期引入**：本期对 `app/automation/` 与 `tests/automation/` **零改动**，`git diff` 可证；junit 对比：**2886 → 2908 = +22 条新绿**，与本 Task 的 22 条新用例**逐条对上**）<br>**变异测试 2/2 全部被捕获**：① M1 不按句号切、整串截 20 字 → **12 条红** ② M2 三处判据不通过都猜一个 → **7 条红** | **无前台改动**（纯后端纯函数，**未接入 `extract_entities`**——接入在 T273）。核对结论：① 「登录失败。同一账号连续失败5次锁定15分钟…」→「**登录失败**」（4 字，**不是**首句截断）② 「/login \| POST \| 修改 \| …」→「**/login**」、 「/qrlogin/status \| GET \| 新增 \| …」→「**/qrlogin/status**」③ 「变更前。…」「变更后。…」→ **`None`**（业务词表不命中）④ 「强制HTTPS需要在部署侧配置证书与跳转规则…」→ **`None`** ⑤ 14 条真实名抽两次 → **结果全同**，短名再抽一次还是它自己 ⑥ **纯函数不改入参**——14 条短名**全是原文子串**，整段正文仍在（信息不丢，AC-474） |
+| T272 | `pytest tests/incremental/test_match_context.py --junitxml=var/pytest-t272.xml`<br>`pytest tests/incremental --junitxml=var/pytest-inc-t272.xml`<br>后端全量（干净库串行） | 新用例 **22 passed**（AC-479 ×13 / AC-475 ×6 / AC-474 ×3）<br>增量全量 **1412 passed / 0 failed**（基线 1390 + 新增 22，零回归）<br>后端全量 **2907 passed / 1 failed / 0 errors / 0 skipped**（13m29s，干净库 `aitest_copilot_clean`，**串行**）——**唯一 1 条红是登记在册的存量红** `test_ac_185_timeout_kills_the_child_process`（**非本期引入**：本期对 `app/automation/` 与 `tests/automation/` **零改动**，`git diff` 可证；junit 对比：**2886 → 2908 = +22 条新绿**，与本 Task 的 22 条新用例**逐条对上**）<br>**变异测试 2/2 全部被捕获**：① M1 不按句号切、整串截 20 字 → **12 条红** ② M2 三处判据不通过都猜一个 → **7 条红** | **无前台改动**（纯后端纯函数，**未接入 `extract_entities`**——接入在 T273）。核对结论：① 「登录失败。同一账号连续失败5次锁定15分钟…」→「**登录失败**」（4 字，**不是**首句截断）② 「/login \| POST \| 修改 \| …」→「**/login**」、 「/qrlogin/status \| GET \| 新增 \| …」→「**/qrlogin/status**」③ 「变更前。…」「变更后。…」→ **`None`**（业务词表不命中）④ 「强制HTTPS需要在部署侧配置证书与跳转规则…」→ **`None`** ⑤ 14 条真实名抽两次 → **结果全同**，短名再抽一次还是它自己 ⑥ **纯函数不改入参**——14 条短名**全是原文子串**，整段正文仍在（信息不丢，AC-474）<br>⑦ **口径说明**：**短名抽取幂等已验**（见上 ⑤）；**「归一化纯函数 + 对例（『系统设置』vs『管理后台』）」归 T276**（`app/baselines/derive.py` 的 S1 归并），**本 Task 不适用**——T272 交付的是**短名抽取**纯函数，不是归一化纯函数 |
 | T273 | `pytest tests/incremental/test_match_context.py` | | — |
 | T274 | `pytest tests/migrations/test_0042_match_template_v3.py` + `test_match_prompt_alignment.py` + `alembic heads` + 往返 | | — |
 | T275 | `pytest tests/incremental/test_match_prompt.py test_match_prompt_alignment.py` | | — |
