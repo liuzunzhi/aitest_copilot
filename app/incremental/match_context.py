@@ -592,6 +592,19 @@ def _chapter_entities(
         name = normalize_entity_name(raw_line)
         if len(name) < min_name_length or not _looks_like_text(name):
             continue
+        # **16 期 T273 · S6'**：实体名从「整段正文」收敛为**短名**（AC-474 / AC-475 / AC-479）。
+        #
+        # **只对超长名（> 20 字）做收敛**：本来就是短名的行（「账号密码登录。」）
+        # **原样保留**——它们已经是可读的功能名，改动只会让既有口径漂移。
+        # 短名抽不出时**不猜**：保留原名 + 标记「未收敛」（`name_converged=False`）。
+        # 整段正文仍在 `excerpt` / `context`（`context` 落 `context_text` 信封）。
+        name_converged = True
+        if len(name) > SHORT_NAME_MAX_LENGTH:
+            short = extract_short_name(name)
+            if short is not None:
+                name = short
+            else:
+                name_converged = False
         context, context_start, context_end, hit_index = build_context_detail(
             lines, index
         )
@@ -610,6 +623,8 @@ def _chapter_entities(
                 # **块内命中行号**（15.6 期 T261 · P0-2）：前端高亮用它，
                 # **不用** `context_lines`（那是原文窗口范围）。
                 hit_line_index=hit_index,
+                # **16 期 T273**：抽不出短名时保留原名并标记「未收敛」
+                name_converged=name_converged,
             )
         )
     return entities

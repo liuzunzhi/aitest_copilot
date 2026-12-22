@@ -18,9 +18,24 @@
 
 from __future__ import annotations
 
-import pytest
+import json
 
-from app.incremental.match_context import extract_short_name
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.incremental.match_context import (
+    ChapterInput,
+    extract_entities,
+    extract_short_name,
+)
+from app.models.incremental import IncrementalMatchResult
+from tests.incremental.test_match_api import (
+    _baseline_function,
+    _match_analysis,
+    _run,
+)
 
 # ---------------------------------------------------------------- 真实数据（analysis 13388）
 
@@ -175,3 +190,94 @@ def test_ac_479_extraction_is_idempotent():
         assert first == second
         if first is not None:
             assert extract_short_name(first) == first
+
+
+# ---------------------------------------------------------------- T273 接入（extract_entities）
+
+# T273 端到端的输入：14 条真实实体名整段落进一个章节（逐行一条）
+T273_BODY_TEXT = "\n".join(REAL_ENTITY_NAMES)
+
+
+def test_t273_extract_entities_converges_long_names_to_short_names():
+    """AC-474 / AC-479：`extract_entities` 把**超长整段正文**收敛为短名。"""
+    chapters = [ChapterInput(chapter_id=1, title="3.7 登录增强", text=T273_BODY_TEXT)]
+
+    by_name = {entity.name: entity for entity in extract_entities(chapters)}
+
+    for expected in ("传输层", "登录失败", "扫码登录", "会话管理", "密码与找回", "上传侧校验"):
+        assert expected in by_name, f"缺短名候选：{expected}"
+        assert len(expected) <= 20
+    # 表格行 → 首列接口路径
+    for expected in ("/login", "/qrlogin", "/qrlogin/status", "/logout"):
+        assert expected in by_name, f"缺短名候选：{expected}"
+    # 所有收敛出的短名都 ≤ 20 字
+    for name in ("传输层", "登录失败", "扫码登录", "会话管理", "密码与找回", "上传侧校验"):
+        assert len(name) <= 20
+        assert by_name[name].name_converged is True
+
+
+def test_t273_extract_entities_keeps_body_text_when_name_converged():
+    """AC-474：短名进 `name`，**整段正文仍在** `excerpt` / `context`（信息不丢）。"""
+    chapters = [ChapterInput(chapter_id=1, title="3.7 登录增强", text=T273_BODY_TEXT)]
+
+    by_name = {entity.name: entity for entity in extract_entities(chapters)}
+    entity = by_name["登录失败"]
+
+    assert "同一账号连续失败5次锁定15分钟" in entity.excerpt
+    assert "同一账号连续失败5次锁定15分钟" in entity.context
+    assert entity.name in entity.excerpt
+
+
+def test_t273_extract_entities_unconverged_keeps_original_name_and_marks():
+    """AC-475：抽不出短名的长正文 → **保留原名 + 标记「未收敛」**（不猜）。"""
+    chapters = [ChapterInput(chapter_id=1, title="3.7 登录增强", text=T273_BODY_TEXT)]
+
+    entities = extract_entities(chapters)
+    unconverged = [entity for entity in entities if entity.name_converged is False]
+
+    assert len(unconverged) >= 1
+    names = {entity.name for entity in unconverged}
+    assert any(name.startswith("变更前") for name in names)
+    assert any(name.startswith("强制HTTPS需要") for name in names)
+    # 原名是「整段正文」——保留了原样，未被截成垃圾短名
+    for entity in unconverged:
+        assert len(entity.name) > 20
+        assert entity.name in entity.excerpt
+
+
+def test_t273_already_short_names_are_untouched():
+    """短名本来就 ≤ 20 字 → **原样保留**（不改变既有口径）。"""
+    chapters = [ChapterInput(chapter_id=1, title="2.1 登录", text="账号密码登录。")]
+
+    entity = extract_entities(chapters)[0]
+
+    assert entity.name == "账号密码登录。"
+    assert entity.name_converged is True
+
+
+def test_t273_persisted_entity_name_short_and_body_in_context_text(
+    client: TestClient, db: Session
+):
+    """AC-474 落库：`entity_name` ≤ 20 字，整段正文可在 `context_text` 里查到。"""
+    text = "\n".join(
+        [
+            "登录失败。同一账号连续失败5次锁定15分钟，同一IP每小时失败20次触发限流；锁定与限流状态在登录接口返回剩余次数与剩余…",
+            "会话管理。30分钟无操作自动超时，超时后需重新登录；新增退出登录接口，退出时服务端销毁会话并清理Cookie，避免共用机…",
+        ]
+    )
+    chain, analysis_id = _match_analysis(client, db, chapters=[("3.7 登录增强", text)])
+    _baseline_function(db, chain)
+    _run(db, chain, analysis_id)
+
+    rows = list(
+        db.scalars(
+            select(IncrementalMatchResult).where(
+                IncrementalMatchResult.analysis_id == analysis_id
+            )
+        ).all()
+    )
+    row = next(r for r in rows if r.entity_name == "登录失败")
+    assert len(row.entity_name) <= 20
+    payload = json.loads(row.context_text)
+    assert "同一账号连续失败5次锁定15分钟" in payload["raw_context"]
+

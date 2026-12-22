@@ -201,7 +201,44 @@
 | **未收敛标记** | 抽不出的实体**保留原名 + 标记「未收敛」**（AC-475） |
 | **口径正文已定稿** | 「正文长句不是实体名」的那段正文**已写好**，可交给 T274 落进 `0042`（**本 Task 不碰迁移**） |
 
----
+**T273 定稿的「抽取口径」正文（交给 T274 落进 `0042` 的迁移副本，逐字使用）**：
+
+```
+【实体抽取口径】
+- 需求实体是功能名，不是段落正文。
+- 「小标题。正文」结构的段落（如「登录失败。同一账号连续失败5次锁定15分钟…」），
+  实体名只取第一个中文句号前的小标题（「登录失败」）。
+- 表格数据行的实体名取首列（如 /login、/qrlogin/status）。
+- 「变更前」「变更后」等文档结构标记不是功能名。
+- 抽不出短名时保留原名并标记「未收敛」，不得臆造名字。
+```
+
+✅ **已完成**（T273 · 接入层，commit 待补）
+
+**实施口径（2 处落地决定）**：
+
+| # | 决定 | 为什么 |
+|---|---|---|
+| 1 | **只对 > 20 字的名字做收敛**（`len(name) > SHORT_NAME_MAX_LENGTH` 才调 `extract_short_name`）；≤ 20 字**原样保留** | 既有测试里的短名（「账号密码登录。」）**零改动仍绿**（增量全量 1417 passed）——避免为口径漂移改老测试 |
+| 2 | **「未收敛」用 `RequirementEntity.name_converged: bool = True` 标记**（`match_prompt.py`，**带默认放末尾** → 既有构造点零改动）；抽不出时置 `False` + 保留原名 | AC-475 的「标记『未收敛』」需要有落点；不带进名字（不破坏 ≤ 20 字），不新增列 |
+
+**T273 的 4 处核对点实跑结果**：
+
+| 核对点 | 实跑结果 |
+|---|---|
+| **落库粒度** | `CHAR_LENGTH(entity_name) <= 20`：DB 级用例取落库行 `entity_name == "登录失败"`（4 字）命中 |
+| **信息不丢** | `context_text` 信封的 `raw_context` 含「同一账号连续失败5次锁定15分钟」整段正文 |
+| **未收敛标记** | 4 条长正文反例（「变更前…」「变更后…」「新增tbl_login_attempt…」「强制HTTPS需要…」）→ 保留原名 + `name_converged=False` |
+| **口径正文已定稿** | 见上方代码块（T274 的 `0042` 直接逐字取用；本 Task 未碰迁移） |
+
+**变异测试 2/2 全部被捕获**：
+
+| 变异 | 手法 | 抓到 |
+|---|---|---|
+| **A** | 接入点关闭（`if False`，不收敛） | **4 条红**（收敛 / 正文 / 未收敛 / DB 落库用例） |
+| **B** | 抽不出时**截前 20 字猜一个** | **1 条红**（`test_t273_extract_entities_unconverged_keeps_original_name_and_marks`） |
+
+**红线核对**：**3 个代码文件**（`match_context.py` / `match_prompt.py` / `test_match_context.py`）≤ 5 ✅ · `app/models/` 零改动 · 迁移零改动 · `matcher.py` 零改动 · `match_context.py` **零删除行**
 
 ### T274 · 迁移：新增 `0042`（匹配模板升 V3 + 两处口径追加）
 
@@ -596,7 +633,7 @@ T281 ─────────────────────────
 | Task | 命令 | 实跑数字 / 结果 | 前台核对（截图落哪 · 看了哪几处 · 看到了什么） |
 |---|---|---|---|
 | T272 | `pytest tests/incremental/test_match_context.py --junitxml=var/pytest-t272.xml`<br>`pytest tests/incremental --junitxml=var/pytest-inc-t272.xml`<br>后端全量（干净库串行） | 新用例 **22 passed**（AC-479 ×13 / AC-475 ×6 / AC-474 ×3）<br>增量全量 **1412 passed / 0 failed**（基线 1390 + 新增 22，零回归）<br>后端全量 **2907 passed / 1 failed / 0 errors / 0 skipped**（13m29s，干净库 `aitest_copilot_clean`，**串行**）——**唯一 1 条红是登记在册的存量红** `test_ac_185_timeout_kills_the_child_process`（**非本期引入**：本期对 `app/automation/` 与 `tests/automation/` **零改动**，`git diff` 可证；junit 对比：**2886 → 2908 = +22 条新绿**，与本 Task 的 22 条新用例**逐条对上**）<br>**变异测试 2/2 全部被捕获**：① M1 不按句号切、整串截 20 字 → **12 条红** ② M2 三处判据不通过都猜一个 → **7 条红** | **无前台改动**（纯后端纯函数，**未接入 `extract_entities`**——接入在 T273）。核对结论：① 「登录失败。同一账号连续失败5次锁定15分钟…」→「**登录失败**」（4 字，**不是**首句截断）② 「/login \| POST \| 修改 \| …」→「**/login**」、 「/qrlogin/status \| GET \| 新增 \| …」→「**/qrlogin/status**」③ 「变更前。…」「变更后。…」→ **`None`**（业务词表不命中）④ 「强制HTTPS需要在部署侧配置证书与跳转规则…」→ **`None`** ⑤ 14 条真实名抽两次 → **结果全同**，短名再抽一次还是它自己 ⑥ **纯函数不改入参**——14 条短名**全是原文子串**，整段正文仍在（信息不丢，AC-474）<br>⑦ **口径说明**：**短名抽取幂等已验**（见上 ⑤）；**「归一化纯函数 + 对例（『系统设置』vs『管理后台』）」归 T276**（`app/baselines/derive.py` 的 S1 归并），**本 Task 不适用**——T272 交付的是**短名抽取**纯函数，不是归一化纯函数 |
-| T273 | `pytest tests/incremental/test_match_context.py` | | — |
+| T273 | `pytest tests/incremental/test_match_context.py --junitxml=var/pytest-t273.xml`<br>`pytest tests/incremental --junitxml=var/pytest-inc-t273.xml`<br>后端全量（干净库串行） | 本文件 **27 passed**（T272 的 22 + 新增 5）<br>增量全量 **1417 passed / 0 failed**（T272 的 1412 + 5，零回归）<br>后端全量 **2912 passed / 1 failed / 0 errors / 0 skipped**（15m23s，干净库 `aitest_copilot_clean`，**串行**）——唯一 1 条红 = 登记在册的存量红 `ac_185`（非本期引入）；junit 对比 T272 的 2908 → **2913 = +5**，与新增 5 条逐条对上<br>**变异测试 2/2 全部被捕获**：① A 关闭接入（`if False`）→ **4 条红** ② B 抽不出时截前 20 字猜 → **1 条红** | **无前台改动**（纯后端接入层）。核对结论：① 超长整段正文（14 条真实实体名）→ 收敛为短名（「登录失败」4 字 /「/login」/「/qrlogin/status」等），字符数 ≤ 20 ② `excerpt` / `context` 仍含整段正文（「同一账号连续失败5次锁定15分钟」）③ 4 条长反例保留原名 + `name_converged=False` ④ ≤ 20 字的短名（「账号密码登录。」）**原样保留**（既有口径零漂移）⑤ DB 级：落库行 `entity_name == "登录失败"` 且 `context_text` 的 `raw_context` 含整段正文 ⑥ 口径正文已定稿（见 T273 节内代码块，交 T274 逐字取用） |
 | T274 | `pytest tests/migrations/test_0042_match_template_v3.py` + `test_match_prompt_alignment.py` + `alembic heads` + 往返 | | — |
 | T275 | `pytest tests/incremental/test_match_prompt.py test_match_prompt_alignment.py` | | — |
 | T276 | `pytest tests/baselines/test_derive.py` | | — |
@@ -627,3 +664,5 @@ T281 ─────────────────────────
 | **1** | **M1 变异点第一版是「假变异」**（写成「切完句号再截 20 字」→ 只红 1 条） | **与正确实现语义等价**——句号前那段本来就 ≤ 20 字（验证约定 §3.7 铁律九） | **无产品影响**：按铁律九**重选变异点**（去掉句号切分这一步）→ **12 条红**；实现代码**未因此改动** |
 | **2** | **「可用性判据」从「含动词或业务名词」落成「业务词表命中」** | 「动词 / 业务名词」**无法机械判定**（中文无词边界）；改成**可单测的业务词表**（79 个词）**或**接口路径形态 | 判据从**主观**变**可回归**；「变更前 / 变更后」因**不含任何业务词**被挡；spec §7.3 / plan §2.1 已做**事实修正** |
 | **3** | **「变更前 / 变更后」的过滤从「抽取阶段」提前到「短名函数」** | plan §2.1 原写「在抽取阶段过滤（`LIST_INTRO` 类的近亲）」；T272 纯函数层**先不采纳**（更早、更省） | T273 接入时**两条路都留**（短名函数不产出 + 抽取阶段过滤）→ **双保险**，不冲突 |
+| **4** | **T273 实际改了 3 个代码文件**（多 `app/incremental/match_prompt.py`，+5 行） | 产出表原列 2 个；但 AC-475 的「标记『未收敛』」需要落点 → `RequirementEntity` 加 `name_converged: bool = True`（带默认放末尾，既有构造点零改动） | 仍在 ≤ 5 红线内（3 代码 + tasks.md + spec.md = 5）；spec §7.3 已做事实修正（plan.md 本轮未改） |
+| **5** | **短名收敛只对 > 20 字的名字生效**（原 spec 未写阈值） | 「兜底纯函数」本意是收敛**整段正文**；≤ 20 字的短名（「账号密码登录。」）本身就是可读功能名 → **原样保留** | 既有测试**零改动**（增量全量 1417 passed）；AC-474「≤ 20」仍成立（保留的短名本就 ≤ 20） |

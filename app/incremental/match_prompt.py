@@ -163,6 +163,10 @@ class RequirementEntity:
     1-based 行号**（**不是**原文行号——`context` 是重组过的文本，
     表头被挪到最前 → 两个坐标系不是一回事）。定位不到时为 `0`。
     同样**带默认值放末尾** → 既有构造点零改动。
+
+    **16 期 T273 新增**：`name_converged` = 实体名是否**收敛成了短名**
+    （`True` = 原名本来就是短名，或已抽成短名；`False` = **抽不出短名、保留原名**
+    并标记「未收敛」，见 AC-475）。同样**带默认值放末尾** → 既有构造点零改动。
     """
 
     entity_type: str
@@ -175,6 +179,7 @@ class RequirementEntity:
     context_start: int = 0
     context_end: int = 0
     hit_line_index: int = 0
+    name_converged: bool = True
 
 
 @dataclass(frozen=True)
