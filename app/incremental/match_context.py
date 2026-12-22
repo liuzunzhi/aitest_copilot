@@ -187,6 +187,160 @@ def _looks_like_text(name: str) -> bool:
     return any(char.isalnum() or "\u4e00" <= char <= "\u9fff" for char in name)
 
 
+# ---------------------------------------------------------------- 短名抽取（16 期 T272 · S6'）
+
+# **病根**：章节正文一个自然段 = 一行 = 一个「实体」，
+# 而 `normalize_entity_name` 只按 `ENTITY_NAME_MAX_LENGTH`（60）截断 →
+# 实测 `entity_name` 的 `CHAR_LENGTH` 是 **48 ~ 61**（整段正文）。
+# 后果有两条：**表格被撑爆**（问题 2.3 / 2.4）与**模型读不出「哪条功能」**（问题 2.1）。
+#
+# **抽法**（实测 14 个真实实体名的离线模拟定死，spec §1.4）：
+#
+# ```
+# 「小标题。正文」  「登录失败。同一账号连续失败5次锁定15分钟…」
+#                    → 「登录失败」          ← **第一个中文句号前的那几个字**
+# 表格行            「/login | POST | 修改 | …」
+#                    → 「/login」            ← **首列**（接口路径本身就是好名字）
+# ```
+#
+# **不是**「首句截断 N 字」——那会得到「登录失败。同一账号连续失败5次锁定15分钟」
+# 这种带句号的垃圾。**只按中文句号「。」切**：ASCII 句点（「6.1」「sessionID」里的）
+# 不是句号。
+#
+# **抽不出就返回 `None`，绝不猜**（AC-475）：调用方保留原名 + 标记「未收敛」。
+SHORT_NAME_MAX_LENGTH = 20
+SHORT_NAME_MIN_LENGTH = 2
+
+# **业务词表**：短名必须命中其一（动词 / 业务名词）才算「功能名」。
+#
+# **为什么要有这张表**：「变更前」「变更后」是**文档结构标记**（说明"文档怎么写"），
+# 不是"功能叫什么"——短名化后变成无意义实体。它们**不含任何业务词** → 不采纳。
+#
+# **宁可抽不出来，也不产出垃圾短名**（同 N10 的保守口径：宁可漏合，不可错合）。
+SHORT_NAME_BUSINESS_WORDS: tuple[str, ...] = (
+    "登录",
+    "登出",
+    "会话",
+    "密码",
+    "验证码",
+    "令牌",
+    "找回",
+    "扫码",
+    "二维码",
+    "上传",
+    "下载",
+    "传输",
+    "加密",
+    "解密",
+    "签名",
+    "脱敏",
+    "校验",
+    "验证",
+    "文件",
+    "附件",
+    "图片",
+    "回收站",
+    "分享",
+    "导入",
+    "导出",
+    "用户",
+    "账号",
+    "角色",
+    "权限",
+    "菜单",
+    "组织",
+    "部门",
+    "数据",
+    "报表",
+    "统计",
+    "日志",
+    "审计",
+    "配置",
+    "设置",
+    "查询",
+    "列表",
+    "详情",
+    "分页",
+    "排序",
+    "筛选",
+    "审批",
+    "审核",
+    "订单",
+    "商品",
+    "库存",
+    "支付",
+    "退款",
+    "发票",
+    "项目",
+    "任务",
+    "计划",
+    "通知",
+    "消息",
+    "邮件",
+    "短信",
+    "接口",
+    "管理",
+    "运营",
+    "维护",
+    "监控",
+    "告警",
+)
+
+# 接口路径形态：`/login`、`/qrlogin/status` —— **本身就是好名字**，不查业务词表。
+_SHORT_NAME_PATH_RE = re.compile(r"^/[A-Za-z0-9_\-/]*$")
+
+# 标签 / 模板残留（`<p>`、`{placeholder}`）——**不是名字**。
+_SHORT_NAME_MARKUP_CHARS: tuple[str, ...] = ("<", ">", "{", "}")
+
+
+def _short_name_candidate(text: str) -> str | None:
+    """短名的**候选**（还没过可用性判据）。
+
+    表格行取**首列**；其余按**第一个中文句号**切。
+    """
+    stripped = (text or "").strip()
+    if not stripped:
+        return None
+    if "|" in stripped:
+        cells = [cell.strip() for cell in stripped.split("|")]
+        candidate = next((cell for cell in cells if cell), "")
+    else:
+        candidate = stripped
+    head, separator, _ = candidate.partition("。")
+    if separator:
+        candidate = head.strip()
+    # 去掉末尾的省略号与标点（「传输层。」→ 已被句号切走；这里兜住无句号的行）
+    candidate = candidate.rstrip("…").rstrip(".。；;，,、 ").strip()
+    return candidate or None
+
+
+def extract_short_name(text: str) -> str | None:
+    """从一段正文里抽「短名」；**抽不出返回 `None`**（不猜，AC-475）。
+
+    **纯函数**：只读入参、不改入参——整段正文仍由调用方带进 `excerpt` / `context`
+    （信息不丢，AC-474）。
+
+    三道判据（顺序即判定顺序）：
+
+    1. **长度**：`SHORT_NAME_MIN_LENGTH` ~ `SHORT_NAME_MAX_LENGTH`（2 ~ 20 字）；
+    2. **不是标签残留**：含 `<` `>` `{` `}` → 不采纳；
+    3. **可用性**：命中 `SHORT_NAME_BUSINESS_WORDS` 任一业务词，
+       **或**本身就是接口路径形态（`/login`）→ 才采纳。
+    """
+    candidate = _short_name_candidate(text)
+    if candidate is None:
+        return None
+    if not SHORT_NAME_MIN_LENGTH <= len(candidate) <= SHORT_NAME_MAX_LENGTH:
+        return None
+    if any(char in candidate for char in _SHORT_NAME_MARKUP_CHARS):
+        return None
+    if _SHORT_NAME_PATH_RE.match(candidate):
+        return candidate
+    if any(word in candidate for word in SHORT_NAME_BUSINESS_WORDS):
+        return candidate
+    return None
+
+
 # ---------------------------------------------------------------- 清洗判定（15.5 期 T254）
 
 

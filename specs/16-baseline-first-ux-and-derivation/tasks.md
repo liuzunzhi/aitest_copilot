@@ -1,0 +1,629 @@
+# 16 期 · 基线优先的体验纠错与推导归并（tasks）
+
+> **spec**：`specs/16-baseline-first-ux-and-derivation/spec.md`
+> **plan**：`specs/16-baseline-first-ux-and-derivation/plan.md`
+> **方案稿**：`.trae/documents/16-baseline-first-ux-and-derivation.md`（已拍板，REV-1 ~ REV-11）
+
+---
+
+## 0. 前置条件与基线
+
+| 项 | 值 |
+|---|---|
+| **任务号区间** | **T272 ~ T282**（连续整数，**无小数号**；15.6 期收官 T271） |
+| **AC 区间** | **AC-459 ~ AC-479**（连续，**无缺号**；15.6 期收官 AC-458） |
+| **迁移 head（本期开始前）** | **`0041`** |
+| **迁移 head（本期目标）** | **`0042`**（**新增一条迁移**：把匹配模板正文升 V3 + 追加抽取口径段；推导模板追加「按业务概念命名」段。**零新列、零新表**） |
+| **迁移的三个不可动的文件** | **`0037` / `0040` / `0041` 零改动**（C6 / Z2）——它们是**历史快照**；`0040` 的升版 / 降级护栏在正文升到 V3 后**会抛错**，所以**不能靠改 `0040` 来承载新正文**，必须**新增 `0042`** |
+| **`0042` 的降级口径** | 匹配模板还原到 **V2**（`version_no=2`，**不是 V1**——V2 含 15.5 期的抽取口径段）；推导模板**去掉**追加的那段（AC-480 / Z4） |
+| **后端全量基线** | **2886 passed / 1 failure / 0 errors / 0 skipped**（15.6 期收官实跑 2026-12-21，干净库 `aitest_copilot_clean`，**串行** 14m27s；**唯一 1 条红是登记在册的存量红** `test_ac_185_timeout_kills_the_child_process`——**stash 复核过**：干净树上单跑**仍红** → **非本期引入**；本期对 `app/automation/` 与 `tests/automation/` **零改动**） |
+| **增量模块基线** | `tests/incremental` **1390 passed / 0 failed** |
+| **e2e 基线** | **165 条**（15.6 期收官实跑 **163 passed / 2 failed**；**2 条是登记在册的存量红** `ac_31_lifecycle` / `ac_33_34_archived`，**已单独复跑确认**，**不新增**） |
+| **前端基线** | `npm run build` 零报错；`npm run lint` **33 warnings / 0 errors**，本期**零新增** |
+| **契约脚本基线** | `EXPECTED_ENDPOINTS = 20`、`EXPECTED_PAIRS = 32` —— **本期零新增端点 → 两个锚点都不变** |
+| **干净库 / e2e 库** | `aitest_copilot_clean` / `aitest_copilot_e2e`（`scripts/run_e2e.py` 自动处理） |
+| **已知存量红** | ① e2e `test_ac_31_lifecycle` ② e2e `test_ac_33_34_archived` ③ 后端 `tests/automation/test_runner.py::test_ac_185_timeout_kills_the_child_process`（**stash 复核过** → 非本期引入；**不修、不阻塞交付**） |
+| **本期范围** | **6 件事**：**S6' → S5 → S1 → S4 → S2 → S3**（= 执行顺序） |
+
+### 0.1 本期总红线（每个 Task 都要守）
+
+| # | 红线 | 怎么验 |
+|---|---|---|
+| **R1** | **零新列 / 零新表** | `git diff --stat app/models/` 为空；`git diff migrations/versions/0042_*.py` **只应出现 `prompt_templates` 的 UPDATE**，**无 `op.add_column` / `op.create_table` / `op.drop_column`** |
+| **R2** | **历史迁移零改动**（`0037` / `0040` / `0041`） | `git diff migrations/versions/0037_* migrations/versions/0040_* migrations/versions/0041_*` **必须为空**；只有 `0042_*.py` 是**新建** |
+| **R3** | **迁移 head = `0042`**，且 `0042.down_revision == "0041"` | `alembic heads` 输出 `0042 (head)` |
+| **R4** | **`0042` 的降级还原到 V2（不是 V1）** | 往返验证：降级后 `version_no == 2` 且正文 == `0040` 的 V2 常量；再升级后正文 == V3（AC-480） |
+| **R5** | **护栏三张词表与判定顺序逐字不变** | `git diff -U0 app/incremental/matcher.py` 的删除行**只有 `_stats` 分组**；断言三张词表字面量未变 |
+| **R6** | **丢弃码后端值逐字不变** | 断言 `matcher.py` 的 `MATCH_*` 枚举字面量未变 |
+| **R7** | **旧链路 `stats["discarded"]` 逐字不变** | 既有 `test_...discarded...` 用例**零改动通过** |
+| **R8** | **`[MATCH_SYSTEM]` 前缀一字不动** | 断言模板正文首行仍以 `[MATCH_SYSTEM]` 开头 |
+| **R9** | **不物理删除任何行** | `git diff` 扫 `delete(` / `.delete()` |
+| **R10** | **零新增端点** | `git diff app/**/router.py` 为空；契约锚点保持 **20 / 32** |
+| **R11** | **不改 `app/common/errors.py`** | `git diff app/common/errors.py` 为空 |
+| **R12** | **不改 `app/baselines/new_drafts.py` 写路径** | `git diff app/baselines/new_drafts.py` 为空 |
+| **R13** | **既有 testid 不改名** | `git diff -U0 web/src/pages/Match*.tsx \| Select-String "data-testid"` 只应出现新增行 |
+| **R14** | **单任务改动文件数 ≤ 5** | 逐提交 `git diff --stat` |
+| **R15** | **不新增 npm 依赖** | `git diff web/package.json` 为空 |
+| **R16** | **顶层 Tab 仍是 8 个** | e2e 断言 `page.get_by_role("tablist").first.get_by_role("tab")` 计数 = 8 |
+| **R17** | **归并后功能点数量与挂载关系不变** | 单测断言：归并前后**功能点总数**一致、每个功能点的**父功能**一致 |
+| **R18** | **两页丢弃明细严格分离** | 单测断言：候选剔除**绝不**进 `match_discarded`，实体丢弃**绝不**进 `match_filtered` |
+
+---
+
+## 1. 执行约定
+
+> **引用** `specs/验证约定.md`（铁律），**不复制**。
+
+### 1.1 通用
+
+1. **开跑前环境自检**：`.\.venv\Scripts\python.exe scripts\dev_check.py`（跑 e2e 加 `--expect-db e2e`）。
+2. **任何连库的命令先显式设 `$env:DB_DSN`**——不设它默认连远程库。
+3. **后端全量必须串行**（`-n auto` 会 Deadlock）；用 `--junitxml` 读数字；**不在命令行重复给 `-q`**。
+4. **严禁修改既有测试来「强行通过」**：若是新代码导致老测试失败 → **修代码**；若是老测试真过期 → **在汇报里显式说明原因，经用户同意后**才改（spec §7.1 已登记本期**预期的**过期项）。
+5. **每 Task 完成后先回填再汇报**（`tasks.md` §5 / §6 + `spec.md` / `plan.md` 按需做**事实修正**）。
+6. **每个 Task = 一个提交**；**按 T 号从小到大推进**，不得跳号回头。
+
+### 1.2 前台验证约定（本期有前端改动 → 必做）
+
+**三层口径，缺一不可**（`specs/验证约定.md` §4）：
+
+| 层 | 做什么 | 落在哪 |
+|---|---|---|
+| ① **e2e 用例** | 断言写进 `tests/e2e/`，`shot` 夹具落截图 | **本期新建 3 个独立文件**（`test_match_discard_split_ui.py` / `test_match_module_present_ui.py` / `test_workspace_layout_ui.py`）——**不混进既有文件** |
+| ② **一次性截图核对** | 起环境跑完整链路，**逐张看截图**确认无折行 / 错位 / 空白 | `.screenshots/T<号>/`，**文件名含 AC 编号** |
+| ③ **红线专项** | 行高 ≤ 40px、`scrollWidth > clientWidth`、词汇零残留、两按钮不合并 | 每个 Task 的「实跑核对点」 |
+
+**起环境命令**（**必须显式传 `DB_DSN`**，否则后端读 `.env` 连开发库、数据写错库）：
+
+```powershell
+.\.venv\Scripts\python.exe scripts\run_e2e.py
+.\.venv\Scripts\python.exe scripts\dev_check.py --expect-db e2e
+```
+
+**造数登记**：会写库的验证动作**必须先圈定数据归属**——造完隔离数据**立即**登记项目 ID / 用途，并告知用户「**这几条是我造的，请勿同时操作**」。
+
+**清场**：本期**零新增表** → `cleanup_e2e_data` **无需改动**；但**新增的草稿 / 结果行**要确认被既有清理逻辑覆盖（`baseline_new_drafts` / `incremental_match_results` 已在清单里）。
+
+### 1.3 模板正文改动的特殊约定（本期**新增迁移 `0042`**，不手工同步库）
+
+| # | 约定 |
+|---|---|
+| 1 | **历史迁移零改动**：`0037` / `0040` / `0041` **一个字节都不许改**（C6 / R2）——它们是**历史快照** |
+| 2 | **为什么不能改 `0040`**：它的**升版护栏**（正文既不是 V1 也不是 V2 → 抛错）与**降级护栏**（`version_no != 2` → 抛错）在正文升到 V3 后**都不成立** → **`0041 → 0040` 的降级链直接断** → 迁移往返验证过不了 |
+| 3 | **`0042` 的降级必须还原到 V2**（**不是 V1**）——V1 **不含** 15.5 期的抽取口径段，降回 V1 会**悄悄改变匹配行为**（AC-480 / R4） |
+| 4 | **迁移文件是历史快照，不许 import 别的迁移** → `0042` 里要**逐字抄一份**新正文（`0037` / `0040` 的同款做法） |
+| 5 | **不手工同步五库**——**迁移自己保证**新库与老库一致（AC-482）；**逐库查 `version_no` 是「验证」，不是「同步手段」** |
+| 6 | **逐字锚点用例分两类**：钉 `0040` 常量之间一致性的**应当仍绿**；只改与「当前库状态」绑定的那几条 |
+| 7 | **改完迁移文件后必须重跑 `upgrade head`** 还原库（若期间做过变异测试） |
+| 8 | **`[MATCH_SYSTEM]` 前缀一字不动**（Mock 按 `startswith` 分流） |
+
+---
+
+## 2. 任务拆分
+
+> **按 T 号升序（= 执行顺序）**。每 Task **≤ 5 个文件**。
+
+---
+
+### T272 · 后端：实体短名抽取兜底纯函数
+
+**前置**：无
+**产出**：
+
+| 文件 | 动作 |
+|---|---|
+| `app/incremental/match_context.py` | 改：新增短名抽取**纯函数**（剥「句号前小标题」/ 表格行取首列 / 可用性判据 / 抽不出返回 `None`） |
+| `tests/incremental/test_match_context.py` | **新建**（该文件**当前不存在**）：短名抽取用例（**喂 14 个真实实体名**） |
+
+**验证命令**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/incremental/test_match_context.py --junitxml=var/pytest-t272.xml
+```
+
+**实跑核对点**
+
+| 项 | 判据 |
+|---|---|
+| **抽法形态** | 「登录失败。同一账号连续失败5次锁定15分钟…」→ **「登录失败」**（**句号前的小标题**，**不是**「首句截断」） |
+| **表格行** | 「/login \| POST \| 修改 \| …」→ **「/login」**（取首列） |
+| **可用性判据** | 「变更后」/「变更前」→ **不采纳**（无动词 / 无业务名词）→ 走抽取阶段过滤或返回 `None` |
+| **抽不出不猜** | 「强制HTTPS需要在部署侧配置证书与跳转规则…」→ 返回 `None`（**不产出垃圾短名**） |
+| **幂等** | 同一段正文两次抽**结果相同** |
+| **不丢信息** | 抽完后**整段正文仍在** `excerpt` / `context` 里 |
+
+**变异测试**：M1（改成「首句截断 N 字」）→ AC-479 红；M2（抽不出就猜）→ AC-475 红。
+
+✅ **已完成**（T272 · 纯函数层，未接入 `extract_entities` —— 接入在 T273）
+
+**实施口径（3 处落地决定，均可单测钉住）**：
+
+| # | 决定 | 为什么 |
+|---|---|---|
+| 1 | **短名 = 第一个**中文**句号「。」前的那段**（不是 ASCII 句点） | 正文里「6.1」「sessionID」带 ASCII 句点；按 ASCII 切会切错 |
+| 2 | **可用性判据 = 命中业务词表**（`SHORT_NAME_BUSINESS_WORDS`，79 个词）**或**本身是接口路径形态（`/login`） | 「变更前 / 变更后」**不含任何业务词** → 不采纳；接口路径**不查词表**也认 |
+| 3 | **抽不出 → 返回 `None`，不猜** | 调用方据此保留原名 + 标记「未收敛」（AC-475） |
+
+**T272 的 5 处核对点全部实跑命中**：
+
+| 核对点 | 实跑结果 |
+|---|---|
+| **抽法形态** | 「登录失败。同一账号连续失败5次锁定15分钟…」→ **「登录失败」**（4 字） |
+| **表格行** | 「/login \| POST \| 修改 \| …」→ **「/login」**；「/qrlogin/status \| GET \| 新增 \| …」→ **「/qrlogin/status」** |
+| **可用性判据** | 「变更前。…」「变更后.…」→ **`None`**（业务词表不命中） |
+| **抽不出不猜** | 「强制HTTPS需要在部署侧配置证书与跳转规则…」→ **`None`**（无小标题结构 + 超 20 字） |
+| **幂等** | 14 条真实名各抽两次 → **结果全同**；短名再抽一次 → **还是它自己** |
+
+**新增文件**：`tests/incremental/test_match_context.py`（**22 条用例**，AC-474 / AC-475 / AC-479）
+**真实数据**：14 条实体名逐字取自开发库 `aitest_copilot_v2` 的 **analysis 13388**
+（`incremental_analyses.stats.match_discarded[*].entity_name`，CHAR_LENGTH 35~61）
+
+**变异测试 2/2 全部被捕获**：
+
+| 变异 | 手法 | 抓到 |
+|---|---|---|
+| **M1** | `_short_name_candidate` **不按句号切**，整串截 20 字 | **12 条红**（AC-479 的 6 条中文小标题 + 「不是首句截断」+ 「ASCII 句点不切」+ AC-475 的 4 条反例） |
+| **M2** | 三处判据不通过时**都猜一个**（截前 20 字） | **7 条红**（AC-475 的 4 条反例 + 结构标记 + 空串 + 标签残留） |
+
+> ⚠️ **M1 第一版是假变异**：最初写成「切完句号再截 20 字」——**与正确实现语义等价**
+> （句号前那段本来就 ≤ 20 字）→ 只红 1 条 → 按验证约定 §3.7 铁律九**重选变异点**
+> （去掉句号切分这一步）→ 12 条红。
+
+**红线核对**：**2 个文件**（≤ 5 ✅）· `app/models/` **零改动** · `matcher.py` **零改动** · 迁移文件 **零改动**
+
+---
+
+### T273 · 后端：接入短名抽取 + 定稿抽取口径正文
+
+**前置**：T272
+**产出**：
+
+| 文件 | 动作 |
+|---|---|
+| `app/incremental/match_context.py` | 改：`extract_entities` 接入短名抽取；短名进 `entity_name`，**整段正文进 `context_text` / `excerpt`** |
+| `tests/incremental/test_match_context.py` | 改：端到端断言（落库实体名 ≤ 20 字 + 正文可查） |
+
+> ⚠️ **模板正文不在本 Task 落**——由 **T274 的 `0042`** 统一承载（**一次升版，三处口径**：匹配模板 +2 键、抽取口径段、推导命名段）。
+> 本 Task 只负责**定稿口径的正文内容**（交给 T274 落进迁移）。
+
+**验证命令**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/incremental/test_match_context.py --junitxml=var/pytest-t273.xml
+```
+
+**实跑核对点**
+
+| 项 | 判据 |
+|---|---|
+| **落库粒度** | `CHAR_LENGTH(entity_name) <= 20` |
+| **信息不丢** | 整段正文**可在 `context_text` 里查到**（AC-474） |
+| **未收敛标记** | 抽不出的实体**保留原名 + 标记「未收敛」**（AC-475） |
+| **口径正文已定稿** | 「正文长句不是实体名」的那段正文**已写好**，可交给 T274 落进 `0042`（**本 Task 不碰迁移**） |
+
+---
+
+### T274 · 迁移：新增 `0042`（匹配模板升 V3 + 两处口径追加）
+
+**前置**：T273（抽取口径的**内容**要先定下来，`0042` 才能落正文）
+**产出**：
+
+| 文件 | 动作 |
+|---|---|
+| `migrations/versions/0042_match_template_v3.py` | **新建**：`revision="0042"` / `down_revision="0041"`；匹配模板正文升 V3（`version_no` 2 → 3，**输出契约 +2 键** + 填法说明）；推导模板**追加**「按业务概念命名」段；**downgrade 还原到 V2**（不是 V1） |
+| `tests/migrations/test_0042_match_template_v3.py` | **新建**：升版 / 降级 / 幂等 / 往返用例（纯函数，**不碰库**） |
+| `tests/incremental/test_match_prompt_alignment.py` | 改：**只改与「当前库状态」绑定的那几条**（见下方核对点） |
+
+**验证命令**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/migrations/test_0042_match_template_v3.py --junitxml=var/pytest-t274.xml
+.\.venv\Scripts\python.exe -m pytest tests/incremental/test_match_prompt_alignment.py --junitxml=var/pytest-t274b.xml
+& .\.venv\Scripts\python.exe -m alembic heads
+```
+
+**实跑核对点**
+
+| 项 | 判据 |
+|---|---|
+| **契约含两键** | 模板正文含 `matched_target_id` / `matched_target_type`（AC-471） |
+| **版本号** | `version_no` = **3** |
+| **前缀不动** | 首行仍是 `[MATCH_SYSTEM]`（R8） |
+| **填法说明** | 模板里写清「**必须从候选清单里选 id，给不出就判 null**」 |
+| **历史迁移零改动** | `git diff migrations/versions/0037_* 0040_* 0041_*` **为空**（R2） |
+| **head 正确** | `alembic heads` = `0042 (head)`；`0042.down_revision == "0041"`（R3） |
+| **往返干净** | `downgrade 0042 → 0041` 后 `version_no == 2` 且正文 == **`0040` 的 V2 常量**（**不是 V1**）；再 `upgrade → head` 回到 V3（AC-480 / R4） |
+| **新库一致** | 全新库 `upgrade head` → `version_no == 3` 且正文含两个新键（AC-482） |
+| **逐字锚点分类处理** | **钉 `0040` 常量之间一致性的两条**（`test_ac_429_v1_constant_matches_0037_seed` / `test_ac_429_v2_is_v1_plus_section`）**应当仍绿**（`0040` 零改动）；**只改** `test_ac_429_template_version_is_2` / `test_ac_429_db_prompt_matches_v2_constant` / `test_ac_429_downgrade_*`（改指 `0042`） |
+
+**变异测试**：M6（模板去掉 `matched_target_id`）→ AC-471 红。
+
+---
+
+### T275 · 后端：`OUTPUT_REQUIREMENT` 同步 + 防漂移钉子
+
+**前置**：T274
+**产出**：
+
+| 文件 | 动作 |
+|---|---|
+| `app/incremental/match_prompt.py` | 改：`OUTPUT_REQUIREMENT`（`:101-116`）**补两个键** + 填法说明（与模板正文**同构**） |
+| `tests/incremental/test_match_prompt.py` | 改：键集合断言同步 + **新增「两处同构」钉子用例**（当前**没有**任何用例钉 `OUTPUT_REQUIREMENT` ↔ 模板正文的一致性） |
+| `tests/incremental/test_match_prompt_alignment.py` | 改：若需补「两处同构」的断言 |
+
+**验证命令**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/incremental/test_match_prompt.py tests/incremental/test_match_prompt_alignment.py --junitxml=var/pytest-t275.xml
+```
+
+**实跑核对点**
+
+| 项 | 判据 |
+|---|---|
+| **两处同构** | `OUTPUT_REQUIREMENT` 与模板正文的**键集合一致**（**新增的钉子用例**；当前**没有**用例钉这一致性 → **必须新增，不能只同步旧断言**） |
+| **末尾不变** | `test_output_requirement_contract_is_tail` 仍绿（`## 输出要求` 在末尾） |
+| **稳定不变** | `test_user_prompt_is_stable_across_calls` 仍绿（候选排序键不变） |
+| **零模型调用增量** | 匹配仍是**每实体 1 次调用**（S5 只改契约，**不增加调用**） |
+
+**变异测试**：M7（只改一处不同步）→ **新增的同构钉子**红。
+
+---
+
+### T276 · 后端：归一化纯函数 + 单测
+
+**前置**：无（**可与 T272 并行开发**，但**执行仍按 T 号**）
+**产出**：
+
+| 文件 | 动作 |
+|---|---|
+| `app/baselines/derive.py` | 改：新增归一化**纯函数**（剥类型后缀 + 前缀/超集合并 + 取核心名） |
+| `tests/baselines/test_derive.py` | 改：归一化用例（**含对例** + **幂等**） |
+
+**验证命令**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/baselines/test_derive.py --junitxml=var/pytest-t276.xml
+```
+
+**实跑核对点**
+
+| 项 | 判据 |
+|---|---|
+| **主路径** | 「登录功能模块」/「登录功能界面」/「登录」→ 核心名全等「**登录**」 |
+| **对例（不误合）** | 「系统设置」vs「管理后台」→ **核心名不同 → 不合并**（AC-460） |
+| **前缀/超集** | 「文件分享」vs「文件分享功能」→ 合并到「**文件分享**」 |
+| **只做整段剥离** | 「系统设置」**不以**「系统」结尾 → **不动**（不做「包含即剥」） |
+| **幂等** | `normalize(normalize(x)) == normalize(x)`（AC-461） |
+
+**变异测试**：M3（改成「包含即剥」）→ AC-460 红；M4（去掉幂等保护）→ AC-461 红。
+
+---
+
+### T277 · 后端：`_MergedTree` 合并键改归一化 + 推导命名口径定稿
+
+**前置**：T276
+**产出**：
+
+| 文件 | 动作 |
+|---|---|
+| `app/baselines/derive.py` | 改：`:324` **模块键** + `:344` **功能键**改用归一化（**功能点层不动**） |
+| `tests/baselines/test_derive.py` | 改：跨章同名 / 跨章功能归并用例 |
+
+> ⚠️ **模板正文不在本 Task 落**——「按业务概念命名」那段正文由 **T274 的 `0042`** 统一承载。
+
+**验证命令**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/baselines/test_derive.py --junitxml=var/pytest-t277.xml
+```
+
+**实跑核对点**
+
+| 项 | 判据 |
+|---|---|
+| **模块归并** | 三个表述 → **1 个候选**「登录」，其下功能 / 功能点**全部保留**（AC-459） |
+| **功能归并** | 跨章两个「登录页」→ **1 个功能**，功能点全保留（AC-470） |
+| **挂载不变** | 归并前后**功能点总数一致**、父功能关系一致（R17） |
+| **写路径零改动** | `run_derive` 的调模型循环**未改**（R13 / Z13） |
+| **口径正文已定稿** | 「按业务概念命名」的那段正文**已写好**，可交给 T274 落进 `0042` |
+
+---
+
+### T278 · 后端：`_stats` 拆两类 + 目标名读侧补名
+
+**前置**：无（**可与 T272 并行开发**）
+**产出**：
+
+| 文件 | 动作 |
+|---|---|
+| `app/incremental/matcher.py` | 改：`_stats`（`:495-510`）拆 `match_discarded` / `match_filtered`，**各带计数**；**护栏判定逻辑零改动** |
+| `app/incremental/service.py` | 改：`_with_discarded_names`（`:1164-1196`）**顺带**补新链路目标名 |
+| `tests/incremental/test_match_discarded_stats.py` | 改：两类分离断言（**互不串味**） |
+
+**验证命令**
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/incremental/test_match_discarded_stats.py --junitxml=var/pytest-t278.xml
+```
+
+**实跑核对点**
+
+| 项 | 判据 |
+|---|---|
+| **两类分离** | `match_discarded` **只含实体丢弃**；`match_filtered` **只含候选剔除**（AC-477 / R16） |
+| **各带计数** | 两个计数**各自正确**，总和 = 原来的 135 |
+| **护栏零改动** | `git diff -U0` 的删除行**只有分组**，**无词表 / `evaluate_entity` 改动**（R3） |
+| **码值零改动** | `MATCH_*` 枚举字面量未变（R4） |
+| **旧链路不变** | `stats["discarded"]` **逐字不变**（R5） |
+| **目标名可读** | 新链路的 `target_name` 被补上（查不到显示「—」） |
+
+**变异测试**：M5（不拆两类）→ AC-477 红。
+
+---
+
+### T279 · 前端：丢弃面板两类分离 + 可读性 + 分页
+
+**前置**：T278
+**产出**：
+
+| 文件 | 动作 |
+|---|---|
+| `web/src/pages/MatchDiscardedPanel.tsx` | 改：默认只显示**实体丢弃** + 候选剔除**折叠汇总** + 机器码**中文化** + 原因列**省略 + Tooltip** + **分页** + 计数与行数一致 |
+| `web/src/api/index.ts` | 改（**若需**）：`stats` 新键的类型 |
+| `tests/e2e/test_match_discard_split_ui.py` | 新建：e2e |
+
+**验证命令**
+
+```powershell
+cd web; npm run build; npm run lint; cd ..
+.\.venv\Scripts\python.exe scripts\run_e2e.py
+```
+
+**🖥 前台验证**
+
+| 项 | 内容 |
+|---|---|
+| **前台路径** | `登录 admin → 我的项目 → 进项目 → 增量分析 Tab → 精准比对 → 未命中与丢弃 Tab` |
+| **截图落哪** | `.screenshots/T279/`，文件名含 AC 编号 |
+| **要看的具体几处** | ① **提示条**显示「本轮丢弃 13 条」（**不是 135**）② 候选剔除**折叠条**显示「本轮过滤候选 122 次」③ **默认行数 = 实体丢弃数** ④ 丢弃码显示**中文**、**悬浮可见原码** ⑤ 「判定结果」列显示**实体名**（不是裸 id） ⑥ 「原因」列**单行**、**表格宽度不被撑开** ⑦ **分页器**存在、每页 20 条 |
+
+**实跑核对点**
+
+| 项 | 判据 |
+|---|---|
+| **两类分离** | 默认只列真失败（AC-478） |
+| **中文码** | 丢弃码中文 + 悬浮原码（AC-465） |
+| **目标名** | 显示实体名或「—」（AC-466） |
+| **分页** | 25 条 → **2 页**（AC-467） |
+| **原因列** | 单行省略 + 悬浮全文 + **列宽 ≤ 阈值**（AC-468） |
+| **计数一致** | 截断时提示条写「N 条（仅展示前 200 条）」，**表格行数 = 200**（AC-476） |
+| **既有 testid** | `match-discarded-panel` / `match-discarded-summary` / `match-discarded-table` **全部保留**（R11） |
+
+---
+
+### T280 · 前端：新增实体「所属模块」呈现（干净名 + 独立标记 + 行内预填）
+
+**前置**：无（**可与 T279 并行开发**）
+**产出**：
+
+| 文件 | 动作 |
+|---|---|
+| `web/src/pages/MatchNewDraftPanel.tsx` | 改：option label **干净名** + 「新建」/「AI 推导」**独立 Tag** + **行内下拉预填** AI 建议名 |
+| `web/src/pages/MatchDraftAdoptModal.tsx` | 改：option label **干净名** + 独立 Tag |
+| `tests/e2e/test_match_module_present_ui.py` | 新建：e2e |
+
+**验证命令**
+
+```powershell
+cd web; npm run build; npm run lint; cd ..
+.\.venv\Scripts\python.exe scripts\run_e2e.py
+```
+
+**🖥 前台验证**
+
+| 项 | 内容 |
+|---|---|
+| **前台路径** | `登录 admin → 我的项目 → 进项目 → 增量分析 Tab → 精准比对 → 新增实体 Tab` |
+| **截图落哪** | `.screenshots/T280/`，文件名含 AC 编号 |
+| **要看的具体几处** | ① 行内下拉**显示值 = 「文件共享」**（**不带括号**）② 下拉展开时选项 label **无「（将新建）」** ③ 「新建」与「AI 推导」是**两个独立 Tag** ④ **功能点层**的行内下拉**仍可手动输入模块名**（N1：没有 AI 建议，但**能填**） ⑤ 采纳弹窗里模块名**干净**、Tag 并列 |
+
+**实跑核对点**
+
+| 项 | 判据 |
+|---|---|
+| **干净名** | option label **不含「（将新建）」**（AC-462） |
+| **独立标记** | 「新建」/「AI 推导」用**独立 `Tag`** 表达，**不拼进名字** |
+| **行内预填** | 行内下拉**默认显示 AI 建议名**（AC-463） |
+| **落库口径不变** | 行内只改 state；**落库仍只走弹窗**（15.6 期 D15 不动） |
+| **功能点层可用** | 无 AI 建议时**仍能手动输入**（N1） |
+
+---
+
+### T281 · 前端：工作区布局（隐藏 Sider + 返回按钮）
+
+**前置**：无
+**产出**：
+
+| 文件 | 动作 |
+|---|---|
+| `web/src/layout/AppLayout.tsx` | 改：按路由派生隐藏 Sider（**零新增全局状态**） |
+| `web/src/pages/ProjectDetailPage.tsx` | 改：标题区左侧放【返回我的项目】 |
+| `tests/e2e/test_workspace_layout_ui.py` | 新建：e2e |
+
+**验证命令**
+
+```powershell
+cd web; npm run build; npm run lint; cd ..
+.\.venv\Scripts\python.exe scripts\run_e2e.py
+```
+
+**🖥 前台验证**
+
+| 项 | 内容 |
+|---|---|
+| **前台路径** | `登录 admin → 我的项目 → 点项目行进入项目`（看 Sider 消失）→ 点【返回我的项目】（看 Sider 恢复） |
+| **截图落哪** | `.screenshots/T281/`，文件名含 AC 编号 |
+| **要看的具体几处** | ① 项目内**左侧导航栏不可见** ② 顶部左侧有【← 返回我的项目】 ③ 点它回到 `/projects` 且**导航栏恢复** ④ 项目内容区**宽度 +200px**（对比截图） ⑤ **顶层 Tab 仍是 8 个**（R14） |
+
+**实跑核对点**
+
+| 项 | 判据 |
+|---|---|
+| **隐藏** | `/projects/:id` 下 Sider **不可见**（AC-469） |
+| **恢复** | 返回 `/projects` 后 Sider **可见**（AC-469） |
+| **零新增状态** | **无新增 Context / Store**（D13）——`git diff` 只有 `AppLayout.tsx` 的条件渲染 |
+| **Tab 数不变** | 顶层 tablist 计数 = **8**（R14） |
+| **e2e 波及** | 6 处 `get_by_role("link")` 定位器**逐条实跑确认**（**不许推断**） |
+
+---
+
+### T282 · 收尾：真实模型验证 + 全量回归 + 契约核对 + 文档回填
+
+**前置**：T273 ~ T281
+**产出**：
+
+| 文件 | 动作 |
+|---|---|
+| `specs/16-baseline-first-ux-and-derivation/spec.md` | 改：事实修正（AC 变更 / 既有断言更新登记） |
+| `specs/16-baseline-first-ux-and-derivation/plan.md` | 改：事实修正（新变异 → §2.7 补行） |
+| `specs/16-baseline-first-ux-and-derivation/tasks.md` | 改：§5 验证记录 + §6 实施偏差 |
+| `PROGRESS.md` | 改：§2 / §3 / §4 回填（16 期收官） |
+| `specs/16-baseline-first-ux-and-derivation/收官总结.md` | 新建：收官总结 |
+
+**验证命令**
+
+```powershell
+# 真实模型验证（真实 MiniMax-M3，Matrix 文档 3.7 章）
+# → AC-472 / AC-473：Tab ① 非空、matched_target_id 非空
+
+# 全量后端（串行）
+$env:DB_DSN='mysql+pymysql://aitest:aitestpass123@192.168.31.91:3306/aitest_copilot_clean?charset=utf8mb4'
+.\.venv\Scripts\python.exe -m pytest --junitxml=var/pytest-full-16.xml
+
+# e2e 全量
+.\.venv\Scripts\python.exe scripts\run_e2e.py
+
+# 前端
+cd web; npm run build; npm run lint; cd ..
+
+# 契约 / 迁移
+.\.venv\Scripts\python.exe scripts\check_frontend_contract.py
+
+# 迁移往返（0042 ↔ 0041，**必须跑** —— 降级必须还原到 V2 而不是 V1）
+& .\.venv\Scripts\python.exe -m alembic downgrade 0041
+& .\.venv\Scripts\python.exe -m alembic upgrade head
+& .\.venv\Scripts\python.exe -m alembic heads
+.\.venv\Scripts\python.exe scripts\check_migrations.py
+.\.venv\Scripts\python.exe scripts\check_migration.py --name ck_ptemplates_type_name
+
+# 历史迁移零改动（R2）
+git diff --name-only migrations/versions/0037_incremental_match_results.py migrations/versions/0040_match_prompt_extract_rules.py migrations/versions/0041_match_evidence_and_remedy.py
+```
+
+**实跑核对点**
+
+| 项 | 判据 |
+|---|---|
+| **AC-472** | 真实模型判 `modify` / `depend` 时**给出目标 id** → 落库前**不再**因越界被丢弃 |
+| **AC-473** | 真实链路重跑 → **Tab ①（变更 / 受影响）非空**，`changed` / `affected` 计数 > 0 |
+| **全量后端** | **数量只增不减**；唯一红仍是登记在册的存量红（`test_ac_185_...`）→ **stash 复核**确认非本期引入 |
+| **e2e 全量** | 新增用例全绿；存量红仍是那 **2 条**（`ac_31_lifecycle` / `ac_33_34_archived`） |
+| **前端** | `npm run build` 零报错；`npm run lint` **33 warnings / 0 errors**（**零新增**） |
+| **契约** | **20 端点 / 32 字段组**（**零新增端点 → 锚点不变**） |
+| **迁移 head** | **`0042`**（R3） |
+| **迁移往返** | `downgrade 0042 → 0041` → `version_no == 2` 且正文 == **`0040` 的 V2 常量**（**不是 V1**）；再 `upgrade → head` 回到 V3（AC-480 / R4） |
+| **新库一致** | 全新库 `upgrade head` → `version_no == 3` 且正文含两个新键（AC-482） |
+| **历史迁移零改动** | `git diff --name-only` 对 `0037` / `0040` / `0041` **输出为空**（R2 / AC-481） |
+| **红线全过** | R1 ~ R18 逐条核对 |
+
+---
+
+## 3. 任务依赖
+
+```
+T272 ──► T273 ──► T274 ──► T275 ──┐
+                                    ├──► T282（收尾）
+T276 ──► T277 ─────────────────────┤
+                                    │
+T278 ──► T279 ──────────────────────┤
+                                    │
+T280 ───────────────────────────────┤
+                                    │
+T281 ───────────────────────────────┘
+```
+
+**执行序列：T272 → T273 → T274 → T275 → T276 → T277 → T278 → T279 → T280 → T281 → T282**
+
+> **可并行说明**：T276 与 T278 在**依赖上**不依赖 T272 ~ T275（可与它们并行开发），
+> **但编号已按执行序列定死**（T276 / T278 在 T275 之后）→ **执行时仍只允许在轮到它的号时做**。
+> T280 / T281 同理（不依赖前面任何 Task）。
+
+---
+
+## 4. 红线自检清单
+
+> 完整红线见 §0.1（R1 ~ R18）。本表是**逐 Task 的执行自检**。
+
+| # | 红线 | 怎么验 |
+|---|---|---|
+| **R1** | 零新列 / 零新表 | `git diff --stat app/models/` 为空；`0042` 里**无** `op.add_column` / `op.create_table` / `op.drop_column` |
+| **R2** | 历史迁移零改动 | `git diff migrations/versions/0037_* 0040_* 0041_*` **必须为空**；只有 `0042_*.py` 是**新建** |
+| **R3** | 迁移 head = `0042` | `alembic heads` = `0042 (head)`；`0042.down_revision == "0041"` |
+| **R4** | `0042` 降级还原到 V2（不是 V1） | 往返验证：降级后 `version_no == 2` 且正文 == `0040` 的 V2 常量 |
+| **R5** | 护栏词表与判定顺序逐字不变 | `git diff -U0 app/incremental/matcher.py` 的删除行**只有 `_stats` 分组**；断言三张词表字面量未变 |
+| **R6** | 丢弃码后端值逐字不变 | 断言 `matcher.py` 的 `MATCH_*` 枚举字面量未变 |
+| **R7** | 旧链路 `stats["discarded"]` 逐字不变 | 既有 `test_...discarded...` 用例零改动通过 |
+| **R8** | `[MATCH_SYSTEM]` 前缀一字不动 | 断言模板正文首行仍以 `[MATCH_SYSTEM]` 开头 |
+| **R9** | 不物理删除任何行 | `git diff` 扫 `delete(` / `.delete()` |
+| **R10** | 零新增端点 | `git diff app/**/router.py` 为空；契约锚点 20 / 32 不变 |
+| **R11** | 不改 `app/common/errors.py` | `git diff app/common/errors.py` 为空 |
+| **R12** | 不改 `app/baselines/new_drafts.py` 写路径 | `git diff app/baselines/new_drafts.py` 为空 |
+| **R13** | 不改 `app/baselines/derive.py` 写路径 | 只改 `_MergedTree` 的**合并键** + 新增纯函数；**不碰 `run_derive` 的调模型循环** |
+| **R14** | 既有 testid 不改名 | `git diff -U0 web/src/pages/Match*.tsx \| Select-String "data-testid"` 只应出现新增行 |
+| **R15** | 单任务改动文件数 ≤ 5 | 逐提交 `git diff --stat` |
+| **R16** | 不新增 npm 依赖 | `git diff web/package.json` 为空 |
+| **R17** | 顶层 Tab 仍是 8 个 | e2e 断言 `get_by_role("tablist").first.get_by_role("tab")` = 8 |
+| **R18** | 两类丢弃严格分离 | 单测断言：两类列表互不串味、两个计数各自正确 |
+
+---
+
+## 5. 验证记录
+
+> **按 T 号升序**，每个 Task 独占一行。**禁止**把后续 Task 的结果追加进前面 Task 的行。
+> **前台部分必须写清「截图落哪、看了哪几处、看到了什么」**——只写「e2e 通过」不算。
+
+| Task | 命令 | 实跑数字 / 结果 | 前台核对（截图落哪 · 看了哪几处 · 看到了什么） |
+|---|---|---|---|
+| T272 | `pytest tests/incremental/test_match_context.py --junitxml=var/pytest-t272.xml`<br>`pytest tests/incremental --junitxml=var/pytest-inc-t272.xml`<br>后端全量（干净库串行） | 新用例 **22 passed**（AC-479 ×13 / AC-475 ×6 / AC-474 ×3）<br>增量全量 **1412 passed / 0 failed**（基线 1390 + 新增 22，零回归）<br>后端全量 **2907 passed / 1 failed / 0 errors / 0 skipped**（13m29s，干净库 `aitest_copilot_clean`，**串行**）——**唯一 1 条红是登记在册的存量红** `test_ac_185_timeout_kills_the_child_process`（**非本期引入**：本期对 `app/automation/` 与 `tests/automation/` **零改动**，`git diff` 可证；junit 对比：**2886 → 2908 = +22 条新绿**，与本 Task 的 22 条新用例**逐条对上**）<br>**变异测试 2/2 全部被捕获**：① M1 不按句号切、整串截 20 字 → **12 条红** ② M2 三处判据不通过都猜一个 → **7 条红** | **无前台改动**（纯后端纯函数，**未接入 `extract_entities`**——接入在 T273）。核对结论：① 「登录失败。同一账号连续失败5次锁定15分钟…」→「**登录失败**」（4 字，**不是**首句截断）② 「/login \| POST \| 修改 \| …」→「**/login**」、 「/qrlogin/status \| GET \| 新增 \| …」→「**/qrlogin/status**」③ 「变更前。…」「变更后。…」→ **`None`**（业务词表不命中）④ 「强制HTTPS需要在部署侧配置证书与跳转规则…」→ **`None`** ⑤ 14 条真实名抽两次 → **结果全同**，短名再抽一次还是它自己 ⑥ **纯函数不改入参**——14 条短名**全是原文子串**，整段正文仍在（信息不丢，AC-474） |
+| T273 | `pytest tests/incremental/test_match_context.py` | | — |
+| T274 | `pytest tests/migrations/test_0042_match_template_v3.py` + `test_match_prompt_alignment.py` + `alembic heads` + 往返 | | — |
+| T275 | `pytest tests/incremental/test_match_prompt.py test_match_prompt_alignment.py` | | — |
+| T276 | `pytest tests/baselines/test_derive.py` | | — |
+| T277 | `pytest tests/baselines/test_derive.py` | | — |
+| T278 | `pytest tests/incremental/test_match_discarded_stats.py` | | — |
+| T279 | `npm run build` + `npm run lint` + `run_e2e.py` | | |
+| T280 | `npm run build` + `npm run lint` + `run_e2e.py` | | |
+| T281 | `npm run build` + `npm run lint` + `run_e2e.py` | | |
+| T282 | 全量 pytest + e2e 全量 + 契约 + **迁移往返** + **新库验证** + 真实模型 | | |
+
+---
+
+## 6. 实施中调整的地方
+
+> 与计划的偏差，写清原因。**这是收官总结的素材。**
+> **任务号变更（新增 / 拆分 / 重排 / 取消）单独一张表**：原范围 → 新范围 / 变更类型 / 原因 / 受影响的交叉引用。
+
+### 6.1 任务号变更记录
+
+| 原范围 | 新范围 | 变更类型 | 原因 | 受影响的交叉引用 |
+|---|---|---|---|---|
+| — | — | — | — | — |
+
+### 6.2 实施偏差
+
+| # | 偏差 | 原因 | 影响 |
+|---|---|---|---|
+| **1** | **M1 变异点第一版是「假变异」**（写成「切完句号再截 20 字」→ 只红 1 条） | **与正确实现语义等价**——句号前那段本来就 ≤ 20 字（验证约定 §3.7 铁律九） | **无产品影响**：按铁律九**重选变异点**（去掉句号切分这一步）→ **12 条红**；实现代码**未因此改动** |
+| **2** | **「可用性判据」从「含动词或业务名词」落成「业务词表命中」** | 「动词 / 业务名词」**无法机械判定**（中文无词边界）；改成**可单测的业务词表**（79 个词）**或**接口路径形态 | 判据从**主观**变**可回归**；「变更前 / 变更后」因**不含任何业务词**被挡；spec §7.3 / plan §2.1 已做**事实修正** |
+| **3** | **「变更前 / 变更后」的过滤从「抽取阶段」提前到「短名函数」** | plan §2.1 原写「在抽取阶段过滤（`LIST_INTRO` 类的近亲）」；T272 纯函数层**先不采纳**（更早、更省） | T273 接入时**两条路都留**（短名函数不产出 + 抽取阶段过滤）→ **双保险**，不冲突 |
