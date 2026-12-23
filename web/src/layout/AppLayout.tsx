@@ -49,6 +49,12 @@ export default function AppLayout() {
     ? [matched.reduce((longest, item) => (item.key.length > longest.key.length ? item : longest)).key]
     : []
 
+  // 16 期 T281（AC-469 · D13）：**项目详情页 `/projects/:id` 内隐藏左侧导航栏**。
+  // 按路由派生、**零新增全局状态**（不建 Context / Store）。
+  // 只匹配 `/projects/<数字>`——`/projects/available` 也以 `/projects/` 开头，
+  // 用前缀匹配会把它一起误伤（e2e 有 `available` 页 Sider 仍在的对照断言）。
+  const inProject = /^\/projects\/\d+(\/|$)/.test(location.pathname)
+
   async function handleLogout() {
     await logout()
     navigate('/login', { replace: true })
@@ -56,12 +62,15 @@ export default function AppLayout() {
 
   return (
     <Layout style={{ minHeight: '100vh' }}>
-      <Sider theme="light" width={200}>
-        <div style={{ padding: '20px 16px', fontWeight: 600, fontSize: 16 }}>
-          AI 辅助测试平台
-        </div>
-        <Menu mode="inline" selectedKeys={selected} items={items} />
-      </Sider>
+      {/* 项目详情页内不渲染左侧导航栏（T281 · AC-469）；其余页面照旧 */}
+      {inProject ? null : (
+        <Sider theme="light" width={200} data-testid="app-sider">
+          <div style={{ padding: '20px 16px', fontWeight: 600, fontSize: 16 }}>
+            AI 辅助测试平台
+          </div>
+          <Menu mode="inline" selectedKeys={selected} items={items} />
+        </Sider>
+      )}
       <Layout>
         <Header
           style={{

@@ -62,7 +62,9 @@ def test_ac_31_project_lifecycle_ui(admin_page: Page, shot) -> None:
     shot(admin_page, "members")
 
     # 归档（AC-33）
-    admin_page.get_by_role("link", name="我的项目").click()
+    # 16 期 T281（AC-469）：项目详情页内左侧 Sider 已隐藏 → 用【返回我的项目】回列表页
+    admin_page.get_by_test_id("app-back-to-projects").click()
+    expect(admin_page.get_by_test_id("app-sider")).to_be_visible()
     target_row = admin_page.get_by_role("row").filter(has_text=name)
     target_row.get_by_role("button", name="归档").click()
     # 必须限定在浮层内：列表有上百行时 .last 会在 Popconfirm 挂载前误点最后一行的按钮

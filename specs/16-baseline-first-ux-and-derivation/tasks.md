@@ -765,6 +765,39 @@ cd web; npm run build; npm run lint; cd ..
 | **Tab 数不变** | 顶层 tablist 计数 = **8**（R14） |
 | **e2e 波及** | 6 处 `get_by_role("link")` 定位器**逐条实跑确认**（**不许推断**） |
 
+✅ **已完成**（T281 · 本提交 · 项目内隐藏 Sider + 返回按钮）
+
+**实施口径（3 处落地决定）**：
+
+| # | 决定 | 为什么 |
+|---|---|---|
+| 1 | **`inProject = /^\/projects\/\d+(\/|$)/.test(location.pathname)`**（按路由派生、零新增全局状态） | D13；只匹配 `/projects/<数字>`——`/projects/available` 也以 `/projects/` 开头，**写宽会误伤**（e2e 有 `available` 页 Sider 仍在的对照断言钉住） |
+| 2 | **Sider 加 `data-testid="app-sider"`**（antd `Sider` 把 rest props 透传到 `<aside>`）；项目内**不渲染**该节点（不是 `display:none`） | spec §6.1 新 testid；不渲染才能让「项目内 Sider 不可见」有硬断言（`count == 0`）且菜单链接不残留 DOM |
+| 3 | **返回按钮放标题区 `Title` 左侧**（`Space align="center"`，`data-testid="app-back-to-projects"`，点击 `navigate('/projects')`） | D14「离内容最近」；`Typography.Title` 的 `marginBottom` 归 0、外层 `Space` 给 `marginBottom: 8` 保持原间距 |
+
+**T281 的 5 处核对点实跑结果**（截图 `.screenshots/T281/`，4 张逐张看过）：
+
+| 核对点 | 实跑结果 |
+|---|---|
+| **隐藏**（AC-469） | ✅ 进 `/projects/:id` → `app-sider` 计数 0、`link("我的项目")` 计数 0；项目内容可见（`project-overview`） |
+| **恢复**（AC-469） | ✅ 点【← 返回我的项目】→ URL 回 `/projects`、`app-sider` 重新可见、菜单链接恢复 |
+| **零新增状态**（D13） | ✅ 只改 `AppLayout.tsx` 的条件渲染（无 Context / Store / 新依赖） |
+| **Tab 数不变**（R16） | ✅ 项目内顶层 `tablist` 的 tab 计数 = **8**（概览 / 文档 / 基线管理 / 增量分析 / 测试点 / 测试用例 / 自动化执行 / 成员） |
+| **e2e 波及 + 宽度** | ✅ 逐条核查 11 个 `get_by_role("link")` 调用点：真正会破的 **2 处**（`test_applications_ui.py:55`、`test_smoke.py:65`，都在项目详情页内点 Sider 链接）→ **经用户同意改 2 处**（先点 `app-back-to-projects`，不删用例）；其余 9 处都在非项目页 → 不动 · 项目内容区宽度比列表页 **+200px**（断言 190~210 区间）· `/projects/available` 与 `/admin/settings` 的 Sider **仍在**（对照） |
+
+**变异测试 4/4 全部被捕获**（T281 局部编号 MA~MD，只改两个 tsx，跑完还原，不碰库）：
+
+| 变异 | 手法 | 抓到 |
+|---|---|---|
+| **MA** | 正则写宽成 `/^\/projects\//`（误伤 `/projects/available`） | **1 条红**（对照用例 `available_and_admin_pages_keep_sider`） |
+| **MB** | 不隐藏 Sider（`inProject = false`） | **1 条红**（AC-469 主用例：`app-sider` 应为 0） |
+| **MC** | 返回按钮不跳转（`onClick` 空操作） | **1 条红**（AC-469 主用例：URL 回不到 `/projects`） |
+| **MD** | 隐藏条件写成 `/projects` 前缀（列表页也藏了） | **2 条红**（AC-469 主用例 + 对照用例） |
+
+**用例变动**：新建 `tests/e2e/test_workspace_layout_ui.py` **2 条**（AC-469 主链路 / `available` + `admin` 对照）；既有 `test_applications_ui.py` 与 `test_smoke.py` **按用户同意（2026-12-23）各改 1 处**（项目内先点【返回我的项目】再走原链路，不删用例）。
+
+**红线核对**：**5 个代码 + 测试文件**（`AppLayout.tsx` / `ProjectDetailPage.tsx` / 新 e2e / 旧 e2e ×2）+ 三件套文档回填（tasks / spec，**不计入 R14**）= 5 ≤ 5 ✅ · 既有 testid 零改名（R13）· 未新增 npm 依赖（R15）· 顶层 Tab 仍 8 个（R16）· 后端零改动 · 契约锚点不变（20 / 32）
+
 ---
 
 ### T282 · 收尾：真实模型验证 + 全量回归 + 契约核对 + 文档回填
@@ -818,6 +851,7 @@ git diff --name-only migrations/versions/0037_incremental_match_results.py migra
 | **AC-473** | 真实链路重跑 → **Tab ①（变更 / 受影响）非空**，`changed` / `affected` 计数 > 0 |
 | **全量后端** | **数量只增不减**；唯一红仍是登记在册的存量红（`test_ac_185_...`）→ **stash 复核**确认非本期引入 |
 | **e2e 全量** | 新增用例全绿；存量红仍是那 **2 条**（`ac_31_lifecycle` / `ac_33_34_archived`） |
+| **存量 / flaky 红清单（T282 必做 · 2026-12-23 用户提醒）** | 收官时**统一列一张清单**（写进 `收官总结.md`），把 16 期期间暴露的所有非本期引入红**逐条带上复核证据**，避免收官回归误判「新引入」：<br>**① 登记存量红**：`tests/e2e/test_smoke.py::test_ac_31_project_lifecycle_ui`（已归档文案）、`tests/e2e/test_projects_ui.py::test_ac_33_34_archived_project_ui`（已归档文案）、后端 `tests/automation/test_runner.py::test_ac_185_timeout_kills_the_child_process`（stash 复核过）<br>**② 非本期引入（e2e 全量暴露，已复核）**：`tests/e2e/test_automation_ui.py::test_ac_194_link_case_and_run_report_ui`（自动化执行未出「执行完成」——环境存量，T279 时 `git stash` 干净树复核仍红）· `tests/e2e/test_t116_closing_ui.py::test_ac_194_automation_full_flow`（T279 全量红、T280 全量通过 → 并发 flaky）· `tests/e2e/test_derive_progress_ui.py::test_ac_278_only_inner_container_scrolls`（T279 全量红、**单跑 1 passed**、T280 通过 → 并发 flaky）· `tests/e2e/test_t123_closing_ui.py::test_ac_214_process_baseline_full_flow`（T280 全量 `Locator.click` 超时、**单跑 1 passed** → 并发 flaky）<br>**③ 收官判定口径**：清单内红**不计**本期新引入；**清单外**若出现新红 → 按新引入处理、必须查因 |
 | **前端** | `npm run build` 零报错；`npm run lint` **33 warnings / 0 errors**（**零新增**） |
 | **契约** | **20 端点 / 32 字段组**（**零新增端点 → 锚点不变**） |
 | **迁移 head** | **`0042`**（R3） |
@@ -893,7 +927,7 @@ T281 ─────────────────────────
 | T278 | `pytest tests/incremental/test_match_discarded_stats.py --junitxml=var/pytest-t278.xml`<br>`pytest tests/incremental --junitxml=var/pytest-inc-t278.xml`<br>后端全量（干净库串行）<br>`check_frontend_contract.py` | 本文件 **8 passed**（基线 4 + 新增 4：AC-477 两类分离 / 明细同构 / AC-466 新链路补名 / 补名不写回库；另改 2 条：候选剔除改断言 `match_filtered` / 封顶改断言 `match_filtered_truncated`）<br>增量全量 **1425 passed / 0 failed**（基线 1421 + 4，零回归）<br>后端全量 **2971 passed / 1 failed / 0 errors / 0 skipped**（15m11s，165 deselected = e2e，干净库 `aitest_copilot_clean`，**串行**）——**唯一 1 条红是登记在册的存量红** `test_ac_185_timeout_kills_the_child_process`（**非本期引入**：本期对 `app/automation/` 与 `tests/automation/` **零改动**，`git diff` 可证）；junit 对比 T277 的 2968 → **2972 = +4**，与新增 4 条逐条对上<br>**变异测试 4/4 全部被捕获**：① M5a `_stats` 不拆两类 → **4 条红** ② M5b 反向串味（候选剔除同时进两类）→ **3 条红** ③ M5c 只补旧链路不补新链路目标名 → **1 条红** ④ M5d `match_filtered_truncated` 用错列表长度 → **1 条红**<br>`check_frontend_contract.py`：**前后端字段与路径全部一致**（`EXPECTED_ENDPOINTS = 20` / `EXPECTED_PAIRS = 32` 不变） | **无前台改动**（纯后端 `_stats` 拆分 + 读侧补名 → Playwright / e2e **不适用**）。核对结论：① 同轮「候选剔除 + 实体丢弃」→ `match_discarded` 只含越界那条、`match_filtered` 只含运维侧那条，码集合不相交 ② 两计数各为 1、之和 == 原合计 2 ③ 详情读侧 `match_discarded` / `match_filtered` 的 `target_name` 被补上（查不到留 `None`） ④ 补名是读时注入，库里两表均无 `target_name` 键 ⑤ `stats["discarded"]`（旧链路）与 `result.discarded`（总列表）零改动 |
 | T279 | `cd web; npm run build; npm run lint; cd ..`<br>`.\.venv\Scripts\python.exe scripts\run_e2e.py`（全量）<br>`run_e2e.py -k "t279 or t241_discarded"`（定向） | `npm run build` ✓（仅既有 chunk-size 提示）；`npm run lint` **33 warnings / 0 errors**（与基线一致，零新增；`MatchDiscardedPanel.tsx` 单文件 **0 warnings**）<br>定向 **6 passed**（新增 5 条 + 旧 T241 用例 1 条）<br>e2e 全量 **165 passed / 5 failed**（170 条 = 基线 165 + 新增 5；13m05s）——① 2 条**登记存量红**：`test_ac_31_project_lifecycle_ui` / `test_ac_33_34_archived_project_ui` ② 3 条**非本期引入（`git stash` 干净树复核）**：`test_ac_194_link_case_and_run_report_ui` / `test_ac_194_automation_full_flow`（**干净树仍红**——自动化执行未出「执行完成」提示，环境存量）· `test_ac_278_only_inner_container_scrolls`（全量并发下 flaky，**单跑 1 passed**） ③ T279 新增 5 条**全部绿**<br>**变异测试 5/5 全部被捕获**：① MA 主表混入候选剔除 → **1 条红** ② MB 丢弃码退回原码 → **2 条红**（新用例 + T241 旧用例） ③ MC 主表去掉分页 → **1 条红** ④ MD 原因列去掉省略样式 → **1 条红** ⑤ ME 判定结果退回裸 id → **1 条红** | 截图落 `.screenshots/T279/`（**9 张**，文件名含 AC 编号，逐张看过）：`ac-478-default-entity-only` / `ac-478-filtered-expanded` / `ac-467-page1` / `ac-467-page2` / `ac-465-code-tooltip` / `ac-466-target-name` / `ac-468-reason-tooltip` / `ac-468-reason-ellipsis` / `ac-476-truncated`。**看了哪几处 · 看到了什么**：① 提示条「本轮丢弃 13 条」（**不是 135**）② 折叠条「本轮过滤候选 122 次」（展开后见 `运维侧候选（同名不同域）` 明细）③ 默认表格 13 行 = 实体丢弃数 ④ 丢弃码中文（`目标不在候选清单` / `未给出理由` / `判定自相矛盾`），悬浮 tooltip 显示原码 `MATCH_TARGET_OUT_OF_CANDIDATES` / `MATCH_NO_REASON` ⑤ 「判定结果」列 `功能「账号密码登录」`，查不到目标显示 `—` ⑥ 原因列单行省略不撑表，悬浮 tooltip 见全文 ⑦ 分页器存在：共 25 条、2 页（第 1 页 20 行 / 第 2 页 5 行） ⑧ 截断态提示条「本轮丢弃 268 条（仅展示前 200 条）」+ 分页「共 200 条」10 页 ⑨ 无折行 / 错位 / 空白 |
 | T280 | `cd web; npm run build; npm run lint; cd ..`<br>`.\.venv\Scripts\python.exe scripts\run_e2e.py`（全量）<br>`run_e2e.py -k "t280 or test_ac_458"`（定向） | `npm run build` ✓（仅既有 chunk-size 提示）；`npm run lint` **33 warnings / 0 errors**（与基线一致，零新增；两个改动 tsx 单文件 **0 warnings**）<br>定向 **9 passed**（新增 3 条 + 旧 `test_ac_458_*` 6 条全绿）<br>e2e 全量 **169 passed / 4 failed**（173 条 = 基线 170 + 新增 3；13m53s）——① 2 条**登记存量红**：`test_ac_31_project_lifecycle_ui` / `test_ac_33_34_archived_project_ui` ② 2 条**非本期引入**：`test_ac_194_link_case_and_run_report_ui`（环境存量，T279 时已 `git stash` 干净树复核仍红）· `test_ac_214_process_baseline_full_flow`（全量并发下 `Locator.click` 超时 flaky，**单跑 1 passed**） ③ 上轮 T279 全量红的 `test_ac_194_automation_full_flow` / `test_ac_278_only_inner_container_scrolls` 本轮**通过**（互相印证是并发 flaky） ④ T280 新增 3 条**全部绿**<br>**变异测试 6/6 全部被捕获**：① MA option label 拼回「（将新建）」→ **3 条红** ② MB 不渲染独立 Tag → **3 条红** ③ MC 行内不预填 → **1 条红** ④ MD 预填锁死输入（忽略 parents）→ **1 条红** ⑤ ME feature_point 的 disabled 放开 → **1 条红** ⑥ MF 弹窗不挂 `aiTestId` → **1 条红**（旧用例 T268.3.2） | 截图落 `.screenshots/T280/`（**5 张**，文件名含 AC 编号，逐张看过）：`ac-463-inline-prefill` / `ac-463-inline-after-edit` / `ac-462-inline-dropdown` / `ac-462-modal` / `ac-462-modal-dropdown`。**看了哪几处 · 看到了什么**：① 行内 AI 建议行：显示值 **文件共享**（不带括号）+ 两个独立 Tag「新建」「AI 推导」 ② 行内下拉展开：选项 `文件共享 [新建][AI 推导]`、`登录模块`（干净名、无 Tag） ③ 无 AI 建议 function 行：占位「选择或输入模块名」、无 Tag；手输「账单管理」后显示 + 新建 Tag ④ feature_point 行：下拉仍灰置（disabled） ⑤ 采纳弹窗：模块名 **文件共享** 干净 + 两个独立 Tag；无「AI 推导：xxx」灰字（已升级为 Tag） ⑥ 弹窗下拉：AI 建议项干净 + 两 Tag；「登录模块」无 Tag ⑦ 无折行 / 错位 / 空白 |
-| T281 | `npm run build` + `npm run lint` + `run_e2e.py` | | |
+| T281 | `cd web; npm run build; npm run lint; cd ..`<br>`.\.venv\Scripts\python.exe scripts\run_e2e.py`（全量）<br>`run_e2e.py -k "t281 or test_ac_41_to_44_applications_ui or test_ac_31_project_lifecycle_ui"`（定向） | `npm run build` ✓（仅既有 chunk-size 提示）；`npm run lint` **33 warnings / 0 errors**（与基线一致，零新增；两个改动 tsx 单文件各 1 warning 为既有 `set-state-in-effect`）<br>定向 **3 passed / 1 failed**（新增 2 条 + 旧 `test_ac_41_to_44_applications_ui` 绿；唯一红 = **登记存量红** `test_ac_31_project_lifecycle_ui`，失败点仍在原处 `tests/e2e/test_smoke.py:73`「已归档」，L65-67 适配处已通过）<br>e2e 全量 **170 passed / 5 failed**（175 条 = 基线 173 + 新增 2；13m29s）——① 2 条**登记存量红**：`test_ac_31_project_lifecycle_ui` / `test_ac_33_34_archived_project_ui` ② 3 条**非本期引入（存量 / flaky，已记入 T282 清单）**：`test_ac_194_link_case_and_run_report_ui`（环境存量）· `test_ac_278_only_inner_container_scrolls`（并发 flaky，单跑 1 passed）· `test_ac_194_automation_full_flow`（并发 flaky，T279 红 / T280 绿 / 本轮红） ③ T281 新增 2 条**全部绿** ④ 首次全量暴露新用例 test bug（`admin_page` 建项目前已加载列表、行陈旧）→ 补 `page.reload()` 后 `-k t281` 2 passed，重跑全量通过<br>**变异测试 4/4 全部被捕获**：① MA 正则写宽成 `/^\/projects\//` → **1 条红**（available 对照用例）② MB `inProject = false` → **1 条红**（`app-sider` 应 0）③ MC 返回按钮 `onClick={() => undefined}` → **1 条红**（URL 回不到 `/projects`）④ MD `location.pathname.startsWith('/projects')` → **2 条红**（每个跑完还原文件；还原后 `npm run build` ✓、`npm run lint` 33 warnings / 0 errors） | 截图落 `.screenshots/T281/`（**4 张**，文件名含 AC 编号，逐张看过）：`ac-469-list-with-sider` / `ac-469-project-no-sider` / `ac-469-back-restored` / `ac-469-available-keeps-sider`。**看了哪几处 · 看到了什么**：① 列表页 `/projects`：左侧导航栏在（含「我的项目」「可申请项目」「全局申请」等）② 项目详情页 `/projects/:id`：**左侧导航栏整块消失**、内容区左移占满（宽度差 +200px）、左上标题区出现【← 返回我的项目】+ 项目名、顶层 Tab 仍 **8 个** ③ 点返回后：URL 回 `/projects`、左侧导航栏恢复、标题「我的项目」可见 ④ `/projects/available` 页：左侧导航栏**仍在**（防正则写宽误伤）⑤ 无折行 / 错位 / 空白 |
 | T282 | 全量 pytest + e2e 全量 + 契约 + **迁移往返** + **新库验证** + 真实模型 | | |
 
 ---
@@ -929,3 +963,4 @@ T281 ─────────────────────────
 | **11** | **T279：既有 e2e `test_match_analysis_ui.py::test_match_analysis_t241_discarded_panel_ui` 改了 2 处断言**（原断言裸码文本 `MATCH_TARGET_OUT_OF_CANDIDATES` / `MATCH_NO_REASON`） | spec §7.1「零处改动」里对 `test_match_analysis_ui.py` 的 Tab ③ 断言留了「**实施期核实，不预判**」；实跑确认这 2 处断言裸码 → 改中文码后必红。**2026-12-23 用户同意**改成「中文码 + 悬浮原码」断言（与 AC-465 同口径） | 旧用例的意图（「每条都有丢弃码 + 目标名 + 原因」）不变；`tests/e2e` 其余文件 0 改动；仍为 5 个文件 ≤ 5 红线；spec §7.1 / §7.2 已做事实修正 |
 | **12** | **T280：既有 e2e `test_match_manual_adjust_ui.py::test_ac_458_adopt_modal_allows_editing_three_fields_ui` 改了 3 行断言 + docstring 1 行**（原断言灰字 `match-draft-module-ai-suggested` 含「账号模块」） | 方案 A（用户拍板）：弹窗灰字「AI 推导：xxx」**升级为独立 Tag**（只标来源），模块名回到 Select 内（干净名）→ 原第 3 条断言「Tag 含账号模块」必红。**2026-12-23 用户同意**改为「断言 Tag 可见 + 「账号模块」仍在 Select 内」，**不删用例** | 旧用例意图（AI 来源标记可见 + 模块默认值 = AI 建议名）不变；既有 testid `match-draft-module-ai-suggested` 保留（挂到 Tag 上）；spec §7.1 / §7.2 已登记 |
 | **13** | **R14 红线口径变更（用户定稿，2026-12-23）**：「单任务改动文件数 ≤ 5」**只计代码 + 测试文件**；`spec.md` / `plan.md` / `tasks.md` 三件套回填**不计入** | T280 若把 spec.md 算进去会变 6 个文件（> 5）——用户明确「三件套回填不算红线，只计代码 + 测试」 | 已写进 §0.1 R14 行 + §1.1 第 7 条 + §2 抬头注记；**全任务生效**（T280 起按新口径核对：4 个代码/测试文件） |
+| **14** | **T281：既有 e2e 改了 2 处（各 1 处）**：`test_applications_ui.py`（点「全局申请」前先点 `app-back-to-projects` 回 `/projects`，再点 Sider 链接）与 `test_smoke.py`（`link("我的项目")` 换成点 `app-back-to-projects`） | 16 期 T281 在项目详情页内**隐藏 Sider**（D13）→ 方案稿预登记的「6 处 `get_by_role("link")` 定位器」逐条核查：11 个调用点里**只有这 2 处**在项目详情页内点 Sider 链接，会破（`applications` 绿→红、`smoke` 失败点前移）。**2026-12-23 用户同意**改成「先点返回按钮再走原链路」，不删用例 | 两处旧用例意图不变（`applications` 仍测 AC-41~44 全链路；`smoke` 仍测 AC-31/33/35/40，失败点回到原存量红「已归档」）；其余 9 个调用点零改动；5 个代码/测试文件 ≤ 5 红线；spec §7.1 / §7.2 已登记 |

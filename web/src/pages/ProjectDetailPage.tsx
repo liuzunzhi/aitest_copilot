@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
   App as AntdApp,
+  Button,
   Card,
   Descriptions,
   Space,
   Tabs,
   Typography,
 } from 'antd'
-import { useLocation, useParams } from 'react-router-dom'
+import { useLocation, useNavigate, useParams } from 'react-router-dom'
 
 import {
   addMember,
@@ -37,6 +38,7 @@ export default function ProjectDetailPage() {
   const { id } = useParams()
   const projectId = Number(id)
   const location = useLocation()
+  const navigate = useNavigate()
   const { user } = useAuth()
   const { message } = AntdApp.useApp()
 
@@ -174,9 +176,19 @@ export default function ProjectDetailPage() {
 
   return (
     <div>
-      <Typography.Title level={4} style={{ marginTop: 0 }}>
-        {projectName ?? `项目 #${projectId}`}
-      </Typography.Title>
+      {/* 16 期 T281（AC-469 · D14）：项目内左侧导航栏已隐藏 →
+          标题区左侧放【← 返回我的项目】（离内容最近）。 */}
+      <Space align="center" size={12} style={{ marginBottom: 8 }}>
+        <Button
+          data-testid="app-back-to-projects"
+          onClick={() => navigate('/projects')}
+        >
+          ← 返回我的项目
+        </Button>
+        <Typography.Title level={4} style={{ marginTop: 0, marginBottom: 0 }}>
+          {projectName ?? `项目 #${projectId}`}
+        </Typography.Title>
+      </Space>
 
       <Tabs
         activeKey={activeTab}

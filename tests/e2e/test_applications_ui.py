@@ -52,6 +52,10 @@ def test_ac_41_to_44_applications_ui(
     shot(applicant_page, "my-applications")
 
     # AC-43：全局申请记录
+    # 16 期 T281（AC-469）：项目详情页内左侧 Sider 已隐藏 → 先点【返回我的项目】
+    # 回列表页（Sider 恢复），再点 Sider 的「全局申请」入口。
+    admin_page.get_by_test_id("app-back-to-projects").click()
+    expect(admin_page.get_by_test_id("app-sider")).to_be_visible()
     admin_page.get_by_role("link", name="全局申请").click()
     expect(admin_page.get_by_role("heading", name="全局申请记录")).to_be_visible()
     global_row = admin_page.get_by_role("row").filter(has_text=applicant["username"])
