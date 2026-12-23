@@ -1036,3 +1036,159 @@ def test_ac_461_normalize_is_idempotent(name):
     once = derive_engine.normalize_name(name)
 
     assert derive_engine.normalize_name(once) == once
+
+
+# ------------------------- AC-459 / AC-470 / R17：`_MergedTree` 合并键改归一化（16 期 T277）
+#
+# 模块键 + 功能键改用 `normalize_name`（**功能点层不动**，D5）；归并后取**核心名**（D3）。
+
+
+def test_ac_459_three_module_variants_merge_into_one_core_name_candidate(db, provider):
+    """AC-459：三章各产出「登录功能模块」「登录功能界面」「登录」→ **1 个候选「登录」**。
+
+    其下**功能 / 功能点全部保留**；章节出处取第一次出现的章节。
+    """
+    template = derive_template(db)
+    chapters = _engine_chapters(
+        ("3.1 登录功能模块", "账号密码登录"),
+        ("3.2 登录功能界面", "短信验证码登录"),
+        ("3.3 登录", "扫码登录"),
+    )
+    provider.queue = [
+        modules_json(
+            module_node(
+                "登录功能模块",
+                function_node("账号密码登录", point_node("错误次数限制")),
+            )
+        ),
+        modules_json(
+            module_node(
+                "登录功能界面",
+                function_node("短信验证码登录", point_node("验证码有效期")),
+            )
+        ),
+        modules_json(
+            module_node("登录", function_node("扫码登录", point_node("二维码失效时间")))
+        ),
+    ]
+
+    result = _run_engine(chapters, provider=provider, template=template)
+
+    assert result.module_count == 1
+    module = result.modules[0]
+    # D3：归并后取「核心名」
+    assert module.name == "登录"
+    assert module.source_chapter_id == chapters[0]["id"]
+    assert sorted(f.name for f in module.children) == [
+        "扫码登录",
+        "短信验证码登录",
+        "账号密码登录",
+    ]
+    assert sorted(p.name for f in module.children for p in f.children) == [
+        "二维码失效时间",
+        "错误次数限制",
+        "验证码有效期",
+    ]
+
+
+def test_ac_470_same_function_across_chapters_merges_and_keeps_points(db, provider):
+    """AC-470：两章各产出一个「登录页」→ **1 个功能**，其下功能点全部保留。"""
+    template = derive_template(db)
+    chapters = _engine_chapters(
+        ("3.1 登录页-账号", "账号密码登录"),
+        ("3.2 登录页-辅助", "忘记密码"),
+    )
+    provider.queue = [
+        modules_json(
+            module_node("登录", function_node("登录页", point_node("账号密码输入框")))
+        ),
+        modules_json(
+            module_node(
+                "登录功能模块", function_node("登录页", point_node("忘记密码入口"))
+            )
+        ),
+    ]
+
+    result = _run_engine(chapters, provider=provider, template=template)
+
+    assert result.module_count == 1
+    module = result.modules[0]
+    assert module.name == "登录"
+    assert [f.name for f in module.children] == ["登录页"]
+    assert [p.name for p in module.children[0].children] == [
+        "账号密码输入框",
+        "忘记密码入口",
+    ]
+
+
+def test_function_key_is_normalized_too(db, provider):
+    """功能键也归一化：「账号密码登录功能」与「账号密码登录」→ 1 个功能「账号密码登录」。"""
+    template = derive_template(db)
+    chapters = _engine_chapters(("3.1", "账号密码登录"), ("3.2", "账号密码登录"))
+    provider.queue = [
+        modules_json(module_node("登录", function_node("账号密码登录功能"))),
+        modules_json(module_node("登录模块", function_node("账号密码登录"))),
+    ]
+
+    result = _run_engine(chapters, provider=provider, template=template)
+
+    assert result.module_count == 1
+    module = result.modules[0]
+    assert module.name == "登录"
+    assert [f.name for f in module.children] == ["账号密码登录"]
+
+
+def test_r17_merge_keeps_feature_point_count_and_parent_function(db, provider):
+    """R17：归并前后**功能点总数一致**、每个功能点的**父功能**一致。"""
+    template = derive_template(db)
+    chapters = _engine_chapters(("3.1 登录功能模块", "账号密码登录"), ("3.2 登录功能界面", "账号密码登录"))
+    provider.queue = [
+        modules_json(
+            module_node(
+                "登录功能模块",
+                function_node(
+                    "账号密码登录",
+                    point_node("错误次数限制"),
+                    point_node("验证码校验"),
+                ),
+            )
+        ),
+        modules_json(
+            module_node(
+                "登录功能界面",
+                function_node("账号密码登录", point_node("密码找回")),
+            )
+        ),
+    ]
+
+    result = _run_engine(chapters, provider=provider, template=template)
+
+    # 归并前（两章排队数据）功能点共 3 个 → 归并后仍是 3 个（一个没丢）
+    assert result.feature_point_count == 3
+    module = result.modules[0]
+    parent_by_point = {
+        point.name: function.name
+        for function in module.children
+        for point in function.children
+    }
+    assert parent_by_point == {
+        "错误次数限制": "账号密码登录",
+        "验证码校验": "账号密码登录",
+        "密码找回": "账号密码登录",
+    }
+
+
+def test_feature_point_names_are_not_normalized(db, provider):
+    """D5：**功能点层不参与改名**——「订单管理」保留原样（不剥「管理」）。"""
+    template = derive_template(db)
+    chapters = _engine_chapters(("3.1 支付", "下单"))
+    provider.queue = [
+        modules_json(
+            module_node("支付", function_node("下单", point_node("订单管理")))
+        )
+    ]
+
+    result = _run_engine(chapters, provider=provider, template=template)
+
+    point = result.modules[0].children[0].children[0]
+    assert point.name == "订单管理"

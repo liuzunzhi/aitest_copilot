@@ -473,6 +473,39 @@
 | **写路径零改动** | `run_derive` 的调模型循环**未改**（R13 / Z13） |
 | **口径正文已定稿** | 「按业务概念命名」的那段正文**已写好**，可交给 T274 落进 `0042` |
 
+✅ **已完成**（T277 · 本提交 · 合并键改归一化 + 取核心名）
+
+**实施口径（3 处落地决定）**：
+
+| # | 决定 | 为什么 |
+|---|---|---|
+| 1 | **模块键 + 功能键改用 `normalize_name`**；新建 `CandidateNode` 的 `name` 直接写**核心名** | D3「归并后取核心名」：归一化结果**既是合并键、也是落库名**（不用先存原名再改名） |
+| 2 | **功能点层不动**：点仍按原名精确去重，不归一化、不改名 | D5：功能点不参与改名（避免层级错乱）；「订单管理」保留原样 |
+| 3 | **`run_derive` / `build_user_prompt` / `parse_modules` / `_fill_missing` 零改动**（只改 `_MergedTree.add` 的 3 处取值） | R13 / Z13「写路径零改动」；归一化只在合并那一刻发生，调模型循环逐字未动 |
+
+**T277 的 5 处核对点实跑结果**：
+
+| 核对点 | 实跑结果 |
+|---|---|
+| **模块归并** | ✅ 三章产出「登录功能模块」「登录功能界面」「登录」→ **1 个候选「登录」**（核心名），3 个功能 + 3 个功能点全保留，`source_chapter_id` 取第一次出现（AC-459） |
+| **功能归并** | ✅ 跨章两个「登录页」→ **1 个功能**，两个功能点全保留（AC-470）；「账号密码登录功能」与「账号密码登录」→ 1 个功能「账号密码登录」 |
+| **挂载不变** | ✅ 归并前 3 个功能点 → 归并后仍 3 个；每个点的父功能都还是「账号密码登录」（R17） |
+| **写路径零改动** | ✅ `git diff` 的改动只落在 `normalize_name`（T276）与 `_MergedTree.add`（本 Task）；`run_derive` 的调模型循环**零改动**（R13 / Z13） |
+| **口径正文已定稿** | ✅ 前置 T274 已把【命名口径】段落进 `0042`（`DERIVE_NAMING_SECTION`，含管理员 3 条归集规则）；本 Task 不再碰迁移 |
+
+**变异测试 4/4 全部被捕获**（T277 局部编号 A~D，避开 plan §2.7 的 M8（前端）；只改 `derive.py`，跑完还原，**不碰库**）：
+
+| 变异 | 手法 | 抓到 |
+|---|---|---|
+| **A** | 模块键退回精确同名 | **4 条红**（AC-459 三章不归并成 3 个候选 + AC-470 + 功能键变体 + R17） |
+| **B** | 功能键退回精确同名 | **1 条红**（「账号密码登录功能」vs「账号密码登录」不合并） |
+| **C** | 模块名取原名而不是核心名（键仍归一化） | **1 条红**（AC-459 的 `assert '登录功能模块' == '登录'`） |
+| **D** | 功能点也做归一化 | **1 条红**（「订单管理」被剥成「订单」——D5「功能点层不动」） |
+
+**新增用例**：`tests/baselines/test_derive.py` 追加 **5 条**（AC-459 三表述归并 / AC-470 跨章登录页 / 功能键变体 / R17 挂载不变 / 功能点不改名）→ `test_derive.py` **48 → 53 passed**；既有 `test_ac_123_same_module_across_chapters_is_merged` **零改动仍绿**（「用户登录」无后缀 → 行为不变）
+
+**红线核对**：**2 个代码文件** + 3 个文档 = 5 个 ≤ 5 ✅ · `app/models/`、`migrations/versions/`（含 `0042`）、`app/incremental/`、`web/` **零改动** · 无 `delete(` · 契约锚点不变 · 前端 **零改动**（Playwright / e2e **不适用**）
+
 ---
 
 ### T278 · 后端：`_stats` 拆两类 + 目标名读侧补名
@@ -745,7 +778,7 @@ T281 ─────────────────────────
 | T274 | `pytest tests/migrations/test_0042_match_template_v3.py`<br>`pytest tests/incremental/test_match_prompt_alignment.py`<br>`pytest tests/incremental`<br>`pytest tests/baselines tests/migrations`<br>后端全量（干净库串行）<br>`alembic upgrade head` + `downgrade 0041` + `upgrade head`<br>`alembic heads` + `check_migrations.py` + `check_migration.py`<br>新库验证（AC-482） | 新文件 **28 passed**（AC-471 ×6 / AC-480 ×4 / AC-481 ×1 / 幂等 ×2 / 护栏 ×6 / 推导模板 ×9；**口径变更后**：删除跳过用例，新增「管理员规则并入 / 覆盖 v4」用例）<br>对齐文件 **19 passed**（含**真跑**的 `downgrade 0041` → `upgrade head` 往返）<br>增量全量 **1418 passed / 0 failed**（基线 1417 + 1，零回归）<br>`tests/baselines` + `tests/migrations` **263 passed / 0 failed**<br>后端全量 **2938 passed / 1 failed / 0 errors / 0 skipped**（14m51s，干净库 `aitest_copilot_clean`，**串行**）——**唯一 1 条红是登记在册的存量红** `test_ac_185_timeout_kills_the_child_process`（**非本期引入**：本期对 `app/automation/` 与 `tests/automation/` **零改动**，`git diff` 可证）；junit 对比 T273 的 2913 → **2939 = +26**，与新增 25 + 1 条逐条对上<br>**迁移往返**：`downgrade 0042 → 0041` 后 `version_no == 2` 且正文 **== `0040` 的 V2 常量**（≠ V1）→ `upgrade head` 回到 V3 且**正文逐字一致**；更深一层 `0042 → 0041 → 0040 → 0039` 全链降级 + 逐级升回**也走通**<br>**head** = `0042 (head)`；`check_migrations.py` **0 ERROR**（17 WARN 全是历史文件，无一条来自 `0042`）；`check_migration.py --name ck_ptemplates_type_name` **零漂移**<br>**新库验证（AC-482）**：全新空库 `upgrade head` → `version_no == 3` 且正文含两个新键（**证明迁移自己保证新库与老库一致，不手工同步五库**）<br>**变异测试 6/6 全部被捕获**：① M1 模板去掉 `matched_target_id` → **3 条红** ② M2 降级还原到 V1 → **5 条红** ③ M3 upgrade 不带幂等保护 → **2 条红** ④ M4 改 `0040` 让降级链断 → **4 条红** ⑤ M5 推导模板 V3 丢掉【模块归属规则】段 → **5 条红** ⑥ M6 推导模板升版退回「人工改动报错」 → **1 条红**（每个跑完**还原文件 + 重跑 `upgrade head` 还原库**；口径变更后 M1~M4 重跑复核，条数不变） | **无前台改动**（纯迁移 Task，**零前端改动** → Playwright / e2e **不适用**）。核对结论：① 四个库的匹配模板正文全部 == `0042` 的 V3 常量、`version_no` 全为 3、正文含 `matched_target_id` / `matched_target_type` ② 推导模板正文含【命名口径】段 + 【模块归属规则】段（**2026-12-23 口径变更后**：管理员 `version_no=4` 被 V3 覆盖，3 条归集规则**已并入** V3；四库推导模板均 `version_no=3` 且正文 == V3）③ 前缀 `[MATCH_SYSTEM]` / `[DERIVE_SYSTEM]` 逐字未动 ④ 填法说明含「必须从候选清单里选 id」与「给不出就判 null」⑤ `git diff` 对 `0037`/`0040`/`0041` **输出为空** ⑥ `0042` 里**无** `op.add_column` / `op.create_table` / `op.drop_column` ⑦ `git diff` 扫 `delete(` / `.delete()` **输出为空** ⑧ `app/**/router.py` **零改动**，契约脚本 `EXPECTED_ENDPOINTS = 20` / `EXPECTED_PAIRS = 32` **锚点未变** ⑨ `web/` **零改动**（`npm run build` / `npm run lint` / e2e **不适用**——本期零前端改动） |
 | T275 | `pytest tests/incremental/test_match_prompt.py tests/incremental/test_match_prompt_alignment.py --junitxml=var/pytest-t275.xml`<br>`pytest tests/incremental --junitxml=var/pytest-inc-t275.xml`<br>后端全量（干净库串行）<br>`check_frontend_contract.py` | 定向 **75 passed / 0 failed**（`test_match_prompt.py` **56 passed**（基线 53 + 新增 3 条）/ `test_match_prompt_alignment.py` **19 passed**（零改动仍绿））<br>增量全量 **1421 passed / 0 failed**（基线 1418 + 3，零回归）<br>后端全量 **2944 passed / 1 failed / 0 errors / 0 skipped**（13m57s，165 deselected = e2e，干净库 `aitest_copilot_clean`，**串行**）——**唯一 1 条红是登记在册的存量红** `test_ac_185_timeout_kills_the_child_process`（**非本期引入**：本期对 `app/automation/` 与 `tests/automation/` **零改动**，`git diff` 可证）；junit 对比 T274 的 2939 → **2945 = +6**（= T274 口径变更 +3（25 → 28）+ T275 +3，逐条对上）<br>**变异测试 M7 两方向全部被捕获**：① M7a 只改 `OUTPUT_REQUIREMENT`（去掉 `matched_target_id`）→ **3 条红** ② M7b 只改模板 V3（去掉 `matched_target_type`）→ **1 条红**（同构钉子）<br>`check_frontend_contract.py`：**前后端字段与路径全部一致**（`EXPECTED_ENDPOINTS = 20` / `EXPECTED_PAIRS = 32` 不变） | **无前台改动**（纯后端 `OUTPUT_REQUIREMENT` 常量 + 单测 → Playwright / e2e **不适用**）。核对结论：① 两处同构——模板 V3 键集合 = **7 键**、`OUTPUT_REQUIREMENT` = **8 键**（多出 `target_module_name` = 登记在册的 T246 单边既有差异）、`output_keys - template_keys == {"target_module_name"}` ② 填法说明与模板同句（「必须从候选清单里选 id」「给不出就判 null」）③ `## 输出要求` 仍在末尾、候选排序稳定（`test_user_prompt_is_stable_across_calls` 仍绿）④ 零模型调用增量（`test_run_match_default_mock_is_new` `len(provider.calls)==1` · `test_run_match_caps_entities_at_100` `calls==MAX_ENTITIES` 仍绿） |
 | T276 | `pytest tests/baselines/test_derive.py --junitxml=var/pytest-t276.xml`<br>`pytest tests/baselines --junitxml=var/pytest-baselines-t276.xml`<br>后端全量（干净库串行）<br>`check_frontend_contract.py` | 本文件 **48 passed**（基线 30 + 新增 18：词表 1 / 主路径 1 / 对例 1 / 前缀超集 1 / 整段剥离 1 / 连剥 1 / 不为空 1 / 空白 1 / 幂等参数化 10）<br>`tests/baselines` 全量 **256 passed / 0 failed**（零回归）<br>后端全量 **2962 passed / 1 failed / 0 errors / 0 skipped**（15m07s，165 deselected = e2e，干净库 `aitest_copilot_clean`，**串行**）——**唯一 1 条红是登记在册的存量红** `test_ac_185_timeout_kills_the_child_process`（**非本期引入**：本期对 `app/automation/` 与 `tests/automation/` **零改动**，`git diff` 可证）；junit 对比 T275 的 2945 → **2963 = +18**，与新增 18 条逐条对上<br>**变异测试 2/2 全部被捕获**：① M3 改成「包含即剥」→ **2 条红**（AC-460 对例 + 整段剥离） ② M4 去掉幂等保护（只剥一层）→ **2 条红**（连剥用例 + AC-461 幂等参数化）<br>`check_frontend_contract.py`：**前后端字段与路径全部一致**（`EXPECTED_ENDPOINTS = 20` / `EXPECTED_PAIRS = 32` 不变） | **无前台改动**（纯后端纯函数 + 单测 → Playwright / e2e **不适用**）。核对结论：① 主路径「登录功能模块 / 登录功能界面 / 登录」→ 全为「登录」 ② 对例「系统设置」vs「管理后台」→ 核心名不同（各自原样）→ 不合并 ③ 「文件分享功能」→「文件分享」 ④ 「系统设置」「管理后台」原样不动（只做整段剥离） ⑤ 10 个样本幂等（含「登录功能模块页面」两层剥） |
-| T277 | `pytest tests/baselines/test_derive.py` | | — |
+| T277 | `pytest tests/baselines/test_derive.py --junitxml=var/pytest-t277.xml`<br>`pytest tests/baselines --junitxml=var/pytest-baselines-t277.xml`<br>后端全量（干净库串行）<br>`check_frontend_contract.py` | 本文件 **53 passed**（基线 48 + 新增 5：AC-459 三表述归并 / AC-470 跨章登录页 / 功能键变体 / R17 挂载不变 / 功能点不改名）<br>`tests/baselines` 全量 **261 passed / 0 failed**（零回归）<br>后端全量 **2967 passed / 1 failed / 0 errors / 0 skipped**（11m31s，165 deselected = e2e，干净库 `aitest_copilot_clean`，**串行**）——**唯一 1 条红是登记在册的存量红** `test_ac_185_timeout_kills_the_child_process`（**非本期引入**：本期对 `app/automation/` 与 `tests/automation/` **零改动**，`git diff` 可证）；junit 对比 T276 的 2963 → **2968 = +5**，与新增 5 条逐条对上<br>**变异测试 4/4 全部被捕获**：① A 模块键退回精确同名 → **4 条红** ② B 功能键退回精确同名 → **1 条红** ③ C 模块名取原名而非核心名 → **1 条红** ④ D 功能点也做归一化 → **1 条红**<br>`check_frontend_contract.py`：**前后端字段与路径全部一致**（`EXPECTED_ENDPOINTS = 20` / `EXPECTED_PAIRS = 32` 不变） | **无前台改动**（纯后端合并键 + 单测 → Playwright / e2e **不适用**）。核对结论：① 三章「登录功能模块」「登录功能界面」「登录」→ **1 个候选「登录」**（核心名），3 功能 + 3 功能点全保留，`source_chapter_id` 取首次出现 ② 跨章两个「登录页」→ **1 个功能**，2 个功能点全保留 ③ 「账号密码登录功能」vs「账号密码登录」→ 1 个功能「账号密码登录」 ④ 归并前后功能点总数 3 个一致、父功能均「账号密码登录」（R17） ⑤ 功能点「订单管理」**保留原样**（不剥「管理」） |
 | T278 | `pytest tests/incremental/test_match_discarded_stats.py` | | — |
 | T279 | `npm run build` + `npm run lint` + `run_e2e.py` | | |
 | T280 | `npm run build` + `npm run lint` + `run_e2e.py` | | |
@@ -780,3 +813,4 @@ T281 ─────────────────────────
 | **9** | **`tests/migrations/` 目录**新建 | 产出表要求新测试文件放在 `tests/migrations/`；该目录**当前不存在** → 连目录一起新建（`tests/` 下其他子目录都有 `__init__.py`，但 pytest 的 rootdir 收集**不需要**它——实测不加也能正常收集与运行，故**未加**，避免多一个文件） | pytest 全量 `--collect-only` **零错误**；定向 28 条全绿 |
 | **—** | **T275：无偏差** | 按产出表落地（2 个代码文件 + tasks.md / spec.md 回填）；产出表里 `tests/incremental/test_match_prompt_alignment.py` 写的是「若需补」→ **不补**：DB 正文 == `0042` 的 V3 常量已由 `test_ac_471_db_prompt_matches_v3_constant` 钉住，V3 常量 ↔ `OUTPUT_REQUIREMENT` 的键集合由新增钉子钉住（**传递闭包**已覆盖「库正文 ↔ 末尾段」） | — |
 | **10** | **T276：第 2 层「前缀/超集」不另做「任意前缀即合并」** | spec §3.1 第 2 层一句「核心名相同但一个是另一个的前缀 / 超集 → 合并到较短者」**自相矛盾**（核心名相同就不存在前缀关系），且它给的代表样例「文件分享」vs「文件分享功能」**在第 1 层剥「功能」后已相等**；若按字面做「任意前缀即合并」→「登录」与「登录日志」会被误合成一个模块——与「宁可漏合，不可错合」冲突 | 实现只做**循环剥末尾类型后缀**（`normalize_name`）；第 2 层的代表样例仍成立（两条断言绿）；**无产品缺口**；要放宽成任意前缀归并，需用户显式改 spec。spec §3.1 / plan §2.3 已做事实修正。**2026-12-23 用户拍板：按当前口径执行，不做任意前缀归并** |
+| **—** | **T277：无偏差** | 按产出表落地（`app/baselines/derive.py` 的 `_MergedTree.add` + `tests/baselines/test_derive.py`）；功能点层按 D5 不动、既有 `test_ac_123_same_module_across_chapters_is_merged` 零改动仍绿 | — |

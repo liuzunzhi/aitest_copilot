@@ -353,7 +353,13 @@ def _to_confidence(value: Any) -> Decimal | None:
 
 
 class _MergedTree:
-    """跨章节合并器：同名模块 / 功能 / 功能点只留一条。"""
+    """跨章节合并器：同名模块 / 功能 / 功能点只留一条。
+
+    16 期 T277（S1 / D1~D5）：**模块键与功能键改用 `normalize_name` 归一化**
+    （「登录功能模块」「登录功能界面」「登录」是同一个键「登录」）——
+    合并键就是**核心名**，落到候选上的 `name` 也是它（D3）；
+    **功能点层不参与改名**（D5：按原名精确去重，只保挂载层级）。
+    """
 
     def __init__(self) -> None:
         self.modules: dict[str, CandidateNode] = {}
@@ -366,11 +372,12 @@ class _MergedTree:
         chapter_title: str | None,
     ) -> None:
         for raw in modules:
-            module = self.modules.get(raw["name"])
+            module_name = normalize_name(raw["name"])
+            module = self.modules.get(module_name)
             if module is None:
                 module = CandidateNode(
                     entity_type="module",
-                    name=raw["name"],
+                    name=module_name,
                     description=raw["description"],
                     ui_elements=raw["ui_elements"],
                     constraints=raw["constraints"],
@@ -380,17 +387,18 @@ class _MergedTree:
                     source_chapter_id=chapter_id,
                     source_chapter_title=chapter_title,
                 )
-                self.modules[raw["name"]] = module
+                self.modules[module_name] = module
             else:
                 _fill_missing(module, raw)
 
             functions = {child.name: child for child in module.children}
             for raw_function in raw["functions"]:
-                function = functions.get(raw_function["name"])
+                function_name = normalize_name(raw_function["name"])
+                function = functions.get(function_name)
                 if function is None:
                     function = CandidateNode(
                         entity_type="function",
-                        name=raw_function["name"],
+                        name=function_name,
                         description=raw_function["description"],
                         ui_elements=raw_function["ui_elements"],
                         constraints=raw_function["constraints"],
@@ -401,7 +409,7 @@ class _MergedTree:
                         source_chapter_title=chapter_title,
                     )
                     module.children.append(function)
-                    functions[function.name] = function
+                    functions[function_name] = function
                 else:
                     _fill_missing(function, raw_function)
 
