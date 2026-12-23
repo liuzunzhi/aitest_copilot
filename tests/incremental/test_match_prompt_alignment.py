@@ -1,9 +1,19 @@
-"""匹配模板 Prompt 与后端清洗规则的**双向对齐**（15.5 期 T255 · AC-425 / AC-429）。
+"""匹配模板 Prompt 与后端清洗规则的**双向对齐**（15.5 期 T255 · AC-425 / AC-429；16 期 T274 · AC-471 / AC-480）。
 
 | AC | 断言要点 |
 |---|---|
 | **AC-425** | `NOISE_RULE_CODES`（后端正则兜底）与模板 Prompt 的标题类关键词**双向包含**——删掉任一规则码或任一关键词，用例必须变红 |
 | **AC-429** | 执行迁移 `0040` 后，模板 `version_no` 由 1 变 2 且 `system_prompt` 含【实体抽取口径】段；`downgrade` 后回到 1 且正文还原 |
+| **AC-471** | 执行迁移 `0042` 后，模板 `version_no` = **3** 且正文含 `matched_target_id` / `matched_target_type` 两个契约键 |
+| **AC-480** | `0042` 的降级**还原到 V2（不是 V1）**——V2 含 15.5 期的抽取口径段；降回 V1 会悄悄改变匹配行为 |
+
+**逐字锚点分两类处理**（16 期 T274 · 改迁移文件的必答题）
+
+| 类别 | 用例 | 处理 |
+|---|---|---|
+| 钉「历史迁移常量之间一致性」 | `test_ac_429_v1_constant_matches_0037_seed` / `test_ac_429_v2_is_v1_plus_section` | **不动**——`0037` / `0040` 零改动，这两条**应当仍然绿** |
+| 钉「当前库状态」 | `test_ac_429_template_version_is_3` / `test_ac_471_db_prompt_matches_v3_constant` | 随 `0042` 升版同步 |
+| 钉「`0040` 的降级行为」 | `test_downgrade_*` / `test_upgrade_*` / 往返用例 | **改指 `0042`**——正文升 V3 后 `0040` 的护栏会抛错（那是**预期行为**：它是历史快照） |
 
 **为什么这两条必须钉住**
 
@@ -91,6 +101,12 @@ def migration_0040():
 def migration_0037():
     """迁移 `0037` 的模块（取 V1 正文的权威来源）。"""
     return _load_migration("m0037", "0037_incremental_match_results.py")
+
+
+@pytest.fixture(scope="module")
+def migration_0042():
+    """迁移 `0042` 的模块（取 V3 正文的权威来源——当前库的正文由它承载）。"""
+    return _load_migration("m0042", "0042_match_template_v3.py")
 
 
 def _template(db: Session) -> PromptTemplate:
@@ -184,11 +200,11 @@ def test_ac_429_migration_is_at_least_0040(db: Session):
     assert_migration_at_least(db, "0040")
 
 
-def test_ac_429_template_version_is_2(db: Session):
-    """AC-429：升版后 `version_no` = **2**。"""
+def test_ac_429_template_version_is_3(db: Session):
+    """AC-471：升版后 `version_no` = **3**（`0042` 把 2 升到 3）。"""
     template = _template(db)
 
-    assert template.version_no == 2
+    assert template.version_no == 3
 
 
 def test_ac_429_prompt_contains_extract_rules_section(db: Session):
@@ -224,68 +240,103 @@ def test_ac_429_v2_is_v1_plus_section(db: Session, migration_0040):
     assert migration_0040.EXTRACT_RULES_SECTION in v2
 
 
-def test_ac_429_db_prompt_matches_v2_constant(db: Session, migration_0040):
-    """库里的正文 = 迁移里的 V2 常量（升版真的落地了）。"""
+def test_ac_471_db_prompt_matches_v3_constant(db: Session, migration_0042):
+    """库里的正文 = 迁移 `0042` 的 V3 常量（升版真的落地了）。
+
+    **指向 `0042` 而不是 `0040`**：正文升到 V3 后，`0040` 的 V2 常量已不是当前正文
+    （`0040` 是历史快照，**零改动**——它降级时还原的正是那个 V2）。
+    """
     template = _template(db)
 
-    assert template.system_prompt == migration_0040.MATCH_SYSTEM_PROMPT_V2
+    assert template.system_prompt == migration_0042.MATCH_SYSTEM_PROMPT_V3
 
 
 # ---------------------------------------------------------------- 迁移护栏（纯函数）
+#
+# ⚠️ **钉的是 `0042`（当前 head）的护栏**，不是 `0040` 的——
+# 模板正文已升到 V3，`0040` 的升版 / 降级护栏在 V3 上**会抛错**（那是**预期行为**：
+# `0040` 是历史快照，只在旧版本区间内有效）。
+# `0040` 自身的常量一致性由上面两条用例钉住（**它零改动**）。
 
 
-def test_upgrade_is_idempotent(migration_0040):
-    """已是 V2 时**幂等**：版本号不会推到 3。"""
-    version, prompt = migration_0040.compute_upgrade(
-        2, migration_0040.MATCH_SYSTEM_PROMPT_V2
+def test_upgrade_is_idempotent(migration_0042):
+    """已是 V3 时**幂等**：版本号不会推到 4。"""
+    version, prompt = migration_0042.compute_match_upgrade(
+        3, migration_0042.MATCH_SYSTEM_PROMPT_V3
     )
 
-    assert version == 2
-    assert prompt == migration_0040.MATCH_SYSTEM_PROMPT_V2
+    assert version == 3
+    assert prompt == migration_0042.MATCH_SYSTEM_PROMPT_V3
 
 
-def test_upgrade_refuses_manually_edited_prompt(migration_0040):
+def test_upgrade_refuses_manually_edited_prompt(migration_0042):
     """正文被人手工改过 → **拒绝改写**（不让管理员的编辑无声消失）。"""
     with pytest.raises(RuntimeError) as excinfo:
-        migration_0040.compute_upgrade(1, "[MATCH_SYSTEM] 管理员自己改过的正文")
+        migration_0042.compute_match_upgrade(
+            2, "[MATCH_SYSTEM] 管理员自己改过的正文"
+        )
 
     assert "拒绝" in str(excinfo.value)
 
 
-def test_downgrade_refuses_when_version_is_not_2(migration_0040):
-    """降级护栏（P2-8）：`version_no` 不是 2 → **拒绝降级**。
+def test_downgrade_refuses_when_version_is_not_3(migration_0042):
+    """降级护栏：`version_no` 不是 3 → **拒绝降级**。
 
-    管理员把模板改成第 3 版后，用 V1 覆盖会静默抹掉他的编辑。
+    管理员把模板改成了别的版本后，用 V2 覆盖会静默抹掉他的编辑。
     """
     with pytest.raises(RuntimeError) as excinfo:
-        migration_0040.compute_downgrade(3, migration_0040.MATCH_SYSTEM_PROMPT_V2)
+        migration_0042.compute_match_downgrade(
+            2, migration_0042.MATCH_SYSTEM_PROMPT_V2
+        )
 
     assert "拒绝降级" in str(excinfo.value)
 
 
-def test_downgrade_refuses_when_prompt_was_edited(migration_0040):
-    """正文不是 V2（被人改过）→ **拒绝降级**。"""
+def test_downgrade_refuses_when_prompt_was_edited(migration_0042):
+    """正文不是 V3（被人改过）→ **拒绝降级**。"""
     with pytest.raises(RuntimeError) as excinfo:
-        migration_0040.compute_downgrade(2, "[MATCH_SYSTEM] 管理员自己改过的正文")
+        migration_0042.compute_match_downgrade(
+            3, "[MATCH_SYSTEM] 管理员自己改过的正文"
+        )
 
     assert "拒绝" in str(excinfo.value)
 
 
-def test_downgrade_restores_v1(migration_0040):
-    """正常路径：V2 → V1，版本号回 1。"""
-    version, prompt = migration_0040.compute_downgrade(
-        2, migration_0040.MATCH_SYSTEM_PROMPT_V2
+def test_downgrade_restores_v2(migration_0042):
+    """正常路径：V3 → **V2**，版本号回 2（**不是 V1**）。"""
+    version, prompt = migration_0042.compute_match_downgrade(
+        3, migration_0042.MATCH_SYSTEM_PROMPT_V3
     )
 
-    assert version == 1
-    assert prompt == migration_0040.MATCH_SYSTEM_PROMPT_V1
+    assert version == 2
+    assert prompt == migration_0042.MATCH_SYSTEM_PROMPT_V2
+
+
+def test_0040_downgrade_still_works_after_0042_downgrade(migration_0040, migration_0042):
+    """`0042` 降级后，`0040` 的降级护栏**仍然成立**（C7 / R4）。
+
+    `0040` 的降级护栏要求 `version_no == 2` 且正文 == `0040` 的 V2 常量。
+    `0042` 若把正文还原到 **V1**（而不是 V2），这里就会抛错 → `0041 → 0040`
+    的降级链断掉 → 迁移往返验证过不了。
+    """
+    version, prompt = migration_0042.compute_match_downgrade(
+        3, migration_0042.MATCH_SYSTEM_PROMPT_V3
+    )
+
+    # `0042` 降级后的状态，正是 `0040` 降级护栏期待的「旧版本区间」
+    assert version == 2
+    assert prompt == migration_0040.MATCH_SYSTEM_PROMPT_V2
+    # `0040` 的降级护栏接受它（不抛错）
+    down_version, down_prompt = migration_0040.compute_downgrade(version, prompt)
+    assert down_version == 1
+    assert down_prompt == migration_0040.MATCH_SYSTEM_PROMPT_V1
 
 
 # ---------------------------------------------------------------- 迁移往返（真跑）
 
 
-def test_ac_429_downgrade_upgrade_round_trip(migration_0040):
-    """`downgrade` → `upgrade` 往返后，模板**回到 V2 / version_no=2**。
+def test_ac_480_downgrade_upgrade_round_trip(migration_0040, migration_0042):
+    """`downgrade 0042 → 0041` → `upgrade head` 往返后，模板**回到 V3 / version_no=3**。
 
     **真跑迁移**：用**子进程**跑 `alembic`（父进程里跑会污染全局 logging）。
 
@@ -295,8 +346,11 @@ def test_ac_429_downgrade_upgrade_round_trip(migration_0040):
     的 logger 就被**禁用**了，后续用例的 `caplog` 断言（如 AC-422 的
     「保守回退必须打 WARNING」）会**假红**——一个用例污染另一个用例。
 
-    ⚠️ **跑之前必须确认库里是 V2**：本用例**假定**迁移已应用
-    （`test_ac_429_template_version_is_2` 钉住这个前提）。
+    ⚠️ **跑之前必须确认库里是 V3**：本用例**假定**迁移已应用
+    （`test_ac_429_template_version_is_3` 钉住这个前提）。
+
+    **AC-480 的关键断言**：降级后正文 == **`0040` 的 V2 常量（不是 V1）**——
+    降回 V1 会**悄悄改变匹配行为**（丢掉 15.5 期的抽取口径段）。
     """
     import os
     import subprocess
@@ -328,13 +382,29 @@ def test_ac_429_downgrade_upgrade_round_trip(migration_0040):
             text("SELECT version_num FROM alembic_version")
         ).scalar()
     # **用「不低于」口径**（`tests/common/migration_head.py` 的统一约定）：
-    # 本用例要断言的是「`0040` 已应用」，**不是**「全局 head 恰好是 0040」。
+    # 本用例要断言的是「`0042` 已应用」，**不是**「全局 head 恰好是 0042」。
     # 写死等值 = 每加一期迁移就要手改这里（15.6 期加 `0041` 时它就红了）
     # ——它测的根本不是自己的业务，而是全局迁移指针。
-    assert int(current) >= 40, f"库里 head 是 {current}，本用例假定 0040 已应用"
+    assert int(current) >= 42, f"库里 head 是 {current}，本用例假定 0042 已应用"
 
-    down = _alembic("downgrade", "0039")
+    down = _alembic("downgrade", "0041")
     assert down.returncode == 0, f"downgrade 失败：{down.stdout}\n{down.stderr}"
+
+    with engine.connect() as connection:
+        row = connection.execute(
+            text(
+                "SELECT version_no, system_prompt FROM prompt_templates "
+                "WHERE name = :name"
+            ),
+            {"name": MATCH_TEMPLATE_NAME},
+        ).first()
+    assert row is not None
+    # **AC-480：降级还原到 V2（`version_no == 2`），正文逐字等于 `0040` 的 V2 常量**
+    assert int(row[0]) == 2
+    assert str(row[1]) == migration_0040.MATCH_SYSTEM_PROMPT_V2
+    # 明确断言「不是 V1」（V1 不含 15.5 期的抽取口径段）
+    assert str(row[1]) != migration_0040.MATCH_SYSTEM_PROMPT_V1
+
     up = _alembic("upgrade", "head")
     assert up.returncode == 0, f"upgrade 失败：{up.stdout}\n{up.stderr}"
 
@@ -347,5 +417,5 @@ def test_ac_429_downgrade_upgrade_round_trip(migration_0040):
             {"name": MATCH_TEMPLATE_NAME},
         ).first()
     assert row is not None
-    assert int(row[0]) == 2
-    assert str(row[1]) == migration_0040.MATCH_SYSTEM_PROMPT_V2
+    assert int(row[0]) == 3
+    assert str(row[1]) == migration_0042.MATCH_SYSTEM_PROMPT_V3

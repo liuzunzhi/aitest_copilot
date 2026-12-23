@@ -16,8 +16,8 @@
 | **迁移 head（本期目标）** | **`0042`**（**新增一条迁移**：把匹配模板正文升 V3 + 追加抽取口径段；推导模板追加「按业务概念命名」段。**零新列、零新表**） |
 | **迁移的三个不可动的文件** | **`0037` / `0040` / `0041` 零改动**（C6 / Z2）——它们是**历史快照**；`0040` 的升版 / 降级护栏在正文升到 V3 后**会抛错**，所以**不能靠改 `0040` 来承载新正文**，必须**新增 `0042`** |
 | **`0042` 的降级口径** | 匹配模板还原到 **V2**（`version_no=2`，**不是 V1**——V2 含 15.5 期的抽取口径段）；推导模板**去掉**追加的那段（AC-480 / Z4） |
-| **后端全量基线** | **2886 passed / 1 failure / 0 errors / 0 skipped**（15.6 期收官实跑 2026-12-21，干净库 `aitest_copilot_clean`，**串行** 14m27s；**唯一 1 条红是登记在册的存量红** `test_ac_185_timeout_kills_the_child_process`——**stash 复核过**：干净树上单跑**仍红** → **非本期引入**；本期对 `app/automation/` 与 `tests/automation/` **零改动**） |
-| **增量模块基线** | `tests/incremental` **1390 passed / 0 failed** |
+| **后端全量基线** | **2912 passed / 1 failure / 0 errors / 0 skipped**（T273 收官实跑 2026-12-23，干净库 `aitest_copilot_clean`，**串行** 15m23s；**唯一 1 条红是登记在册的存量红** `test_ac_185_timeout_kills_the_child_process`——**stash 复核过**：干净树上单跑**仍红** → **非本期引入**；本期对 `app/automation/` 与 `tests/automation/` **零改动**） |
+| **增量模块基线** | `tests/incremental` **1417 passed / 0 failed**（T273 收官实跑） |
 | **e2e 基线** | **165 条**（15.6 期收官实跑 **163 passed / 2 failed**；**2 条是登记在册的存量红** `ac_31_lifecycle` / `ac_33_34_archived`，**已单独复跑确认**，**不新增**） |
 | **前端基线** | `npm run build` 零报错；`npm run lint` **33 warnings / 0 errors**，本期**零新增** |
 | **契约脚本基线** | `EXPECTED_ENDPOINTS = 20`、`EXPECTED_PAIRS = 32` —— **本期零新增端点 → 两个锚点都不变** |
@@ -274,6 +274,43 @@
 | **逐字锚点分类处理** | **钉 `0040` 常量之间一致性的两条**（`test_ac_429_v1_constant_matches_0037_seed` / `test_ac_429_v2_is_v1_plus_section`）**应当仍绿**（`0040` 零改动）；**只改** `test_ac_429_template_version_is_2` / `test_ac_429_db_prompt_matches_v2_constant` / `test_ac_429_downgrade_*`（改指 `0042`） |
 
 **变异测试**：M6（模板去掉 `matched_target_id`）→ AC-471 红。
+
+✅ **已完成**（T274 · commit `__HASH__` · 纯迁移 Task）
+
+**实施口径（5 处落地决定）**：
+
+| # | 决定 | 为什么 |
+|---|---|---|
+| 1 | **推导模板的「人工改动护栏」= 跳过**（匹配模板仍是**报错**） | **实测逼出来的**：开发库 `aitest_copilot_v2` 的推导模板被管理员**手工改过**（`version_no=4`，自己加了 3 条归集规则）——若报错 → 开发库**永远升不到 head**，整个环境被卡死；【命名口径】段只是**辅助口径**（后端 `_MergedTree` 归一化才是主力），跳过**不影响本期其余交付**，也**不覆盖管理员的编辑** |
+| 2 | **upgrade / downgrade 都「先算后写」**（两个模板都算完才落库） | MySQL DDL 非事务——任一护栏抛错时若已写了一半，库会停在「升了一半」的状态（`alembic_version` 没更新、正文却改了）。`0040` 是「先写后断言」，这里收紧一步 |
+| 3 | **`0042` 里逐字抄了 V1 / V2 / 推导模板 V2**（不 import 别的迁移） | 迁移文件是**历史快照**；`tests/migrations/test_0042_match_template_v3.py` 的 `test_ac_481_historical_migrations_are_untouched` 钉住「本文件的 V2 == `0040` 的 V2 常量」这条防漂移的钉子 |
+| 4 | **推导模板的 V3 追加【命名口径】段**（不是改写原规则 3） | 原规则 3「名称用文档里的原词，不要改写」**方向相反**（鼓励照抄章节标题）；但改写既有规则是更大的动作 → **追加一段**澄清它（「原词」指业务概念本身的原词，不是章节标题的编号与结构描述） |
+| 5 | **`version_no` 口径统一改成「不低于」**（`test_ac_248_derive_template_was_upgraded`：`== 2` → `>= 2`） | 正文变了版本号就 +1 是本项目既定口径（`0030` / `template_service.update_template`）——写死等值 = 每加一期改模板的迁移就要手改这里 |
+
+**T274 的 9 处核对点实跑结果**：
+
+| 核对点 | 实跑结果 |
+|---|---|
+| **契约含两键** | ✅ 库里的正文含 `matched_target_id` / `matched_target_type`（四个库逐库查过，全 True） |
+| **版本号** | ✅ `version_no` = **3**（匹配模板 + 推导模板都是 3；开发库的推导模板因人工改动被跳过，停在 4） |
+| **前缀不动** | ✅ 首行仍是 `[MATCH_SYSTEM]`（推导模板仍是 `[DERIVE_SYSTEM]`） |
+| **填法说明** | ✅ 正文含「**必须从候选清单里选 id**」与「**给不出就判 null**」两句（写死字面量断言） |
+| **历史迁移零改动** | ✅ `git diff migrations/versions/0037_* 0040_* 0041_*` **为空** |
+| **head 正确** | ✅ `alembic heads` = `0042 (head)`；`0042.down_revision == "0041"` |
+| **往返干净** | ✅ `downgrade 0042 → 0041` 后 `version_no == 2` 且正文 **== `0040` 的 V2 常量**（≠ V1）；再 `upgrade → head` 回到 V3 且正文逐字一致。**更深一层**：`0042 → 0041 → 0040 → 0039` 全链降级 + 逐级升回也走通（`0040` 的降级护栏仍成立） |
+| **新库一致** | ✅ 全新空库 `upgrade head` → `version_no == 3` 且正文含两个新键（**不手工同步五库**——迁移自己保证） |
+| **逐字锚点分类处理** | ✅ 钉 `0040` 常量之间一致性的两条**仍绿**（`test_ac_429_v1_constant_matches_0037_seed` / `test_ac_429_v2_is_v1_plus_section`）；只改了「钉当前库状态」与「钉 `0040` 降级行为」的那几条 |
+
+**变异测试 4/4 全部被捕获**（每个都**真的红**，跑完按铁律九**还原文件 + 重跑 `upgrade head` 还原库**）：
+
+| 变异 | 手法 | 抓到 |
+|---|---|---|
+| **M1** | 模板去掉 `matched_target_id`（改成 `target_id`） | **3 条红**（AC-471 的两键断言 + 库正文逐字比对 + 往返用例） |
+| **M2** | 降级还原到 **V1**（而不是 V2） | **5 条红**（AC-480 的 `assert 1 == 2` + 往返纯函数 + 降级护栏 + 往返真跑） |
+| **M3** | `0042` 的 upgrade **不带幂等保护** | **2 条红**（两个文件的幂等用例） |
+| **M4** | 改 `0040` 的 V2 正文一个字 | **4 条红**（AC-481 历史一致性 + AC-480 降级目标 + `0040` 降级护栏 + 往返真跑）——**降级链断**被抓住 |
+
+**红线核对**：**4 个文件**（`0042_match_template_v3.py` / `test_0042_match_template_v3.py` / `test_match_prompt_alignment.py` / `test_structured_description.py`）≤ 5 ✅ · `app/models/` **零改动** · `app/incremental/` **零改动** · 迁移文件 `0037`/`0040`/`0041` **零改动** · `0042` 里**无** `op.add_column` / `op.create_table` / `op.drop_column` · 前端 **零改动**（Playwright / e2e **不适用**）
 
 ---
 
@@ -634,7 +671,7 @@ T281 ─────────────────────────
 |---|---|---|---|
 | T272 | `pytest tests/incremental/test_match_context.py --junitxml=var/pytest-t272.xml`<br>`pytest tests/incremental --junitxml=var/pytest-inc-t272.xml`<br>后端全量（干净库串行） | 新用例 **22 passed**（AC-479 ×13 / AC-475 ×6 / AC-474 ×3）<br>增量全量 **1412 passed / 0 failed**（基线 1390 + 新增 22，零回归）<br>后端全量 **2907 passed / 1 failed / 0 errors / 0 skipped**（13m29s，干净库 `aitest_copilot_clean`，**串行**）——**唯一 1 条红是登记在册的存量红** `test_ac_185_timeout_kills_the_child_process`（**非本期引入**：本期对 `app/automation/` 与 `tests/automation/` **零改动**，`git diff` 可证；junit 对比：**2886 → 2908 = +22 条新绿**，与本 Task 的 22 条新用例**逐条对上**）<br>**变异测试 2/2 全部被捕获**：① M1 不按句号切、整串截 20 字 → **12 条红** ② M2 三处判据不通过都猜一个 → **7 条红** | **无前台改动**（纯后端纯函数，**未接入 `extract_entities`**——接入在 T273）。核对结论：① 「登录失败。同一账号连续失败5次锁定15分钟…」→「**登录失败**」（4 字，**不是**首句截断）② 「/login \| POST \| 修改 \| …」→「**/login**」、 「/qrlogin/status \| GET \| 新增 \| …」→「**/qrlogin/status**」③ 「变更前。…」「变更后。…」→ **`None`**（业务词表不命中）④ 「强制HTTPS需要在部署侧配置证书与跳转规则…」→ **`None`** ⑤ 14 条真实名抽两次 → **结果全同**，短名再抽一次还是它自己 ⑥ **纯函数不改入参**——14 条短名**全是原文子串**，整段正文仍在（信息不丢，AC-474）<br>⑦ **口径说明**：**短名抽取幂等已验**（见上 ⑤）；**「归一化纯函数 + 对例（『系统设置』vs『管理后台』）」归 T276**（`app/baselines/derive.py` 的 S1 归并），**本 Task 不适用**——T272 交付的是**短名抽取**纯函数，不是归一化纯函数 |
 | T273 | `pytest tests/incremental/test_match_context.py --junitxml=var/pytest-t273.xml`<br>`pytest tests/incremental --junitxml=var/pytest-inc-t273.xml`<br>后端全量（干净库串行） | 本文件 **27 passed**（T272 的 22 + 新增 5）<br>增量全量 **1417 passed / 0 failed**（T272 的 1412 + 5，零回归）<br>后端全量 **2912 passed / 1 failed / 0 errors / 0 skipped**（15m23s，干净库 `aitest_copilot_clean`，**串行**）——唯一 1 条红 = 登记在册的存量红 `ac_185`（非本期引入）；junit 对比 T272 的 2908 → **2913 = +5**，与新增 5 条逐条对上<br>**变异测试 2/2 全部被捕获**：① A 关闭接入（`if False`）→ **4 条红** ② B 抽不出时截前 20 字猜 → **1 条红** | **无前台改动**（纯后端接入层）。核对结论：① 超长整段正文（14 条真实实体名）→ 收敛为短名（「登录失败」4 字 /「/login」/「/qrlogin/status」等），字符数 ≤ 20 ② `excerpt` / `context` 仍含整段正文（「同一账号连续失败5次锁定15分钟」）③ 4 条长反例保留原名 + `name_converged=False` ④ ≤ 20 字的短名（「账号密码登录。」）**原样保留**（既有口径零漂移）⑤ DB 级：落库行 `entity_name == "登录失败"` 且 `context_text` 的 `raw_context` 含整段正文 ⑥ 口径正文已定稿（见 T273 节内代码块，交 T274 逐字取用） |
-| T274 | `pytest tests/migrations/test_0042_match_template_v3.py` + `test_match_prompt_alignment.py` + `alembic heads` + 往返 | | — |
+| T274 | `pytest tests/migrations/test_0042_match_template_v3.py`<br>`pytest tests/incremental/test_match_prompt_alignment.py`<br>`pytest tests/incremental`<br>`pytest tests/baselines tests/migrations`<br>后端全量（干净库串行）<br>`alembic upgrade head` + `downgrade 0041` + `upgrade head`<br>`alembic heads` + `check_migrations.py` + `check_migration.py`<br>新库验证（AC-482） | 新文件 **25 passed**（AC-471 ×6 / AC-480 ×4 / AC-481 ×1 / 幂等 ×2 / 护栏 ×6 / 推导模板 ×6）<br>对齐文件 **19 passed**（含**真跑**的 `downgrade 0041` → `upgrade head` 往返）<br>增量全量 **1418 passed / 0 failed**（基线 1417 + 1，零回归）<br>`tests/baselines` + `tests/migrations` **263 passed / 0 failed**<br>后端全量 **2938 passed / 1 failed / 0 errors / 0 skipped**（14m51s，干净库 `aitest_copilot_clean`，**串行**）——**唯一 1 条红是登记在册的存量红** `test_ac_185_timeout_kills_the_child_process`（**非本期引入**：本期对 `app/automation/` 与 `tests/automation/` **零改动**，`git diff` 可证）；junit 对比 T273 的 2913 → **2939 = +26**，与新增 25 + 1 条逐条对上<br>**迁移往返**：`downgrade 0042 → 0041` 后 `version_no == 2` 且正文 **== `0040` 的 V2 常量**（≠ V1）→ `upgrade head` 回到 V3 且**正文逐字一致**；更深一层 `0042 → 0041 → 0040 → 0039` 全链降级 + 逐级升回**也走通**<br>**head** = `0042 (head)`；`check_migrations.py` **0 ERROR**（17 WARN 全是历史文件，无一条来自 `0042`）；`check_migration.py --name ck_ptemplates_type_name` **零漂移**<br>**新库验证（AC-482）**：全新空库 `upgrade head` → `version_no == 3` 且正文含两个新键（**证明迁移自己保证新库与老库一致，不手工同步五库**）<br>**变异测试 4/4 全部被捕获**：① M1 模板去掉 `matched_target_id` → **3 条红** ② M2 降级还原到 V1 → **5 条红** ③ M3 upgrade 不带幂等保护 → **2 条红** ④ M4 改 `0040` 让降级链断 → **4 条红**（每个跑完**还原文件 + 重跑 `upgrade head` 还原库**） | **无前台改动**（纯迁移 Task，**零前端改动** → Playwright / e2e **不适用**）。核对结论：① 四个库的匹配模板正文全部 == `0042` 的 V3 常量、`version_no` 全为 3、正文含 `matched_target_id` / `matched_target_type` ② 推导模板正文含【命名口径】段（**开发库因人工改动被跳过**，管理员的编辑**原样保留**，未被覆盖）③ 前缀 `[MATCH_SYSTEM]` / `[DERIVE_SYSTEM]` 逐字未动 ④ 填法说明含「必须从候选清单里选 id」与「给不出就判 null」⑤ `git diff` 对 `0037`/`0040`/`0041` **输出为空** ⑥ `0042` 里**无** `op.add_column` / `op.create_table` / `op.drop_column` ⑦ `git diff` 扫 `delete(` / `.delete()` **输出为空** ⑧ `app/**/router.py` **零改动**，契约脚本 `EXPECTED_ENDPOINTS = 20` / `EXPECTED_PAIRS = 32` **锚点未变** ⑨ `web/` **零改动**（`npm run build` / `npm run lint` / e2e **不适用**——本期零前端改动） |
 | T275 | `pytest tests/incremental/test_match_prompt.py test_match_prompt_alignment.py` | | — |
 | T276 | `pytest tests/baselines/test_derive.py` | | — |
 | T277 | `pytest tests/baselines/test_derive.py` | | — |
@@ -666,3 +703,7 @@ T281 ─────────────────────────
 | **3** | **「变更前 / 变更后」的过滤从「抽取阶段」提前到「短名函数」** | plan §2.1 原写「在抽取阶段过滤（`LIST_INTRO` 类的近亲）」；T272 纯函数层**先不采纳**（更早、更省） | T273 接入时**两条路都留**（短名函数不产出 + 抽取阶段过滤）→ **双保险**，不冲突 |
 | **4** | **T273 实际改了 3 个代码文件**（多 `app/incremental/match_prompt.py`，+5 行） | 产出表原列 2 个；但 AC-475 的「标记『未收敛』」需要落点 → `RequirementEntity` 加 `name_converged: bool = True`（带默认放末尾，既有构造点零改动） | 仍在 ≤ 5 红线内（3 代码 + tasks.md + spec.md = 5）；spec §7.3 已做事实修正（plan.md 本轮未改） |
 | **5** | **短名收敛只对 > 20 字的名字生效**（原 spec 未写阈值） | 「兜底纯函数」本意是收敛**整段正文**；≤ 20 字的短名（「账号密码登录。」）本身就是可读功能名 → **原样保留** | 既有测试**零改动**（增量全量 1417 passed）；AC-474「≤ 20」仍成立（保留的短名本就 ≤ 20） |
+| **6** | **推导模板的「人工改动护栏」从「报错」改成「跳过」**（匹配模板**仍是报错**） | **实测逼出来的**：开发库 `aitest_copilot_v2` 的推导模板被管理员**手工改过**（`version_no=4`，自己加了 3 条归集规则）——按原口径报错 → 开发库**永远升不到 head**，整个环境被卡死（连 `dev_check` 都过不了） | 匹配模板的契约键**照旧报错**（缺了就等于本期没修）；推导模板的【命名口径】段只是**辅助口径**（后端归一化才是主力），跳过**不覆盖管理员的编辑**、**不影响其余交付**；四个库的迁移全部跑通（开发库的推导模板停在 v4，**原样保留**） |
+| **7** | **upgrade / downgrade 从「先写后断言」收紧成「先算后写」** | MySQL DDL **非事务**——任一护栏抛错时若已写了一半，库会停在「升了一半」的状态（`alembic_version` 没更新、正文却改了），后续 `upgrade head` 会因护栏抛错而**卡死** | `0040` 是「先写后断言」；本迁移**两个模板都算完才落库**——护栏抛错时**一个字都没写**；已加断言（跳过的分支断言「正文没变」）钉住这一点 |
+| **8** | **多改了 `tests/baselines/test_structured_description.py`**（产出表未列） | `0042` 把推导模板 `version_no` 2 → 3 → 该用例的 `== 2` **必然破**（与 §7.1 登记的「模板正文升版 → 版本号断言要同步」同类） | 改成「**不低于**」口径（`>= 2`）——与 `tests/common/migration_head.py` 的统一约定一致；**4 个文件**仍在 ≤ 5 红线内 |
+| **9** | **`tests/migrations/` 目录**新建 | 产出表要求新测试文件放在 `tests/migrations/`；该目录**当前不存在** → 连目录一起新建（`tests/` 下其他子目录都有 `__init__.py`，但 pytest 的 rootdir 收集**不需要**它——实测不加也能正常收集与运行，故**未加**，避免多一个文件） | pytest 全量 `--collect-only` **零错误**；定向 25 条全绿 |

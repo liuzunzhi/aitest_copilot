@@ -94,12 +94,19 @@ def test_ac_248_migration_head_is_0035(db: Session):  # noqa: F821
 
 
 def test_ac_248_derive_template_was_upgraded(db):
-    """推导模板的输出契约含三个新键，且 `version_no` 已升到 2。"""
+    """推导模板的输出契约含三个新键，且 `version_no` 已升到 **2**（或更高）。
+
+    **用「不低于」口径**（`>= 2`）：`0030` 把正文升到 V2（`version_no` 1 → 2），
+    16 期 `0042` 又追加了【命名口径】段（`version_no` 2 → 3）——
+    **正文变了版本号就要 +1** 是本项目的既定口径（见 `0030` 与
+    `template_service.update_template`），所以这里钉「不低于 2」而不是「等于 2」。
+    写死等值 = 每加一期改模板的迁移就要手改这里。
+    """
     template = db.scalar(
         select(PromptTemplate).where(PromptTemplate.task_type == "document_parse")
     )
     assert template is not None, "迁移 0020 应播种一条 document_parse 模板"
-    assert template.version_no == 2, "模板正文变了，版本号必须 +1"
+    assert template.version_no >= 2, "模板正文变了，版本号必须 +1"
     for key in STRUCTURED_COLUMNS:
         assert key in template.system_prompt, f"模板正文缺 {key}"
 
