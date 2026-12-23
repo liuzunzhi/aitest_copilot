@@ -22,8 +22,12 @@ import {
 } from '../api'
 import type { BaselineModule, NewDraft } from '../api'
 import { errorMessage } from '../api/client'
-import MatchDraftAdoptModal from './MatchDraftAdoptModal'
-import type { AdoptFormValue, ParentChoice } from './MatchDraftAdoptModal'
+import MatchDraftAdoptModal, { ModuleOptionLabel } from './MatchDraftAdoptModal'
+import type {
+  AdoptFormValue,
+  ModuleOption,
+  ParentChoice,
+} from './MatchDraftAdoptModal'
 import MatchDraftDetailDrawer from './MatchDraftDetailDrawer'
 
 interface Props {
@@ -155,39 +159,76 @@ export default function MatchNewDraftPanel({
   )
 
   /**
-   * 一条草稿的「所属模块」候选项（**15 期 T246**）。
+   * 一条草稿的「所属模块」候选项（**15 期 T246**；**16 期 T280 改干净名 + 独立 Tag**）。
    *
    * **三条来源合并**：
-   * 1. **基线已有模块**（下拉里能选中的那些）；
-   * 2. **模型给的目标模块名**（`parent_module_name`）——
-   *    它**可能不存在于基线**（模型判「新增」且找不到对应模块），
-   *    这时要**显式列出来**并标成「将新建」，
-   *    让用户一眼看出「这个模块还没有，选它就会新建」；
-   * 3. **用户刚敲进去的名字**（`onSearch` 写入的那一个）。
+   * 1. **基线已有模块**（选中即复用）；
+   * 2. **模型给的目标模块名**（`parent_module_name`）——它**可能不存在于基线**
+   *    （模型判「新增」且找不到对应模块），显式列出来并标 **`新建`** Tag；
+   * 3. **用户刚敲进去的名字**（`onSearch` 写入的那一个，同样标 `新建`）。
    *
-   * **同名时只列一次**（已有模块优先）——避免同一个名字出现两项，
+   * **16 期 T280（AC-462）**：option label 改成**干净名**（不再拼 `（将新建）`）；
+   * 「新建」与「AI 推导」是**两个独立 `Tag`**（放进 option label——
+   * 选中后它同时就是「显示值」的一部分，见 `ModuleOptionLabel`）。
+   *
+   * **同名时只列一次**（已有模块优先）——避免同一个名字出现两项：
    * 用户选了「新建」结果后端却复用了老模块，行为不可预期。
    *
    * **value 统一是字符串**：已有模块用 id 的字符串，
    * 新模块用 `new:<名字>`——`Select` 的 value 类型单一才不会出类型坑。
    */
-  function moduleOptionsFor(row: NewDraft): { value: string; label: string }[] {
-    const options: { value: string; label: string }[] = moduleOptions.map((item) => ({
-      value: String(item.value),
-      label: item.label,
-    }))
+  function moduleOptionsFor(row: NewDraft): ModuleOption[] {
     const typed = parents[row.id]?.moduleName?.trim()
     const suggested = row.parent_module_name?.trim()
+    const isAiSuggested = row.module_name_source === 'ai_suggested'
+    const testId = `match-draft-parent-tag-${row.id}`
+    const options: ModuleOption[] = moduleOptions.map((item) => ({
+      value: String(item.value),
+      name: item.label,
+      label: (
+        <ModuleOptionLabel
+          name={item.label}
+          isAi={isAiSuggested && !!suggested && item.label === suggested}
+          testId={testId}
+        />
+      ),
+    }))
     for (const name of [typed, suggested]) {
       if (!name) continue
       if (modules.some((item) => item.name === name)) continue
-      if (options.some((item) => item.label.startsWith(name))) continue
+      if (options.some((item) => item.value === `new:${name}`)) continue
       options.unshift({
         value: `new:${name}`,
-        label: `${name}（将新建）`,
+        name,
+        label: (
+          <ModuleOptionLabel
+            name={name}
+            isNew
+            isAi={isAiSuggested && name === suggested}
+            testId={testId}
+          />
+        ),
       })
     }
     return options
+  }
+
+  /**
+   * 行内「所属模块」的**显示值**（**16 期 T280 · AC-463 行内预填**）。
+   *
+   * 优先级：**用户手动选过**（`parents[row.id]`）> **AI 建议名**（`parent_module_name`）。
+   * 预填**只是默认值**：下拉仍可打开、可改选已有模块、可手输新模块名（不锁输入）。
+   * 与弹窗 `defaultModuleValue` 同序；行内只改 state，
+   * **落库仍只走弹窗**（15.6 期 D15 不动）。
+   */
+  function currentParentValue(row: NewDraft): string | undefined {
+    const choice = parents[row.id]
+    if (choice?.moduleName) return `new:${choice.moduleName}`
+    if (choice?.moduleId) return String(choice.moduleId)
+    const suggested = row.parent_module_name?.trim()
+    if (!suggested) return undefined
+    const existing = modules.find((item) => item.name === suggested)
+    return existing ? String(existing.id) : `new:${suggested}`
   }
 
   /** 把候选项的 value 解析成「已有模块 id」或「新模块名」。 */
@@ -371,19 +412,14 @@ export default function MatchNewDraftPanel({
           // **值有两种形态**：已有模块的 id，或「用户敲的模块名」。
           // 统一用字符串承载，靠 `new:` 前缀区分两种语义
           // （见 `ParentChoice` 的注释）。
-          value={
-            parents[row.id]?.moduleName
-              ? `new:${parents[row.id].moduleName}`
-              : parents[row.id]?.moduleId
-                ? String(parents[row.id].moduleId)
-                : undefined
-          }
+          // **16 期 T280（AC-463）**：未手选时回退 AI 建议名（预填默认值）。
+          value={currentParentValue(row)}
           placeholder="选择或输入模块名"
           options={moduleOptionsFor(row)}
           showSearch
-          // **按 label 过滤**（`options` 的默认值是 `value`）——
-          // 不改的话用户搜中文会搜不到（value 是数字 id）。
-          optionFilterProp="label"
+          // **按纯文本名过滤**（`options` 的默认值是 `value`；16 期 T280 起
+          // `label` 已是 ReactNode，改按 `name` 过滤，否则搜不到中文）。
+          optionFilterProp="name"
           // **允许输入新模块名**（15 期 T246）：
           // 用户敲的字直接作为「新建模块」的候选项补进下拉，
           // 选中它 → 采纳时后端**同名复用、不存在就自动新建**。

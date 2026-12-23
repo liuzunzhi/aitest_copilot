@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
+import type { ReactNode } from 'react'
 import {
   App as AntdApp,
   Form,
@@ -63,23 +64,111 @@ const ENTITY_TYPE_LABEL: Record<string, string> = {
  */
 const NEW_PREFIX = 'new:'
 
+/**
+ * 「所属模块」下拉选项（16 期 T280）。
+ *
+ * `label` 是**干净名 + 独立 `Tag`**（AC-462）；`name` 是**纯文本名**——
+ * `label` 变成 ReactNode 后 antd 的 `optionFilterProp="label"` 搜索会失效，
+ * 改按 `optionFilterProp="name"` 过滤（见两处 Select）。
+ */
+export interface ModuleOption {
+  value: string
+  name: string
+  label: ReactNode
+}
+
+/**
+ * 「所属模块」选项 label（16 期 T280 · AC-462）：**干净名** + 独立 `Tag`。
+ *
+ * - `新建`：该模块**基线里还没有**（采纳时自动新建）；
+ * - `AI 推导`：这个值来自模型给的建议名（`module_name_source='ai_suggested'`）。
+ *
+ * 两者是**两个独立 `Tag`**（不拼进名字）；选项被选中后，
+ * option label 就是「显示值」的一部分 → 选中态同样带这两个标记。
+ */
+export function ModuleOptionLabel({
+  name,
+  isNew = false,
+  isAi = false,
+  testId,
+  aiTestId,
+}: {
+  name: string
+  isNew?: boolean
+  isAi?: boolean
+  /** 装 Tags 的容器 testid（行内 `match-draft-parent-tag-{id}` / 弹窗 `match-draft-adopt-module-tag-{id}`）。 */
+  testId?: string
+  /** 「AI 推导」Tag 的 testid（弹窗保留既有 `match-draft-module-ai-suggested`）。 */
+  aiTestId?: string
+}) {
+  return (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+      <span>{name}</span>
+      {isNew || isAi ? (
+        <span
+          data-testid={testId}
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}
+        >
+          {isNew ? (
+            <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+              新建
+            </Tag>
+          ) : null}
+          {isAi ? (
+            <Tag
+              color="purple"
+              style={{ marginInlineEnd: 0 }}
+              data-testid={aiTestId}
+            >
+              AI 推导
+            </Tag>
+          ) : null}
+        </span>
+      ) : null}
+    </span>
+  )
+}
+
 /** 「所属模块」的候选项：已有模块 + AI 推的 + 行内已选的。 */
 function moduleOptions(
   draft: NewDraft,
   modules: BaselineModule[],
   current: ParentChoice,
-): { value: string; label: string }[] {
-  const options: { value: string; label: string }[] = modules.map((item) => ({
+): ModuleOption[] {
+  const suggested = draft.parent_module_name?.trim()
+  const isAiSuggested = draft.module_name_source === 'ai_suggested'
+  const testId = `match-draft-adopt-module-tag-${draft.id}`
+  const options: ModuleOption[] = modules.map((item) => ({
     value: String(item.id),
-    label: item.name,
+    name: item.name,
+    label: (
+      <ModuleOptionLabel
+        name={item.name}
+        isAi={isAiSuggested && !!suggested && item.name === suggested}
+        testId={testId}
+        aiTestId="match-draft-module-ai-suggested"
+      />
+    ),
   }))
-  const names = [current.moduleName, draft.parent_module_name]
+  const names = [current.moduleName, suggested]
   for (const raw of names) {
     const name = raw?.trim()
     if (!name) continue
     if (modules.some((item) => item.name === name)) continue
-    if (options.some((item) => item.label.startsWith(name))) continue
-    options.unshift({ value: `${NEW_PREFIX}${name}`, label: `${name}（将新建）` })
+    if (options.some((item) => item.value === `${NEW_PREFIX}${name}`)) continue
+    options.unshift({
+      value: `${NEW_PREFIX}${name}`,
+      name,
+      label: (
+        <ModuleOptionLabel
+          name={name}
+          isNew
+          isAi={isAiSuggested && name === suggested}
+          testId={testId}
+          aiTestId="match-draft-module-ai-suggested"
+        />
+      ),
+    })
   }
   return options
 }
@@ -107,7 +196,7 @@ function defaultModuleValue(
 }
 
 /**
- * 采纳弹窗（15.6 期 T268.3.2 · D15「人工调整」· AC-458）。
+ * 采纳弹窗（15.6 期 T268.3.2 · D15「人工调整」· AC-458；**16 期 T280 改呈现**）。
  *
  * **为什么是弹窗而不是行内编辑**（spec §6.7）：
  * ① 采纳**是唯一必然发生的一步**——在行内改，用户可能改了却不采纳（白改）；
@@ -119,9 +208,10 @@ function defaultModuleValue(
  * **默认值 = 该草稿当前的值**（不是空白）——用户**没改**就点确认 → 采纳结果
  * 与「不覆盖」逐字相同（后端把空串当「不覆盖」）。
  *
- * **「AI 推导」灰字**：标在**模块名**旁——告诉用户「**这是模型推的，你可以改**」。
- * **描述**那边也有一个「AI 推导」标识，但那是 15.5 期 T257 · AC-428 的
- * **另一个东西**（描述的来源标记）——**两者不是一回事，不能复用**。
+ * **16 期 T280（AC-462）**：模块名以**干净名**呈现（不带 `（将新建）`）；
+ * 「新建」「AI 推导」是**两个独立 `Tag`**（放在 option label 里——选中态同样带）；
+ * 原先标在字段名旁的「AI 推导：xxx」灰字**升级为独立 `Tag`**
+ * （`match-draft-module-ai-suggested` 挂在 AI 推导 Tag 上，模块名本身在 Select 里）。
  */
 export default function MatchDraftAdoptModal({
   open,
@@ -134,19 +224,6 @@ export default function MatchDraftAdoptModal({
   const { message } = AntdApp.useApp()
   const [form] = Form.useForm()
   const [submitting, setSubmitting] = useState(false)
-  /**
-   * 表单当前值（**只为了判断「模块名还是不是 AI 推的那个」**）。
-   *
-   * **为什么用 `Form.useWatch` 盯整个表单**：字段名是**动态拼出来的**
-   * （`module_0` / `module_1` …），盯具名路径盯不住 → 只能盯整个表单。
-   *
-   * **为什么不用 `useState` + `onValuesChange` 攒一份**：那样就得在
-   * `useEffect` 里 `setState` 灌初值 → 触发 `react(set-state-in-effect)`
-   * 警告（本期红线：**lint 零新增 warning**）。
-   */
-  const formValues = Form.useWatch((values) => values, form) as
-    | Record<string, unknown>
-    | undefined
 
   /**
    * 打开时把**默认值**灌进表单。
@@ -165,26 +242,6 @@ export default function MatchDraftAdoptModal({
     })
     form.setFieldsValue(values)
   }, [open, drafts, modules, parents, form])
-
-  const draftRows = useMemo(
-    () =>
-      drafts.map((draft, index) => {
-        const suggested = draft.parent_module_name?.trim()
-        const current = formValues?.[`module_${index}`]
-        const defaultValue = defaultModuleValue(draft, modules, parents)
-        // **「AI 推导」灰字只在「当前值还是 AI 推的那个」时显示**——
-        // 用户改了之后它就该消失（否则标着一个已经不是 AI 值的字段）。
-        //
-        // **`current === undefined` 也算「还是 AI 推的」**：那是
-        // 「首帧还没灌默认值」的时刻（灌完才是真值）——**不能闪一下**。
-        const stillAiValue =
-          draft.module_name_source === 'ai_suggested' &&
-          !!suggested &&
-          (current === undefined || current === defaultValue)
-        return { draft, index, suggested, stillAiValue }
-      }),
-    [drafts, formValues, modules, parents],
-  )
 
   async function submit() {
     if (!drafts.length) return
@@ -236,7 +293,7 @@ export default function MatchDraftAdoptModal({
       <div data-testid="match-draft-adopt-modal">
         <Form form={form} layout="vertical">
           <Space direction="vertical" size={12} style={{ width: '100%' }}>
-            {draftRows.map(({ draft, index, suggested, stillAiValue }) => (
+            {drafts.map((draft, index) => (
               <div
                 key={draft.id}
                 style={{
@@ -284,24 +341,7 @@ export default function MatchDraftAdoptModal({
                    */}
                   {draft.entity_type === 'function' ? (
                     <Form.Item
-                      label={
-                        <Space size={6}>
-                          <span>所属模块</span>
-                          {/*
-                           * **「AI 推导」灰字**（**模块名的**，不是描述的那个）：
-                           * 告诉用户「**这是模型推的，你可以改**」。
-                           */}
-                          {stillAiValue ? (
-                            <Typography.Text
-                              type="secondary"
-                              style={{ fontSize: 12 }}
-                              data-testid="match-draft-module-ai-suggested"
-                            >
-                              AI 推导{suggested ? `：${suggested}` : ''}
-                            </Typography.Text>
-                          ) : null}
-                        </Space>
-                      }
+                      label="所属模块"
                       name={`module_${index}`}
                       style={{ marginBottom: 0 }}
                       rules={[
@@ -311,7 +351,9 @@ export default function MatchDraftAdoptModal({
                       <Select
                         placeholder="选择或输入模块名"
                         showSearch
-                        optionFilterProp="label"
+                        // **按纯文本名过滤**（16 期 T280）：`label` 已是 ReactNode，
+                        // `optionFilterProp="label"` 会退化成 "[object Object]" → 搜不到中文。
+                        optionFilterProp="name"
                         options={moduleOptions(
                           draft,
                           modules,

@@ -567,12 +567,14 @@ Tab ①（变更 / 受影响）不再为空
 | `tests/incremental/test_match_prompt.py` | `test_output_requirement_contract_is_tail` 的键集合断言（补两个键）+ **新增「两处同构」钉子** `test_two_places_share_the_same_contract_keys` / `..._contract_keys_are_exact` / `..._explains_how_to_fill_matched_target_id` | `OUTPUT_REQUIREMENT` 补键 → 「末尾段的键集合」断言要同步；钉子钉「两处键集合一致」（§3.3 D12） |
 | `tests/baselines/test_derive.py` | 跨章同名合并用例（`:222`）与 prompt 内容用例（`:330`） | **模块键 + 功能键改归一化** → 「同名合并」的语义扩展了；**新增**归一化用例（T276 已追加 18 条：词表 / 主路径 / 对例 / 前缀超集 / 整段剥离 / 连剥 / 不为空 / 空白 / 幂等参数化 10；T277 再追加 5 条：AC-459 三表述归并 / AC-470 跨章登录页 / 功能键变体 / R17 挂载不变 / 功能点不改名。**既有 `test_ac_123_same_module_across_chapters_is_merged` 零改动仍绿**——「用户登录」无类型后缀，行为不变） |
 | `tests/incremental/test_match_discarded_stats.py` | `stats.match_discarded` 的落库口径断言 | **语义收窄**（从「全部丢弃痕迹」→「实体丢弃」）+ **新增** `match_filtered` 断言 |
+| `tests/e2e/test_match_manual_adjust_ui.py` | `test_ac_458_adopt_modal_allows_editing_three_fields_ui` 的 3 行断言（原断言灰字 `match-draft-module-ai-suggested` 含「账号模块」） | **T280（用户同意，2026-12-23）**：灰字「AI 推导：xxx」**升级为独立 Tag**（只标来源），模块名回到 Select 内（干净名）→ 原「Tag 含账号模块」断言必破 → 改为「Tag 可见 + 「账号模块」仍在 Select 内」，**不删用例** |
 | **（新建）`tests/incremental/test_match_context.py`** | 短名抽取用例 | 该文件**当前不存在** → **新建**（不是「改」） |
 | **（新建）`tests/migrations/test_0042_match_template_v3.py`** | `0042` 的升版 / 降级 / 幂等 / 往返用例 | 新迁移**必须自带用例**（`0040` 的同款：`compute_upgrade` / `compute_downgrade` 是纯函数，可直接单测） |
 
 **零处改动**（明确列出，避免误改）：
 - `tests/e2e/*` —— **既有 e2e 用例零改动**（本期只新增）；既有 `test_match_analysis_ui.py` 的 Tab ③ 断言若依赖「135 条全列出」需**实跑确认**后再定（**实施期核实，不预判**）。
   > **T279 落地（事实修正，2026-12-23）**：实跑确认 `test_match_analysis_ui.py::test_match_analysis_t241_discarded_panel_ui` 有 2 处断言**裸码文本**（`match-discarded-code-0/1` 含 `MATCH_TARGET_OUT_OF_CANDIDATES` / `MATCH_NO_REASON`），改中文码后必红 → **经用户同意**改成「中文码 + 悬浮原码」断言（其余既有 e2e **零改动**；新增 `test_match_discard_split_ui.py` 5 条）。偏差记 tasks.md §6.2。
+  > **T280 落地（事实修正，2026-12-23）**：`test_match_manual_adjust_ui.py::test_ac_458_adopt_modal_allows_editing_three_fields_ui` 的 3 行断言（灰字升级为独立 Tag 后原断言必红）→ **经用户同意**改为「Tag 可见 + 「账号模块」仍在 Select 内」（不删用例；其余既有 e2e **零改动**；新增 `test_match_module_present_ui.py` 3 条）。偏差记 tasks.md §6.2 第 12 条。
 - `app/incremental/matcher.py` 的 `evaluate_entity` —— **判定顺序与三张词表零改动**（N4 / R12）。
 
 ### 7.2 逐条核对：既有断言是否受影响
@@ -580,6 +582,7 @@ Tab ①（变更 / 受影响）不再为空
 | 既有断言 | 是否受影响 | 为什么不破 |
 |---|---|---|
 | `test_match_analysis_ui.py::test_match_analysis_t241_discarded_panel_ui` | **是** | T279 丢弃码改中文 → 2 处裸码文本断言改「中文码 + 悬浮原码」（**用户同意**，见 §7.1 注记） |
+| `test_match_manual_adjust_ui.py::test_ac_458_adopt_modal_allows_editing_three_fields_ui` | **是** | T280 灰字升级为独立 Tag → 3 行断言改为「Tag 可见 + 模块名仍在 Select 内」（**用户同意**，见 §7.1 注记；既有 testid `match-draft-module-ai-suggested` 保留） |
 | `test_ac_425_*`（噪声规则码双向对齐） | **否** | 清洗规则码与抽取口径段**不动**；M2 是**追加**一段（`0040` 的既定做法） |
 | `test_ac_429_prompt_keeps_prefix_verbatim` | **否** | `[MATCH_SYSTEM]` 前缀一字不动（C5） |
 | `test_ac_429_migration_is_at_least_0040` | **否** | 迁移号**只增不改**（新增 `0042`，`0040` 仍在链上） |

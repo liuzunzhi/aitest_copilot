@@ -42,7 +42,7 @@
 | **R11** | **不改 `app/common/errors.py`** | `git diff app/common/errors.py` 为空 |
 | **R12** | **不改 `app/baselines/new_drafts.py` 写路径** | `git diff app/baselines/new_drafts.py` 为空 |
 | **R13** | **既有 testid 不改名** | `git diff -U0 web/src/pages/Match*.tsx \| Select-String "data-testid"` 只应出现新增行 |
-| **R14** | **单任务改动文件数 ≤ 5** | 逐提交 `git diff --stat` |
+| **R14** | **单任务改动文件数 ≤ 5**（**只计代码 + 测试文件**；`spec.md` / `plan.md` / `tasks.md` 三件套回填**不计入**——2026-12-23 用户定稿） | 逐提交 `git diff --stat`（剔除三件套） |
 | **R15** | **不新增 npm 依赖** | `git diff web/package.json` 为空 |
 | **R16** | **顶层 Tab 仍是 8 个** | e2e 断言 `page.get_by_role("tablist").first.get_by_role("tab")` 计数 = 8 |
 | **R17** | **归并后功能点数量与挂载关系不变** | 单测断言：归并前后**功能点总数**一致、每个功能点的**父功能**一致 |
@@ -62,6 +62,7 @@
 4. **严禁修改既有测试来「强行通过」**：若是新代码导致老测试失败 → **修代码**；若是老测试真过期 → **在汇报里显式说明原因，经用户同意后**才改（spec §7.1 已登记本期**预期的**过期项）。
 5. **每 Task 完成后先回填再汇报**（`tasks.md` §5 / §6 + `spec.md` / `plan.md` 按需做**事实修正**）。
 6. **每个 Task = 一个提交**；**按 T 号从小到大推进**，不得跳号回头。
+7. **文件数红线口径（2026-12-23 用户定稿，全任务生效）**：R14「单任务改动文件数 ≤ 5」**只计代码 + 测试文件**；`spec.md` / `plan.md` / `tasks.md` 三件套文档回填**不计入**红线。
 
 ### 1.2 前台验证约定（本期有前端改动 → 必做）
 
@@ -101,7 +102,7 @@
 
 ## 2. 任务拆分
 
-> **按 T 号升序（= 执行顺序）**。每 Task **≤ 5 个文件**。
+> **按 T 号升序（= 执行顺序）**。每 Task **≤ 5 个文件**（只计代码 + 测试文件；三件套文档回填不计入，见 R14 注记）。
 
 ---
 
@@ -687,6 +688,45 @@ cd web; npm run build; npm run lint; cd ..
 | **落库口径不变** | 行内只改 state；**落库仍只走弹窗**（15.6 期 D15 不动） |
 | **功能点层可用** | 无 AI 建议时**仍能手动输入**（N1） |
 
+✅ **已完成**（T280 · 本提交 · 干净名 + 独立 Tag + 行内预填）
+
+**实施口径（5 处落地决定，2026-12-23 用户拍板）**：
+
+| # | 决定 | 为什么 |
+|---|---|---|
+| 1 | **共享 `ModuleOptionLabel`**（定义在 `MatchDraftAdoptModal.tsx`，面板 import；面板本就 import 弹窗） | 两处呈现**同一套**：干净名 + 两个独立 `Tag`（`新建` 蓝 / `AI 推导` 紫），不各写一份防漂移；`data-testid` 由调用方传（行内 `match-draft-parent-tag-{id}` / 弹窗 `match-draft-adopt-module-tag-{id}`） |
+| 2 | **option label 变 ReactNode → 搜索改按 `name` 过滤**（两处 Select 从 `optionFilterProp="label"` 改成 `optionFilterProp="name"`，option 里带纯文本 `name`） | `label` 是 ReactNode 时 antd 的 `label` 过滤会退化成字符串 `[object Object]` → 搜不到中文；按 `name` 过滤保持「输入模块名」可用 |
+| 3 | **行内预填 = 显示值回退**（`currentParentValue`：手动选过的 `parents[row.id]` 优先，没有才回退 `parent_module_name`，与弹窗 `defaultModuleValue` 同序） | AC-463；**预填只是默认值**：不写 state、不锁输入，下拉仍可打开 / 改选 / 手输；行内只改 state、**落库仍只走弹窗**（15.6 D15 不动） |
+| 4 | **灰字升级为独立 Tag**（方案 A，用户拍板）：删掉 `AI 推导：xxx` 灰字；「AI 推导」Tag 落在 option label 里（选中即显示值的一部分），**既有 testid `match-draft-module-ai-suggested` 挂到该 Tag 上**（不改名） | 贴合方案稿「从灰字升级为独立 Tag」；既有 testid 保留（R13）；同时删掉只为灰字服务的 `Form.useWatch` + `stillAiValue` 逻辑 |
+| 5 | **核对点 ④ 口径收窄**（用户拍板）：`entity_type !== 'function'` 的 `disabled` **保持不动**；④ 按「**无 AI 建议的普通 function 行仍可手输**」核对 | feature_point 的父级是「功能」不是模块（后端 `_adopt_feature_point` 只认 `parent_id=功能 id`）；放开禁用会造出无落点的 state |
+
+**T280 的核对点实跑结果**（截图 `.screenshots/T280/`，5 张逐张看过）：
+
+| 核对点 | 实跑结果 |
+|---|---|
+| **干净名**（AC-462） | ✅ 行内 / 弹窗的 option label 均**不含「（将新建）」**；基线已有模块选项（登录模块）无后缀无 Tag |
+| **独立标记**（AC-462） | ✅ AI 建议项：`新建` + `AI 推导` 是**两个独立 `Tag`**（`option.locator(".ant-tag")` 计数 = 2，文本集合 `{"新建","AI 推导"}`）；选中态同样带 |
+| **行内预填**（AC-463） | ✅ 有 AI 建议名（文件共享）的 function 行：行内下拉**默认显示**「文件共享」+ 新建 / AI 推导 Tag（`parents` 未动） |
+| **输入性（3a）** | ✅ 有 AI 建议的行：下拉可打开；改选「登录模块」→ 显示「登录模块」且 Tag 消失；手输「文件共享二期」→ 显示 + 新建 Tag（预填不锁输入） |
+| **输入性（3b）** | ✅ 无 AI 建议的 function 行：默认显示占位「选择或输入模块名」、无 Tag；手输「账单管理」→ 显示 + 新建 Tag |
+| **输入性（3c）** | ✅ feature_point 行：所属模块下拉**维持 `disabled`**（`ant-select-disabled`） |
+| **落库口径不变** | ✅ 行内改选 / 手输之后草稿行仍 `pending`、`parent_module_name` 未变；采纳弹窗确认后才落库（弹窗测试采纳后新建「文件共享」模块） |
+
+**变异测试 6/6 全部被捕获**（T280 局部编号 MA~MF，只改两个 tsx，跑完还原，不碰库）：
+
+| 变异 | 手法 | 抓到 |
+|---|---|---|
+| **MA** | option label 把「（将新建）」拼回名字里 | **3 条红**（AC-463 + 行内 AC-462 + 弹窗 AC-462） |
+| **MB** | 不渲染独立 Tag | **3 条红**（AC-463 + 行内 AC-462 + 弹窗 AC-462） |
+| **MC** | 行内不预填（回退分支返回 undefined） | **1 条红**（AC-463：默认显示不含「文件共享」） |
+| **MD** | 预填锁死输入（忽略 `parents`） | **1 条红**（AC-463：手输「账单管理」显示不出来） |
+| **ME** | feature_point 的 `disabled` 放开 | **1 条红**（AC-463：`ant-select-disabled` 断言） |
+| **MF** | 弹窗不挂 `aiTestId`（灰字/独立 Tag 的既有锚点消失） | **1 条红**（旧用例 `test_ac_458_adopt_modal_allows_editing_three_fields_ui`） |
+
+**用例变动**：新建 `tests/e2e/test_match_module_present_ui.py` **3 条**（AC-463 行内预填 + 输入性 3a/3b/3c / 行内 AC-462 / 弹窗 AC-462 + 落库）；既有 `test_match_manual_adjust_ui.py::test_ac_458_adopt_modal_allows_editing_three_fields_ui` **按用户同意（2026-12-23）改 3 行断言**（灰字 `to_contain_text("账号模块")` → 断言 Tag 可见 +「账号模块」仍在 Select 内），另同步该文件 docstring 1 行；**不删用例**。
+
+**红线核对**：**4 个代码 + 测试文件**（`MatchNewDraftPanel.tsx` / `MatchDraftAdoptModal.tsx` / 新 e2e / 旧 e2e）+ 三件套文档回填（tasks / spec，**不计入 R14**）= 4 ≤ 5 ✅ · 既有 testid 零改名（R13）· 未新增 npm 依赖（R15）· 顶层 Tab 仍 8 个（R16）· 后端零改动 · 契约锚点不变（20 / 32）
+
 ---
 
 ### T281 · 前端：工作区布局（隐藏 Sider + 返回按钮）
@@ -852,7 +892,7 @@ T281 ─────────────────────────
 | T277 | `pytest tests/baselines/test_derive.py --junitxml=var/pytest-t277.xml`<br>`pytest tests/baselines --junitxml=var/pytest-baselines-t277.xml`<br>后端全量（干净库串行）<br>`check_frontend_contract.py` | 本文件 **53 passed**（基线 48 + 新增 5：AC-459 三表述归并 / AC-470 跨章登录页 / 功能键变体 / R17 挂载不变 / 功能点不改名）<br>`tests/baselines` 全量 **261 passed / 0 failed**（零回归）<br>后端全量 **2967 passed / 1 failed / 0 errors / 0 skipped**（11m31s，165 deselected = e2e，干净库 `aitest_copilot_clean`，**串行**）——**唯一 1 条红是登记在册的存量红** `test_ac_185_timeout_kills_the_child_process`（**非本期引入**：本期对 `app/automation/` 与 `tests/automation/` **零改动**，`git diff` 可证）；junit 对比 T276 的 2963 → **2968 = +5**，与新增 5 条逐条对上<br>**变异测试 4/4 全部被捕获**：① A 模块键退回精确同名 → **4 条红** ② B 功能键退回精确同名 → **1 条红** ③ C 模块名取原名而非核心名 → **1 条红** ④ D 功能点也做归一化 → **1 条红**<br>`check_frontend_contract.py`：**前后端字段与路径全部一致**（`EXPECTED_ENDPOINTS = 20` / `EXPECTED_PAIRS = 32` 不变） | **无前台改动**（纯后端合并键 + 单测 → Playwright / e2e **不适用**）。核对结论：① 三章「登录功能模块」「登录功能界面」「登录」→ **1 个候选「登录」**（核心名），3 功能 + 3 功能点全保留，`source_chapter_id` 取首次出现 ② 跨章两个「登录页」→ **1 个功能**，2 个功能点全保留 ③ 「账号密码登录功能」vs「账号密码登录」→ 1 个功能「账号密码登录」 ④ 归并前后功能点总数 3 个一致、父功能均「账号密码登录」（R17） ⑤ 功能点「订单管理」**保留原样**（不剥「管理」） |
 | T278 | `pytest tests/incremental/test_match_discarded_stats.py --junitxml=var/pytest-t278.xml`<br>`pytest tests/incremental --junitxml=var/pytest-inc-t278.xml`<br>后端全量（干净库串行）<br>`check_frontend_contract.py` | 本文件 **8 passed**（基线 4 + 新增 4：AC-477 两类分离 / 明细同构 / AC-466 新链路补名 / 补名不写回库；另改 2 条：候选剔除改断言 `match_filtered` / 封顶改断言 `match_filtered_truncated`）<br>增量全量 **1425 passed / 0 failed**（基线 1421 + 4，零回归）<br>后端全量 **2971 passed / 1 failed / 0 errors / 0 skipped**（15m11s，165 deselected = e2e，干净库 `aitest_copilot_clean`，**串行**）——**唯一 1 条红是登记在册的存量红** `test_ac_185_timeout_kills_the_child_process`（**非本期引入**：本期对 `app/automation/` 与 `tests/automation/` **零改动**，`git diff` 可证）；junit 对比 T277 的 2968 → **2972 = +4**，与新增 4 条逐条对上<br>**变异测试 4/4 全部被捕获**：① M5a `_stats` 不拆两类 → **4 条红** ② M5b 反向串味（候选剔除同时进两类）→ **3 条红** ③ M5c 只补旧链路不补新链路目标名 → **1 条红** ④ M5d `match_filtered_truncated` 用错列表长度 → **1 条红**<br>`check_frontend_contract.py`：**前后端字段与路径全部一致**（`EXPECTED_ENDPOINTS = 20` / `EXPECTED_PAIRS = 32` 不变） | **无前台改动**（纯后端 `_stats` 拆分 + 读侧补名 → Playwright / e2e **不适用**）。核对结论：① 同轮「候选剔除 + 实体丢弃」→ `match_discarded` 只含越界那条、`match_filtered` 只含运维侧那条，码集合不相交 ② 两计数各为 1、之和 == 原合计 2 ③ 详情读侧 `match_discarded` / `match_filtered` 的 `target_name` 被补上（查不到留 `None`） ④ 补名是读时注入，库里两表均无 `target_name` 键 ⑤ `stats["discarded"]`（旧链路）与 `result.discarded`（总列表）零改动 |
 | T279 | `cd web; npm run build; npm run lint; cd ..`<br>`.\.venv\Scripts\python.exe scripts\run_e2e.py`（全量）<br>`run_e2e.py -k "t279 or t241_discarded"`（定向） | `npm run build` ✓（仅既有 chunk-size 提示）；`npm run lint` **33 warnings / 0 errors**（与基线一致，零新增；`MatchDiscardedPanel.tsx` 单文件 **0 warnings**）<br>定向 **6 passed**（新增 5 条 + 旧 T241 用例 1 条）<br>e2e 全量 **165 passed / 5 failed**（170 条 = 基线 165 + 新增 5；13m05s）——① 2 条**登记存量红**：`test_ac_31_project_lifecycle_ui` / `test_ac_33_34_archived_project_ui` ② 3 条**非本期引入（`git stash` 干净树复核）**：`test_ac_194_link_case_and_run_report_ui` / `test_ac_194_automation_full_flow`（**干净树仍红**——自动化执行未出「执行完成」提示，环境存量）· `test_ac_278_only_inner_container_scrolls`（全量并发下 flaky，**单跑 1 passed**） ③ T279 新增 5 条**全部绿**<br>**变异测试 5/5 全部被捕获**：① MA 主表混入候选剔除 → **1 条红** ② MB 丢弃码退回原码 → **2 条红**（新用例 + T241 旧用例） ③ MC 主表去掉分页 → **1 条红** ④ MD 原因列去掉省略样式 → **1 条红** ⑤ ME 判定结果退回裸 id → **1 条红** | 截图落 `.screenshots/T279/`（**9 张**，文件名含 AC 编号，逐张看过）：`ac-478-default-entity-only` / `ac-478-filtered-expanded` / `ac-467-page1` / `ac-467-page2` / `ac-465-code-tooltip` / `ac-466-target-name` / `ac-468-reason-tooltip` / `ac-468-reason-ellipsis` / `ac-476-truncated`。**看了哪几处 · 看到了什么**：① 提示条「本轮丢弃 13 条」（**不是 135**）② 折叠条「本轮过滤候选 122 次」（展开后见 `运维侧候选（同名不同域）` 明细）③ 默认表格 13 行 = 实体丢弃数 ④ 丢弃码中文（`目标不在候选清单` / `未给出理由` / `判定自相矛盾`），悬浮 tooltip 显示原码 `MATCH_TARGET_OUT_OF_CANDIDATES` / `MATCH_NO_REASON` ⑤ 「判定结果」列 `功能「账号密码登录」`，查不到目标显示 `—` ⑥ 原因列单行省略不撑表，悬浮 tooltip 见全文 ⑦ 分页器存在：共 25 条、2 页（第 1 页 20 行 / 第 2 页 5 行） ⑧ 截断态提示条「本轮丢弃 268 条（仅展示前 200 条）」+ 分页「共 200 条」10 页 ⑨ 无折行 / 错位 / 空白 |
-| T280 | `npm run build` + `npm run lint` + `run_e2e.py` | | |
+| T280 | `cd web; npm run build; npm run lint; cd ..`<br>`.\.venv\Scripts\python.exe scripts\run_e2e.py`（全量）<br>`run_e2e.py -k "t280 or test_ac_458"`（定向） | `npm run build` ✓（仅既有 chunk-size 提示）；`npm run lint` **33 warnings / 0 errors**（与基线一致，零新增；两个改动 tsx 单文件 **0 warnings**）<br>定向 **9 passed**（新增 3 条 + 旧 `test_ac_458_*` 6 条全绿）<br>e2e 全量 **169 passed / 4 failed**（173 条 = 基线 170 + 新增 3；13m53s）——① 2 条**登记存量红**：`test_ac_31_project_lifecycle_ui` / `test_ac_33_34_archived_project_ui` ② 2 条**非本期引入**：`test_ac_194_link_case_and_run_report_ui`（环境存量，T279 时已 `git stash` 干净树复核仍红）· `test_ac_214_process_baseline_full_flow`（全量并发下 `Locator.click` 超时 flaky，**单跑 1 passed**） ③ 上轮 T279 全量红的 `test_ac_194_automation_full_flow` / `test_ac_278_only_inner_container_scrolls` 本轮**通过**（互相印证是并发 flaky） ④ T280 新增 3 条**全部绿**<br>**变异测试 6/6 全部被捕获**：① MA option label 拼回「（将新建）」→ **3 条红** ② MB 不渲染独立 Tag → **3 条红** ③ MC 行内不预填 → **1 条红** ④ MD 预填锁死输入（忽略 parents）→ **1 条红** ⑤ ME feature_point 的 disabled 放开 → **1 条红** ⑥ MF 弹窗不挂 `aiTestId` → **1 条红**（旧用例 T268.3.2） | 截图落 `.screenshots/T280/`（**5 张**，文件名含 AC 编号，逐张看过）：`ac-463-inline-prefill` / `ac-463-inline-after-edit` / `ac-462-inline-dropdown` / `ac-462-modal` / `ac-462-modal-dropdown`。**看了哪几处 · 看到了什么**：① 行内 AI 建议行：显示值 **文件共享**（不带括号）+ 两个独立 Tag「新建」「AI 推导」 ② 行内下拉展开：选项 `文件共享 [新建][AI 推导]`、`登录模块`（干净名、无 Tag） ③ 无 AI 建议 function 行：占位「选择或输入模块名」、无 Tag；手输「账单管理」后显示 + 新建 Tag ④ feature_point 行：下拉仍灰置（disabled） ⑤ 采纳弹窗：模块名 **文件共享** 干净 + 两个独立 Tag；无「AI 推导：xxx」灰字（已升级为 Tag） ⑥ 弹窗下拉：AI 建议项干净 + 两 Tag；「登录模块」无 Tag ⑦ 无折行 / 错位 / 空白 |
 | T281 | `npm run build` + `npm run lint` + `run_e2e.py` | | |
 | T282 | 全量 pytest + e2e 全量 + 契约 + **迁移往返** + **新库验证** + 真实模型 | | |
 
@@ -887,3 +927,5 @@ T281 ─────────────────────────
 | **—** | **T277：无偏差** | 按产出表落地（`app/baselines/derive.py` 的 `_MergedTree.add` + `tests/baselines/test_derive.py`）；功能点层按 D5 不动、既有 `test_ac_123_same_module_across_chapters_is_merged` 零改动仍绿 | — |
 | **—** | **T278：无偏差** | 按产出表落地（`matcher.py` 的 `_stats` 拆两类 + `service.py` 的 `_with_discarded_names` 扩展 + `test_match_discarded_stats.py`）；`MatchRunResult.discarded` 保持总列表、`stats["discarded"]` 逐字不变，既有 `test_matcher_guards.py` / `test_conclusion_target_name.py` 零改动仍绿 | — |
 | **11** | **T279：既有 e2e `test_match_analysis_ui.py::test_match_analysis_t241_discarded_panel_ui` 改了 2 处断言**（原断言裸码文本 `MATCH_TARGET_OUT_OF_CANDIDATES` / `MATCH_NO_REASON`） | spec §7.1「零处改动」里对 `test_match_analysis_ui.py` 的 Tab ③ 断言留了「**实施期核实，不预判**」；实跑确认这 2 处断言裸码 → 改中文码后必红。**2026-12-23 用户同意**改成「中文码 + 悬浮原码」断言（与 AC-465 同口径） | 旧用例的意图（「每条都有丢弃码 + 目标名 + 原因」）不变；`tests/e2e` 其余文件 0 改动；仍为 5 个文件 ≤ 5 红线；spec §7.1 / §7.2 已做事实修正 |
+| **12** | **T280：既有 e2e `test_match_manual_adjust_ui.py::test_ac_458_adopt_modal_allows_editing_three_fields_ui` 改了 3 行断言 + docstring 1 行**（原断言灰字 `match-draft-module-ai-suggested` 含「账号模块」） | 方案 A（用户拍板）：弹窗灰字「AI 推导：xxx」**升级为独立 Tag**（只标来源），模块名回到 Select 内（干净名）→ 原第 3 条断言「Tag 含账号模块」必红。**2026-12-23 用户同意**改为「断言 Tag 可见 + 「账号模块」仍在 Select 内」，**不删用例** | 旧用例意图（AI 来源标记可见 + 模块默认值 = AI 建议名）不变；既有 testid `match-draft-module-ai-suggested` 保留（挂到 Tag 上）；spec §7.1 / §7.2 已登记 |
+| **13** | **R14 红线口径变更（用户定稿，2026-12-23）**：「单任务改动文件数 ≤ 5」**只计代码 + 测试文件**；`spec.md` / `plan.md` / `tasks.md` 三件套回填**不计入** | T280 若把 spec.md 算进去会变 6 个文件（> 5）——用户明确「三件套回填不算红线，只计代码 + 测试」 | 已写进 §0.1 R14 行 + §1.1 第 7 条 + §2 抬头注记；**全任务生效**（T280 起按新口径核对：4 个代码/测试文件） |

@@ -5,8 +5,9 @@
 覆盖五件事（AC-458）：
 
 1. **弹窗有三个可改字段**（实体名 / 实体描述 / 所属模块）+ **默认值 = 草稿行的值**；
-2. **「AI 推导」灰字**标在**模块名**旁（**不是**描述的那个——那是 15.5 期
+2. **「AI 推导」独立 Tag** 标在**模块名**旁（**不是**描述的那个——那是 15.5 期
    T257 · AC-428 的另一个东西，**两者不是一回事，不能复用**）；
+   （16 期 T280 把灰字「AI 推导：xxx」升级为独立 `Tag`，模块名留在 Select 里）
 3. **用户改了 → 实体是改后的值**（后端落库的就是改后的名字 / 描述）；
 4. **用户没改 → 实体仍是草稿行的值**（「三个都没改 → 不覆盖」）；
 5. **取消不采纳**（草稿仍 `pending`）+ **模块名改了 → 审计记「A → B」**。
@@ -235,14 +236,18 @@ def test_ac_458_adopt_modal_allows_editing_three_fields_ui(
     assert "账号模块" in module_text, f"模块默认值应含 AI 推导的模块名，实际：{module_text!r}"
     print(f"[断言] 默认值 = 草稿行的值（模块下拉：{module_text.strip()!r}）")
 
-    # ---- ③ 「AI 推导」灰字在**模块名**旁 ----
+    # ---- ③ 「AI 推导」独立 Tag + 模块名干净（16 期 T280 改口径）----
     ai_hint = wide_admin_page.get_by_test_id("match-draft-module-ai-suggested")
     expect(ai_hint).to_be_visible()
     expect(ai_hint).to_contain_text("AI 推导")
-    expect(ai_hint).to_contain_text("账号模块")
+    # **16 期 T280**：灰字「AI 推导：xxx」升级为独立 `Tag`（只标来源）；
+    # 模块名本身仍在 Select 里（干净名，不带「（将新建）」后缀）
+    assert "账号模块" in module_select.inner_text(), (
+        f"模块名应在 Select 内（干净名），实际：{module_select.inner_text()!r}"
+    )
     # **描述那边的「AI 推导」标识是另一个东西**（15.5 期 T257 · AC-428）——
     # 弹窗里**不应**出现描述的「AI 推导」Tag（那是行内表格里的，不是弹窗的）
-    print("[断言] 「AI 推导」灰字标在模块名旁（含 AI 推的模块名）")
+    print("[断言] 「AI 推导」独立 Tag 标在模块旁（模块名干净、仍在 Select 内）")
 
     # **等 antd 的 zoom 入场动画结束再截图**：动画期间元素已「可见」
     # （有尺寸），但画面上还是 opacity 0 → 截出来**只有页面、没有弹窗**。
