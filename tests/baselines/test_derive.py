@@ -943,3 +943,96 @@ def test_ac_274_new_points_are_counted(db, provider):
 
     assert len(seen) == 1
     assert (seen[0].new_modules, seen[0].new_functions, seen[0].new_points) == (1, 1, 1)
+
+
+# ---------------------------------------- AC-459 / AC-460 / AC-461：归一化纯函数（16 期 T276）
+#
+# T276 只交付**纯函数**（`normalize_name`）；`_MergedTree` 的合并键改用它由 T277 接。
+# 判据自包含：后缀词表写死在本文件，**不从被测模块的常量导出**（删一项必红）。
+
+EXPECTED_TYPE_SUFFIXES = (
+    "功能模块",
+    "功能界面",
+    "功能",
+    "模块",
+    "界面",
+    "页面",
+    "系统",
+    "管理",
+    "平台",
+)
+
+# AC-461 的幂等样本：含「要剥两层才到底」的 `登录功能模块页面`——
+# 只剥一次的实现会在它上面露馅（`normalize(normalize(x)) != normalize(x)`）。
+IDEMPOTENT_SAMPLES = (
+    "登录",
+    "登录功能模块",
+    "登录功能界面",
+    "登录功能模块页面",
+    "文件分享功能",
+    "系统设置",
+    "管理后台",
+    "支付管理",
+    "平台",
+    "",
+)
+
+
+def test_type_suffixes_are_exact():
+    """类型后缀词表**逐字**与 spec §3.1 一致（增删改任一项都要先改这条）。"""
+    assert derive_engine.TYPE_SUFFIXES == EXPECTED_TYPE_SUFFIXES
+
+
+def test_ac_459_three_login_variants_normalize_to_same_core_name():
+    """AC-459 主路径：「登录功能模块」/「登录功能界面」/「登录」→ 核心名全等「登录」。"""
+    for name in ("登录功能模块", "登录功能界面", "登录"):
+        assert derive_engine.normalize_name(name) == "登录"
+
+
+def test_ac_460_different_concepts_do_not_normalize_to_same_name():
+    """AC-460 对例：「系统设置」vs「管理后台」→ 核心名不同 → 不合并。"""
+    assert derive_engine.normalize_name("系统设置") != derive_engine.normalize_name(
+        "管理后台"
+    )
+    assert derive_engine.normalize_name("系统设置") == "系统设置"
+    assert derive_engine.normalize_name("管理后台") == "管理后台"
+
+
+def test_prefix_superset_merges_to_shorter_core_name():
+    """前缀/超集：「文件分享」vs「文件分享功能」→ 同一个核心名「文件分享」。"""
+    assert derive_engine.normalize_name("文件分享功能") == "文件分享"
+    assert derive_engine.normalize_name("文件分享") == "文件分享"
+
+
+def test_normalize_only_strips_whole_trailing_suffix_not_containing_word():
+    """**只做整段剥离**：不以类型后缀结尾的名字**不动**（不做「包含即剥」）。
+
+    「系统设置」里虽然有「系统」，但它不以「系统」结尾 → 原样保留；
+    「管理后台」不以「管理」结尾 → 原样保留。
+    """
+    for name in ("系统设置", "管理后台"):
+        assert derive_engine.normalize_name(name) == name
+
+
+def test_normalize_strips_stacked_suffixes_to_core_name():
+    """连续剥：「登录功能模块页面」→「登录」（一层不够、要剥到底）。"""
+    assert derive_engine.normalize_name("登录功能模块页面") == "登录"
+
+
+def test_normalize_never_strips_to_empty():
+    """剥完会变成空串时**不剥**（「平台」「管理」这种纯后缀词保留原样）。"""
+    assert derive_engine.normalize_name("平台") == "平台"
+    assert derive_engine.normalize_name("管理") == "管理"
+
+
+def test_normalize_trims_whitespace():
+    assert derive_engine.normalize_name("  登录功能模块  ") == "登录"
+    assert derive_engine.normalize_name("   ") == ""
+
+
+@pytest.mark.parametrize("name", IDEMPOTENT_SAMPLES)
+def test_ac_461_normalize_is_idempotent(name):
+    """AC-461：`normalize(normalize(x)) == normalize(x)`。"""
+    once = derive_engine.normalize_name(name)
+
+    assert derive_engine.normalize_name(once) == once

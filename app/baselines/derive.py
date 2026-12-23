@@ -43,6 +43,51 @@ MAX_RATIONALE_LEN = 1000
 EMPTY_CHAPTER_REASON = "empty_content"
 NO_STRUCTURE_REASON = "no_structured_content"
 
+# 16 期 T276（S1 / D2 / D3）：模块 / 功能名归一化用的**类型后缀词表**（spec §3.1）。
+# 顺序：**长的在前**（「功能模块」先于「功能」「模块」），匹配到第一个即停。
+TYPE_SUFFIXES: tuple[str, ...] = (
+    "功能模块",
+    "功能界面",
+    "功能",
+    "模块",
+    "界面",
+    "页面",
+    "系统",
+    "管理",
+    "平台",
+)
+
+
+def normalize_name(name: str) -> str:
+    """把候选名归一化到「**核心名**」（纯函数，**幂等**）：循环剥掉末尾的类型后缀。
+
+    spec §3.1 的三层归并判据里，本函数承担**第 1 层**（剥后缀 → 核心名相同即合并）
+    与 **D3「归并后取核心名」**：
+
+    - 「登录功能模块」/「登录功能界面」/「登录」→ 核心名全等「登录」；
+    - 「文件分享」vs「文件分享功能」→ 都归一成「文件分享」（**第 2 层「前缀/超集」
+      的代表样例由第 1 层直接覆盖**——「功能」本来就是类型后缀）。
+
+    **只做「整段等于后缀」的剥离，不做「包含即剥」**（保守原则：宁可漏合，不可错合）：
+    「系统设置」以「设置」结尾、不以「系统」结尾 → 原样不动。
+
+    **循环剥离**是为了幂等（AC-461）：「登录功能模块页面」一轮剥「页面」→
+    「登录功能模块」，再一轮剥「功能模块」→「登录」；只剥一次的话
+    `normalize_name(normalize_name(x)) != normalize_name(x)`。
+    剥完会变空串时**不剥**（「平台」「管理」这种纯后缀词保留原样）。
+
+    ⚠️ **不做「任意前缀即合并」**（例如「登录」vs「登录日志」不合并）——
+    那不是「剥后缀」，会引入错合；要放宽须先改 spec §3.1 的判据。
+    """
+    text = (name or "").strip()
+    while True:
+        for suffix in TYPE_SUFFIXES:
+            if text.endswith(suffix) and len(text) > len(suffix):
+                text = text[: -len(suffix)].strip()
+                break
+        else:
+            return text
+
 
 @dataclass
 class CandidateNode:
@@ -549,8 +594,10 @@ __all__ = [
     "DeriveResult",
     "EMPTY_CHAPTER_REASON",
     "NO_STRUCTURE_REASON",
+    "TYPE_SUFFIXES",
     "build_user_prompt",
     "flatten_chapters",
+    "normalize_name",
     "parse_modules",
     "render_existing_brief",
     "run_derive",
