@@ -98,6 +98,13 @@ ENTITY_TYPE_LABELS = {"function": "功能", "feature_point": "功能点"}
 # **属于哪个模块**。它找不到基线里的对应模块时**留空**（`null`）——
 # **不许硬凑一个不相干的旧模块**（那是 T246 要修的错判根源）。
 # 后端拿到空值时，草稿的「所属模块」**留空交给用户填**。
+#
+# **16 期 S5 / T275 新增 `matched_target_id` / `matched_target_type`**：
+# 与模板正文 V3（迁移 `0042` 的【输出契约补充】段）**同构**——
+# 原契约没有这两个键 → 模型判 modify / depend 时没要求它指名目标 →
+# 后端护栏「非 null 必须指向本轮候选清单里的真实键」整条丢弃 → Tab ① 全空。
+# 两处键集合的一致性由 `tests/incremental/test_match_prompt.py` 的
+# `test_two_places_share_the_same_contract_keys` 钉住（只改一处必红）。
 OUTPUT_REQUIREMENT = """只输出 JSON，不要其他内容。字段与取值：
 {
   "match": "modify" | "depend" | "null",
@@ -105,8 +112,16 @@ OUTPUT_REQUIREMENT = """只输出 JSON，不要其他内容。字段与取值：
   "impact_level": "none" | "low" | "medium" | "high",
   "confidence": 0.0,
   "reasons": ["理由1", "理由2"],
+  "matched_target_id": 12345,
+  "matched_target_type": "function",
   "target_module_name": "该实体所属模块名（仅 match 为 null 时有意义）"
 }
+
+**matched_target_id / matched_target_type 的填法**：
+- matched_target_id：匹配到的基线功能 id，**必须从候选清单里选 id**（该列表每条前面的「[功能 #12345]」里的编号就是 id），不许自己编 id；
+- matched_target_type：与这个 id 对应的类型，取值只有 "function"（功能）或 "feature_point"（功能点）——与候选清单里「[功能 #…]」「[功能点 #…]」的标签一致；
+- 判 modify / depend 时**必须给出这两个键**（它们指明命中的是哪一条基线）；**给不出就判 null**（match 填 "null"，两个键都填 null）；
+- 判 null（新增）时，这两个键也都填 null。
 
 **target_module_name 的填法**：
 - 判 modify / depend：填该实体**已匹配到**的基线功能所属模块名；填不出来就填 null。

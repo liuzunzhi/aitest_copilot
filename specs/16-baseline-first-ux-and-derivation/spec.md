@@ -325,6 +325,12 @@
 > ⚠️ **当前没有任何用例钉这一致性**（`test_output_requirement_contract_is_tail` 只断言「在末尾 + 5 个键在」），
 > 所以这条钉子是**新增**，不能只「同步」既有断言。
 
+> **T275 落地（事实修正，2026-12-23）**：钉子落在 `tests/incremental/test_match_prompt.py` 的
+> `test_two_places_share_the_same_contract_keys`（按路径加载 `0042` 的 V3 常量，**不碰库**）。
+> 键集合：模板 V3 = **7 键**（5 基础 + 2 新键）/ `OUTPUT_REQUIREMENT` = **8 键**（+ `target_module_name`）；
+> **`target_module_name` 是登记在册的单边既有差异**（15 期 T246 只加在末尾段，模板正文从没加过）
+> → 断言 `output_keys - template_keys == {"target_module_name"}`，单边新增/删除任一键都会红。
+
 ---
 
 ## 4. 数据模型
@@ -545,7 +551,7 @@ Tab ①（变更 / 受影响）不再为空
 | 文件 | 改什么 | 为什么必须改 |
 |---|---|---|
 | `tests/incremental/test_match_prompt_alignment.py` | **AC-429 系列逐字锚点**：`test_ac_429_template_version_is_2`（→ 3）、`test_ac_429_v1_constant_matches_0037_seed` / `test_ac_429_v2_is_v1_plus_section` / `test_ac_429_db_prompt_matches_v2_constant` / `test_ac_429_downgrade_*` / `test_ac_429_downgrade_upgrade_round_trip` | **模板正文升版 → `version_no` 2 → 3**，这些用例钉的是「正文逐字等于 V1 + 抽取口径段」，**必然破**。<br>⚠️ **注意**：`test_ac_429_v1_constant_matches_0037_seed` 与 `test_ac_429_v2_is_v1_plus_section` **断言的是 `0040` 的常量**——**`0040` 零改动（C6）**，所以这两条**应当仍然绿**（它们钉的是「历史迁移之间的一致性」）；**真正要改的是** `test_ac_429_template_version_is_2` / `test_ac_429_db_prompt_matches_v2_constant` / `test_ac_429_downgrade_*` 这几条**与「当前库状态」绑定的** |
-| `tests/incremental/test_match_prompt.py` | `test_output_requirement_contract_is_tail` 的键集合断言（补两个键） | `OUTPUT_REQUIREMENT` 补键 → 「末尾段的键集合」断言要同步 |
+| `tests/incremental/test_match_prompt.py` | `test_output_requirement_contract_is_tail` 的键集合断言（补两个键）+ **新增「两处同构」钉子** `test_two_places_share_the_same_contract_keys` / `..._contract_keys_are_exact` / `..._explains_how_to_fill_matched_target_id` | `OUTPUT_REQUIREMENT` 补键 → 「末尾段的键集合」断言要同步；钉子钉「两处键集合一致」（§3.3 D12） |
 | `tests/baselines/test_derive.py` | 跨章同名合并用例（`:222`）与 prompt 内容用例（`:330`） | **模块键 + 功能键改归一化** → 「同名合并」的语义扩展了；**新增**归一化用例 |
 | `tests/incremental/test_match_discarded_stats.py` | `stats.match_discarded` 的落库口径断言 | **语义收窄**（从「全部丢弃痕迹」→「实体丢弃」）+ **新增** `match_filtered` 断言 |
 | **（新建）`tests/incremental/test_match_context.py`** | 短名抽取用例 | 该文件**当前不存在** → **新建**（不是「改」） |

@@ -17,8 +17,11 @@
 这两个字段，而不是自己再判一遍——两处各自判定必然漂移。
 """
 
+import importlib.util
 import json
+import re
 from dataclasses import FrozenInstanceError
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -96,6 +99,62 @@ def _build(candidates=None, entity=ENTITY, user_prompt=TEMPLATE_USER_PROMPT):
 
 def _chat(system: str) -> str:
     return MockProvider().chat(LLMRequest(system=system, user="u")).content
+
+
+# ---------------------------------------------------------------- 迁移 0042 常量（两处同构的对照物）
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _load_migration(module_name: str, filename: str):
+    """按文件路径加载迁移模块（迁移目录不是包，不能直接 import）。"""
+    path = ROOT / "migrations" / "versions" / filename
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(scope="module")
+def migration_0042():
+    """迁移 `0042` 的模块（匹配模板 V3 正文的权威来源）。"""
+    return _load_migration("m0042", "0042_match_template_v3.py")
+
+
+# ---------------------------------------------------------------- 契约键（判据自包含 · 写死字面量）
+# `OUTPUT_REQUIREMENT` 必须有的 8 个键（5 个基础键 + 16 期 S5 的两个新键 + 15 期 T246 的模块名）。
+EXPECTED_OUTPUT_CONTRACT_KEYS = (
+    "match",
+    "has_history",
+    "impact_level",
+    "confidence",
+    "reasons",
+    "matched_target_id",
+    "matched_target_type",
+    "target_module_name",
+)
+
+# 模板正文（模板 V3）的输出契约键（**不含** `target_module_name`）。
+EXPECTED_TEMPLATE_CONTRACT_KEYS = (
+    "match",
+    "has_history",
+    "impact_level",
+    "confidence",
+    "reasons",
+    "matched_target_id",
+    "matched_target_type",
+)
+
+# 登记在册的「只在 OUTPUT_REQUIREMENT 出现、模板正文从没加过」的既有差异（15 期 T246）：
+# `target_module_name` 当年只补了末尾段，没进模板正文——不是本期漂移，故显式登记。
+EXPECTED_OUTPUT_ONLY_CONTRACT_KEYS = ("target_module_name",)
+
+_CONTRACT_KEY_PATTERN = re.compile(r'"([a-z_]+)"\s*:')
+
+
+def _contract_keys(text: str) -> set[str]:
+    """抽出文本里形如 JSON 键的 token（`"key":`）。"""
+    return set(_CONTRACT_KEY_PATTERN.findall(text))
 
 
 # ---------------------------------------------------------------- 前缀
@@ -217,8 +276,39 @@ def test_output_requirement_contract_is_tail():
 
     assert prompt.endswith(OUTPUT_REQUIREMENT)
     assert "只输出 JSON，不要其他内容" in prompt
-    for key in ("match", "has_history", "impact_level", "confidence", "reasons"):
+    for key in EXPECTED_OUTPUT_CONTRACT_KEYS:
         assert f'"{key}"' in prompt
+
+
+def test_output_requirement_contract_keys_are_exact():
+    """`OUTPUT_REQUIREMENT` 的键集合**逐键**钉死（含 S5 的两个新键）。"""
+    assert _contract_keys(OUTPUT_REQUIREMENT) == set(EXPECTED_OUTPUT_CONTRACT_KEYS)
+
+
+def test_output_requirement_explains_how_to_fill_matched_target_id():
+    """填法说明与模板正文同构（AC-471）：必须从候选清单里选 id，给不出就判 null。"""
+    assert "必须从候选清单里选 id" in OUTPUT_REQUIREMENT
+    assert "给不出就判 null" in OUTPUT_REQUIREMENT
+
+
+def test_two_places_share_the_same_contract_keys(migration_0042):
+    """**两处同构**（防漂移钉子）：`OUTPUT_REQUIREMENT` ↔ 模板 V3 正文的契约键一致。
+
+    两处刻意各写一份：模板正文（System）给规则，`OUTPUT_REQUIREMENT`
+    （user prompt 末尾段）再重复一遍提高服从度（见 `match_prompt.py` 注释）。
+    **只改一处 → 模型行为取决于哪一段生效 → 不确定**（spec §3.3 D12）；
+    所以这里钉住两处键集合的一致性（当前**没有**其他用例钉这条）。
+
+    - 模板的契约键必须**全部**出现在末尾段（少一个 = 只改一处）；
+    - 末尾段多出来的键**只能是登记在册的既有差异**（`target_module_name`，T246）。
+    """
+    template_keys = _contract_keys(migration_0042.MATCH_SYSTEM_PROMPT_V3)
+    output_keys = _contract_keys(OUTPUT_REQUIREMENT)
+
+    assert template_keys == set(EXPECTED_TEMPLATE_CONTRACT_KEYS)
+    assert output_keys == set(EXPECTED_OUTPUT_CONTRACT_KEYS)
+    assert template_keys <= output_keys
+    assert output_keys - template_keys == set(EXPECTED_OUTPUT_ONLY_CONTRACT_KEYS)
 
 
 def test_user_prompt_is_stable_across_calls():
