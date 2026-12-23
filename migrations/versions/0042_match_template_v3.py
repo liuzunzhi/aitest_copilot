@@ -10,7 +10,7 @@ Create Date: 2026-12-23
 |---|---|---|---|
 | ① | **匹配模板输出契约 +2 键**（`matched_target_id` / `matched_target_type`） | 「增量分析·匹配助手·防呆」 | 2 → **3** |
 | ② | **匹配模板追加【实体抽取口径】段**（T273 定稿，S6' 的「正文长句不是实体名」） | 同上 | 同上 |
-| ③ | **推导模板追加【命名口径】段**（S1 的「按业务概念命名」） | 「基线推导·文档结构抽取」 | 2 → **3** |
+| ③ | **推导模板追加【命名口径】段**（S1 的「按业务概念命名」）+ **并入管理员 3 条归集规则** | 「基线推导·文档结构抽取」 | 2 → **3** |
 
 **零新列 / 零新表**——本迁移只 `UPDATE prompt_templates`。
 
@@ -35,7 +35,7 @@ Create Date: 2026-12-23
 |---|---|
 | upgrade（匹配模板） | `version_no` 2 → 3，正文 → **V3** |
 | downgrade（匹配模板） | `version_no` 3 → 2，正文 → **V2**（**不是 V1**） |
-| upgrade（推导模板） | `version_no` 2 → 3，正文 → V3（V2 + 【命名口径】段） |
+| upgrade（推导模板） | `version_no` 2 → 3，正文 → V3（V2 + 【命名口径】段 + 【模块归属规则】段）；**管理员改过的 v4 也覆盖为 V3** |
 | downgrade（推导模板） | `version_no` 3 → 2，正文 → V2（**逐字还原 0030 的正文**） |
 
 **为什么不是 V1**：V2 含 15.5 期的【实体抽取口径】段；降回 V1 会**悄悄改变匹配行为**（AC-480 / R4）。
@@ -49,7 +49,8 @@ Create Date: 2026-12-23
 
 ## 护栏 / 幂等 / 断言（照 `0040` 的同款做法）
 
-- **人工改动护栏**：当前正文既不是预期的旧版 → **拒绝改写**（不让管理员的编辑无声消失）；
+- **人工改动护栏**：匹配模板的当前正文既不是预期的旧版 → **拒绝改写**（不让管理员的编辑无声消失）；
+  推导模板例外——**一律覆盖为 V3**（管理员加的 3 条归集规则已并入 V3，覆盖不丢编辑，见下一节）；
 - **幂等**：已是 V3 → **原样返回**（重复跑 upgrade 不该把版本推到 4）；
 - **断言**：升版后**断言** `version_no` 与正文**真的变了**
   （`0030` 的教训：精确匹配失败会静默不更新）；
@@ -59,16 +60,15 @@ Create Date: 2026-12-23
 
 ---
 
-## 两个模板的护栏口径**不一样**（实测逼出来的）
+## 两个模板的护栏口径（2026-12-23 拍板：推导模板改为**覆盖**）
 
 | 模板 | 人工改动护栏 | 为什么 |
 |---|---|---|
 | **匹配模板** | **报错**（拒绝升版） | 它承载 S5 的**契约键**（`matched_target_id` / `matched_target_type`）——缺了就等于这一期没修，必须让人知道 |
-| **推导模板** | **跳过**（不动它的正文，迁移照跑） | 它的【命名口径】段只是**辅助口径**（后端 `_MergedTree` 归一化才是主力）；**实测**：开发库 `aitest_copilot_v2` 的推导模板被管理员手工改过（`version_no=4`），若报错 → 开发库**永远升不到 head**，整个环境被卡死 |
+| **推导模板** | **覆盖**（一律写回 V3，`version_no=3`） | 开发库 `aitest_copilot_v2` 的推导模板被管理员手工改过（`version_no=4`，自己加了 3 条归集规则）；**这 3 条规则已并入 V3 正文**（规则 9 未吸收的 4 句并入【命名口径】，规则 10 / 11 作为独立规则并列其后）→ V3 是管理员版本的**超集**，覆盖 = 升级而不是丢弃编辑；四库因此统一 `version_no=3` + 正文一致（AC-482） |
 
-**两层各司其职**（都不覆盖管理员的编辑）：
-`compute_derive_upgrade`（纯函数）判定「这块内容能不能被覆盖」→ **不能**；
-`upgrade()`（处置）决定「这次迁移怎么办」→ **跳过这一块**，其余照做。
+**口径变更前**曾把推导模板的护栏做成「跳过」（不覆盖、不报错）——
+管理员规则并入 V3 后「跳过」的理由消失（覆盖不会丢编辑），故改回「覆盖」并删除跳过分支。
 
 **迁移文件是历史快照，不许 import 别的迁移** → 本文件把 V1 / V2 / 推导模板正文**逐字抄了一份**
 （`0037` / `0040` / `0030` 的同款做法）；`tests/migrations/test_0042_match_template_v3.py`
@@ -235,16 +235,38 @@ DERIVE_SYSTEM_PROMPT_V2 = (
 # 本段是对规则 3 的**澄清**（不是推翻）：「原词」指的是**业务概念本身的原词**，
 # 不是章节标题里的编号与结构描述。后端另有 `_MergedTree` 归一化做**兜底归并**——
 # 模板只是降低模型产出噪声的概率（spec D1）。
+#
+# **2026-12-23 口径变更**：管理员在开发库 `aitest_copilot_v2` 加的归集规则（v4 的规则 9）
+# 未被本段吸收的 4 句（同业务域归集 / 语义重复只留一条 / 优先界面容器 / 跨章节合并到同一模块）
+# **并入本段**（与已有表述整合，不逐字重复）。
 DERIVE_NAMING_SECTION = """
 
 【命名口径】
 - 模块名与功能名用**业务概念名**，不要照抄章节标题：「登录功能模块」「登录功能界面」都叫「登录」，章节号（3.7）、序号、以及「本章」「以上功能」这类结构词都不属于名字；
 - 同一个业务概念只用一个名字：不同章节描述同一件事时名字保持一致，与已有基线结构里的同名模块 / 功能也保持一致；
 - 名字末尾的「功能模块 / 功能界面 / 功能 / 模块 / 界面 / 页面 / 系统 / 管理 / 平台」这类类型后缀不要带进名字里；拿不准就保留原词，不要臆造；
+- 模块按**业务归属**归集，不按章节切分：同一个业务域、同一个界面容器下的功能归集到同一个模块，跨章节描述同一界面 / 同一业务域时合并到同一个模块；
+- **优先以界面容器作为模块**：同一业务域（如登录）不拆成多个平行模块；语义完全重复的功能只保留一条，不重复输出；
 - 规则 3 的「用文档里的原词」指的是业务概念本身的原词，不是章节标题里的编号与结构描述。"""
 
-# 推导模板 V3 = V2 **追加**【命名口径】段（追加式升版：原规则一个字都不动）。
-DERIVE_SYSTEM_PROMPT_V3 = DERIVE_SYSTEM_PROMPT_V2 + DERIVE_NAMING_SECTION
+# 【模块归属规则】段（管理员 v4 的规则 10 / 11 并入 · 2026-12-23 拍板）。
+#
+# 这两条**不属于【命名口径】**（它们说的是模块归属 / 模块层级，不是名字怎么取），
+# 所以作为**独立规则并列在【命名口径】之后**，编号顺延（V2 的规则列表到 9，这里接 10 / 11）。
+# 措辞做了整理，**原意保留**：
+# - 10：操作完成后跳转 / 解锁的后续能力不归属前置操作所在模块；
+# - 11：同一界面内的附属能力放该模块下作为子功能，不升格为独立模块。
+DERIVE_ADMIN_RULES_SECTION = """
+
+【模块归属规则】
+10. 【结果区分】某内容是某个操作完成之后跳转、解锁的后续能力时（例如登录成功后进入文件上传界面），该能力本身不归属登录模块；登录功能的 expected_results 填写「登录成功，跳转至对应页面」，该后续能力单独归属于它自己的模块。
+11. 找回密码、验证码校验、扫码登录这类同一界面内的附属能力，统一放在该界面所属模块下作为子功能，不升格为独立模块。"""
+
+# 推导模板 V3 = V2 **追加**【命名口径】段 + 【模块归属规则】段
+# （追加式升版：原规则一个字都不动）。
+DERIVE_SYSTEM_PROMPT_V3 = (
+    DERIVE_SYSTEM_PROMPT_V2 + DERIVE_NAMING_SECTION + DERIVE_ADMIN_RULES_SECTION
+)
 
 
 # ---------------------------------------------------------------- 纯函数（不碰库）
@@ -305,42 +327,15 @@ def compute_match_downgrade(current_version: int, current_prompt: str) -> tuple[
 def compute_derive_upgrade(current_version: int, current_prompt: str) -> tuple[int, str]:
     """算出推导模板升版后的 `(version_no, system_prompt)`（**纯函数**，不碰库）。
 
-    同 `compute_match_upgrade` 的三段口径：**人工改动护栏** / **幂等** / **版本号校验**。
+    **口径（2026-12-23 拍板）：推导模板一律覆盖为 V3**——不再「跳过」、也不因人工改动报错。
+
+    - V2 → V3（正常路径）：`version_no` **2 → 3**；
+    - 已是 V3 → **幂等**：原样返回（重复跑 upgrade 不该把版本号推到 4）；
+    - 管理员改过的 v4（`version_no=4`）→ **同样覆盖为 V3**：
+      管理员加的 3 条归集规则**已并入 V3 正文**（规则 9 的 4 句并入【命名口径】，
+      规则 10 / 11 并列其后）→ V3 是他的版本的**超集**，覆盖 = 升级而不是丢弃编辑。
     """
-    if current_prompt == DERIVE_SYSTEM_PROMPT_V3:
-        if int(current_version) != 3:
-            raise RuntimeError(
-                f"推导模板 {DERIVE_TEMPLATE_NAME!r} 的正文已是 V3，但 version_no 是 "
-                f"{current_version}，不是 3 —— 迁移链上的版本对不上，拒绝升版。"
-            )
-        return 3, DERIVE_SYSTEM_PROMPT_V3
-    if current_prompt != DERIVE_SYSTEM_PROMPT_V2:
-        raise RuntimeError(
-            f"推导模板 {DERIVE_TEMPLATE_NAME!r} 的正文既不是 V2 也不是 V3 —— "
-            "它被人手工改过。拒绝无脑覆盖（那会让管理员的编辑无声消失）。"
-            "请先人工确认，再决定是强制覆盖还是跳过本次升版。"
-        )
-    if int(current_version) != 2:
-        raise RuntimeError(
-            f"推导模板 {DERIVE_TEMPLATE_NAME!r} 的 version_no 是 {current_version}，"
-            "不是 2 —— 迁移链上的版本对不上，拒绝升版。"
-        )
     return 3, DERIVE_SYSTEM_PROMPT_V3
-
-
-def derive_is_manually_edited(current_version: int, current_prompt: str) -> bool:
-    """推导模板的正文是否**被人手工改过**（既不是 V2 也不是 V3）。
-
-    **为什么单独一个函数**：`upgrade()` 要在「跳过」与「报错」之间做区分——
-    匹配模板的护栏**报错**（它承载 S5 的契约键，缺了就等于这一期没修），
-    而推导模板的护栏**跳过**（它的【命名口径】段只是**辅助口径**，
-    后端归一化才是主力；跳过不影响本期其余交付，也不覆盖管理员的编辑）。
-
-    **实测依据**：开发库 `aitest_copilot_v2` 的推导模板被人工改过
-    （`version_no=4`，管理员自己加了 3 条归集规则）——
-    若报错，开发库就**永远升不到 head**，整个环境被卡死。
-    """
-    return current_prompt not in (DERIVE_SYSTEM_PROMPT_V2, DERIVE_SYSTEM_PROMPT_V3)
 
 
 def compute_derive_downgrade(current_version: int, current_prompt: str) -> tuple[int, str]:
@@ -418,23 +413,15 @@ def upgrade() -> None:
         match_version, match_prompt
     )
     derive_version, derive_prompt = _read_template(bind, DERIVE_TEMPLATE_NAME)
-    # **推导模板的人工改动护栏 = 跳过**（不是报错）：
-    # 它的【命名口径】段只是**辅助口径**（后端 `_MergedTree` 归一化才是主力），
-    # 而管理员可能自己改过正文（实测：开发库的推导模板就被人工改过，version_no=4）——
-    # 报错会让开发库**永远升不到 head**，整个环境被卡死；
-    # 跳过则**既不覆盖他的编辑**，也**不影响本期其余交付**。
-    derive_skipped = derive_is_manually_edited(derive_version, derive_prompt)
-    if derive_skipped:
-        new_derive_version, new_derive_prompt = derive_version, derive_prompt
-    else:
-        new_derive_version, new_derive_prompt = compute_derive_upgrade(
-            derive_version, derive_prompt
-        )
+    # **推导模板一律覆盖为 V3**（含管理员改过的 v4）：
+    # 管理员加的 3 条归集规则已并入 V3 正文 → 覆盖 = 升级而不是丢弃编辑。
+    new_derive_version, new_derive_prompt = compute_derive_upgrade(
+        derive_version, derive_prompt
+    )
 
     # ---------------------------------------------------------------- 再写
     _write_template(bind, MATCH_TEMPLATE_NAME, new_match_version, new_match_prompt)
-    if not derive_skipped:
-        _write_template(bind, DERIVE_TEMPLATE_NAME, new_derive_version, new_derive_prompt)
+    _write_template(bind, DERIVE_TEMPLATE_NAME, new_derive_version, new_derive_prompt)
 
     # ---------------------------------------------------------------- 断言
     after_version, after_prompt = _read_template(bind, MATCH_TEMPLATE_NAME)
@@ -449,21 +436,15 @@ def upgrade() -> None:
     )
 
     after_version, after_prompt = _read_template(bind, DERIVE_TEMPLATE_NAME)
-    if derive_skipped:
-        # **跳过的分支**：正文保持管理员的版本不动（不覆盖、不丢失）
-        assert after_prompt == derive_prompt, (
-            "推导模板被跳过后正文却变了 —— 管理员的编辑被覆盖了"
-        )
-    else:
-        assert after_version == 3, (
-            f"推导模板升版后 version_no 是 {after_version}，不是 3 —— 更新没生效"
-        )
-        assert after_prompt == DERIVE_SYSTEM_PROMPT_V3, (
-            "推导模板升版后正文与 V3 不一致 —— 更新没生效"
-        )
-        assert after_prompt.startswith("[DERIVE_SYSTEM]"), (
-            "推导模板升版后前缀不是 `[DERIVE_SYSTEM]` —— Mock 分流会失效"
-        )
+    assert after_version == 3, (
+        f"推导模板升版后 version_no 是 {after_version}，不是 3 —— 更新没生效"
+    )
+    assert after_prompt == DERIVE_SYSTEM_PROMPT_V3, (
+        "推导模板升版后正文与 V3 不一致 —— 更新没生效"
+    )
+    assert after_prompt.startswith("[DERIVE_SYSTEM]"), (
+        "推导模板升版后前缀不是 `[DERIVE_SYSTEM]` —— Mock 分流会失效"
+    )
 
 
 def downgrade() -> None:
@@ -482,20 +463,16 @@ def downgrade() -> None:
         match_version, match_prompt
     )
     derive_version, derive_prompt = _read_template(bind, DERIVE_TEMPLATE_NAME)
-    # **降级同样跳过**被人工改过的推导模板——降级是用 V2 **覆盖**，
-    # 覆盖被改过的正文 = 静默抹掉管理员的编辑（与 `0040` 降级护栏同款理由）。
-    derive_skipped = derive_is_manually_edited(derive_version, derive_prompt)
-    if derive_skipped:
-        new_derive_version, new_derive_prompt = derive_version, derive_prompt
-    else:
-        new_derive_version, new_derive_prompt = compute_derive_downgrade(
-            derive_version, derive_prompt
-        )
+    # **降级护栏仍是严格比对**（与匹配模板同款理由）：
+    # 降级是用 V2 **覆盖**，若正文不是 V3（管理员在升版后又改过）→ 拒绝降级，
+    # 否则会静默抹掉他的编辑。
+    new_derive_version, new_derive_prompt = compute_derive_downgrade(
+        derive_version, derive_prompt
+    )
 
     # ---------------------------------------------------------------- 再写
     _write_template(bind, MATCH_TEMPLATE_NAME, new_match_version, new_match_prompt)
-    if not derive_skipped:
-        _write_template(bind, DERIVE_TEMPLATE_NAME, new_derive_version, new_derive_prompt)
+    _write_template(bind, DERIVE_TEMPLATE_NAME, new_derive_version, new_derive_prompt)
 
     # ---------------------------------------------------------------- 断言
     after_version, after_prompt = _read_template(bind, MATCH_TEMPLATE_NAME)
@@ -507,14 +484,9 @@ def downgrade() -> None:
     )
 
     after_version, after_prompt = _read_template(bind, DERIVE_TEMPLATE_NAME)
-    if derive_skipped:
-        assert after_prompt == derive_prompt, (
-            "推导模板被跳过后正文却变了 —— 管理员的编辑被覆盖了"
-        )
-    else:
-        assert after_version == 2, (
-            f"推导模板降级后 version_no 是 {after_version}，不是 2 —— 还原没生效"
-        )
-        assert after_prompt == DERIVE_SYSTEM_PROMPT_V2, (
-            "推导模板降级后正文与 V2 不一致 —— 还原没生效"
-        )
+    assert after_version == 2, (
+        f"推导模板降级后 version_no 是 {after_version}，不是 2 —— 还原没生效"
+    )
+    assert after_prompt == DERIVE_SYSTEM_PROMPT_V2, (
+        "推导模板降级后正文与 V2 不一致 —— 还原没生效"
+    )

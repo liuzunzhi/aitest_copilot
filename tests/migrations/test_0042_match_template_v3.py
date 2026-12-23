@@ -87,6 +87,34 @@ EXPECTED_NAMING_HINTS = (
     "不要照抄章节标题",
 )
 
+# 管理员 v4 的规则 9 未吸收的 4 句 —— 已并入【命名口径】（写死字面量）。
+EXPECTED_ADMIN_MERGE_HINTS = (
+    "同一个业务域",
+    "界面容器",
+    "语义完全重复的功能只保留一条",
+    "跨章节",
+    "不按章节切分",
+)
+
+# 管理员 v4 的规则 10（结果区分）—— 独立规则，编号 10（写死字面量）。
+EXPECTED_ADMIN_RESULT_RULE_HINTS = (
+    "10.",
+    "结果区分",
+    "跳转",
+    "expected_results",
+    "登录成功，跳转至对应页面",
+)
+
+# 管理员 v4 的规则 11（同界面附属能力）—— 独立规则，编号 11（写死字面量）。
+EXPECTED_ADMIN_SUB_FEATURE_HINTS = (
+    "11.",
+    "找回密码",
+    "验证码校验",
+    "扫码登录",
+    "子功能",
+    "不升格为独立模块",
+)
+
 
 # ---------------------------------------------------------------- 迁移图
 
@@ -162,9 +190,45 @@ def test_ac_471_derive_v3_contains_naming_rules(m0042):
 
 
 def test_derive_v3_is_v2_plus_section(m0042):
-    """推导模板 V3 = V2 **追加**【命名口径】段（原规则一个字都不动）。"""
-    assert m0042.DERIVE_SYSTEM_PROMPT_V3.startswith(m0042.DERIVE_SYSTEM_PROMPT_V2)
-    assert m0042.DERIVE_NAMING_SECTION in m0042.DERIVE_SYSTEM_PROMPT_V3
+    """推导模板 V3 = V2 **追加**【命名口径】段 + 【模块归属规则】段（原规则一个字都不动）。"""
+    v3 = m0042.DERIVE_SYSTEM_PROMPT_V3
+
+    assert v3.startswith(m0042.DERIVE_SYSTEM_PROMPT_V2)
+    assert m0042.DERIVE_NAMING_SECTION in v3
+    assert m0042.DERIVE_ADMIN_RULES_SECTION in v3
+
+
+def test_derive_v3_absorbs_admin_merge_rules_into_naming_section(m0042):
+    """管理员规则 9 未吸收的 4 句**并入【命名口径】段**（不是另起一段）。"""
+    naming = m0042.DERIVE_NAMING_SECTION
+
+    for hint in EXPECTED_ADMIN_MERGE_HINTS:
+        assert hint in naming, f"【命名口径】缺管理员归集口径：{hint}"
+
+
+def test_derive_v3_keeps_admin_rules_after_naming_section(m0042):
+    """规则 10 / 11 作为**独立规则并列在【命名口径】之后**，编号顺延。"""
+    v3 = m0042.DERIVE_SYSTEM_PROMPT_V3
+
+    naming_at = v3.index(m0042.DERIVE_NAMING_SECTION)
+    admin_at = v3.index(m0042.DERIVE_ADMIN_RULES_SECTION)
+    assert naming_at < admin_at, "【模块归属规则】必须排在【命名口径】之后"
+
+
+def test_derive_v3_contains_admin_result_distinction_rule(m0042):
+    """管理员规则 10（结果区分：后续能力不归属前置操作模块）在 V3 里。"""
+    v3 = m0042.DERIVE_SYSTEM_PROMPT_V3
+
+    for hint in EXPECTED_ADMIN_RESULT_RULE_HINTS:
+        assert hint in v3, f"推导模板 V3 缺规则 10 的关键句：{hint}"
+
+
+def test_derive_v3_contains_admin_sub_feature_rule(m0042):
+    """管理员规则 11（同界面附属能力放模块下作为子功能）在 V3 里。"""
+    v3 = m0042.DERIVE_SYSTEM_PROMPT_V3
+
+    for hint in EXPECTED_ADMIN_SUB_FEATURE_HINTS:
+        assert hint in v3, f"推导模板 V3 缺规则 11 的关键句：{hint}"
 
 
 # ---------------------------------------------------------------- 匹配模板：升版
@@ -278,14 +342,6 @@ def test_derive_upgrade_is_idempotent(m0042):
     assert prompt == m0042.DERIVE_SYSTEM_PROMPT_V3
 
 
-def test_derive_upgrade_refuses_manually_edited_prompt(m0042):
-    """正文被人手工改过 → **拒绝改写**。"""
-    with pytest.raises(RuntimeError) as excinfo:
-        m0042.compute_derive_upgrade(2, "[DERIVE_SYSTEM] 管理员自己改过的正文")
-
-    assert "拒绝" in str(excinfo.value)
-
-
 def test_derive_downgrade_restores_v2(m0042, m0030):
     """降级还原到 V2，且**逐字等于 `0030` 的正文**。
 
@@ -317,41 +373,28 @@ def test_derive_downgrade_refuses_when_prompt_was_edited(m0042):
     assert "拒绝" in str(excinfo.value)
 
 
-# ---------------------------------------------------------------- 推导模板的人工改动（跳过）
+# ---------------------------------------------------------------- 推导模板的人工改动（覆盖）
 #
-# **实测依据**：开发库 `aitest_copilot_v2` 的推导模板被管理员手工改过
+# **口径变更（2026-12-23 拍板）**：开发库 `aitest_copilot_v2` 的推导模板被管理员手工改过
 # （`version_no=4`，自己加了 3 条归集规则）——
-# 若迁移对它**报错**，开发库就永远升不到 head，整个环境被卡死；
-# 若迁移**无脑覆盖**，管理员的编辑就无声消失了（`0040` 降级护栏同款理由）。
-# → 口径：**跳过**（既不覆盖、也不报错、不影响其余交付）。
+# 这 3 条规则**已并入 V3 正文**（规则 9 的 4 句并入【命名口径】，规则 10 / 11 并列其后）
+# → V3 是管理员版本的**超集** → 迁移**一律覆盖为 V3**（不再跳过、也不再报错）；
+# 四库因此统一 `version_no=3` + 正文一致（AC-482）。
 
 
-def test_derive_is_manually_edited_detects_admin_edit(m0042):
-    """正文既不是 V2 也不是 V3 → 判定为「被人手工改过」。"""
-    admin_body = "[DERIVE_SYSTEM] 管理员自己改过的正文"
+def test_derive_upgrade_overwrites_admin_edited_v4(m0042):
+    """管理员改过的 v4 → **覆盖为 V3**（`version_no` 4 → 3，正文 = V3）。
 
-    assert m0042.derive_is_manually_edited(4, admin_body) is True
-
-
-def test_derive_is_manually_edited_false_for_known_versions(m0042):
-    """正文是 V2 / V3 → **不是**手工改动（正常路径不该被跳过）。"""
-    assert (
-        m0042.derive_is_manually_edited(2, m0042.DERIVE_SYSTEM_PROMPT_V2) is False
-    )
-    assert (
-        m0042.derive_is_manually_edited(3, m0042.DERIVE_SYSTEM_PROMPT_V3) is False
-    )
-
-
-def test_derive_upgrade_refuses_manually_edited_prompt(m0042):
-    """（纯函数层）正文被人手工改过 → `compute_derive_upgrade` **拒绝改写**。
-
-    **为什么纯函数还报错、而 `upgrade()` 却跳过**：
-    纯函数是「这块内容能不能被覆盖」的判定——不能；
-    `upgrade()` 是「这次迁移怎么办」的处置——跳过这一块、其余照做。
-    两层各司其职，**都不覆盖管理员的编辑**。
+    覆盖不会丢编辑：管理员那 3 条规则已在 V3 正文里。
     """
-    with pytest.raises(RuntimeError) as excinfo:
-        m0042.compute_derive_upgrade(4, "[DERIVE_SYSTEM] 管理员自己改过的正文")
+    version, prompt = m0042.compute_derive_upgrade(
+        4, "[DERIVE_SYSTEM] 管理员自己改过的正文"
+    )
 
-    assert "拒绝" in str(excinfo.value)
+    assert version == 3
+    assert prompt == m0042.DERIVE_SYSTEM_PROMPT_V3
+
+
+def test_derive_upgrade_has_no_skip_helper(m0042):
+    """「跳过护栏」已删除（`derive_is_manually_edited` 不再存在）。"""
+    assert not hasattr(m0042, "derive_is_manually_edited")
