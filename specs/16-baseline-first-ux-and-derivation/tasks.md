@@ -612,6 +612,43 @@ cd web; npm run build; npm run lint; cd ..
 | **计数一致** | 截断时提示条写「N 条（仅展示前 200 条）」，**表格行数 = 200**（AC-476） |
 | **既有 testid** | `match-discarded-panel` / `match-discarded-summary` / `match-discarded-table` **全部保留**（R11） |
 
+✅ **已完成**（T279 · 本提交 · 面板改版：两类分离 + 中文码 + 目标名 + 分页 + 原因列）
+
+**实施口径（4 处落地决定）**：
+
+| # | 决定 | 为什么 |
+|---|---|---|
+| 1 | **两类分离用 antd `Collapse` 折叠条**（`match-discarded-filtered-summary` 挂在折叠头） | 候选剔除默认不渲染（`Collapse` 未展开不挂 DOM），主表默认只列实体丢弃；展开后可看候选剔除明细（复用同一套列定义，testid 前缀 `match-filtered-` 不撞车） |
+| 2 | **丢弃码中文映射表 `CODE_LABELS`（7 个码）；未知码原样显示** | AC-465 中文 + 悬浮原码；未知码原样显示不吞信息；Tooltip `title` 放原码，`match-discarded-code-{i}` 留在中文 Tag 上 |
+| 3 | **「判定结果」列 = `类型「实体名」`**（`target_name` 由 T278 读侧补；查不到显示「—」） | AC-466；不再显示裸 `function #id` |
+| 4 | **`tableLayout="fixed"` + 原因列固定 320px**（目标名列不设 width 吸收剩余宽度）；分页每页 20 条 | AC-468 表格不被撑开、列宽稳定；AC-467 每页 20 条 |
+
+**T279 的 7 处核对点实跑结果**（截图 `.screenshots/T279/`，9 张逐张看过）：
+
+| 核对点 | 实跑结果 |
+|---|---|
+| **两类分离** | ✅ 13 实体 + 122 候选剔除 → 提示条「本轮丢弃 13 条」；主表 13 行；候选剔除不出现在主表（AC-478） |
+| **中文码** | ✅ `目标不在候选清单` / `未给出理由` / `判定自相矛盾`；悬浮 Tooltip 可见原码 `MATCH_TARGET_OUT_OF_CANDIDATES` / `MATCH_NO_REASON`（AC-465） |
+| **目标名** | ✅ 判定结果列显示 `功能「账号密码登录」`；查不到目标 → `—`（AC-466） |
+| **分页** | ✅ 25 条 → 每页 20 条、2 页（第 1 页 20 行 / 第 2 页 5 行，共 25 条）（AC-467） |
+| **原因列** | ✅ 超长原因单行省略（实测 `scrollWidth > clientWidth` 且单行）；悬浮 Tooltip 见全文；原因列宽 ≤ 360px、表格横向溢出 ≤ 1px（AC-468） |
+| **计数一致** | ✅ 截断（count 268 / items 200 / truncated=true）→ 提示条「本轮丢弃 268 条（仅展示前 200 条）」，分页「共 200 条」、第 10 页存在（10 页 × 20 = 200 行）（AC-476） |
+| **既有 testid** | ✅ `match-discarded-panel` / `match-discarded-summary` / `match-discarded-table` 全部保留（R11）；新增 `match-discarded-filtered-summary` |
+
+**变异测试 5/5 全部被捕获**（T279 局部编号 MA~ME，只改 `MatchDiscardedPanel.tsx`，跑完还原，不碰库）：
+
+| 变异 | 手法 | 抓到 |
+|---|---|---|
+| **MA** | 主表混入候选剔除（`items = [...match_discarded, ...match_filtered]`） | **1 条红**（AC-478 主表行数 13 → 20） |
+| **MB** | 丢弃码退回原码（`codeLabel` 直接返回 code） | **2 条红**（AC-465 新用例 + T241 旧用例） |
+| **MC** | 主表去掉分页（`pagination={false}`） | **1 条红**（AC-467：25 行 ≠ 20） |
+| **MD** | 原因列去掉单行省略样式 | **1 条红**（AC-468：`scrollWidth > clientWidth` 断言） |
+| **ME** | 判定结果退回裸 id | **1 条红**（AC-466：`功能「账号密码登录」`） |
+
+**用例变动**：新建 `tests/e2e/test_match_discard_split_ui.py` **5 条**；既有 `test_match_analysis_ui.py::test_match_analysis_t241_discarded_panel_ui` **按用户同意（2026-12-23）改 2 处断言**（裸码 → 中文码 + 悬浮原码），其余 0 改动。
+
+**红线核对**：**3 个代码文件**（面板 + 新 e2e + 旧 e2e 2 处断言）+ 2 个文档 = 5 个 ≤ 5 ✅ · 既有 testid 零改名（R11）· 未新增 npm 依赖（R15）· 顶层 Tab 仍 8 个（R16）· `web/src/api/index.ts` 未改（`stats` 新键沿用面板内局部窄化类型）· e2e 全量 **165 passed / 5 failed**（2 登记存量红 + 3 干净树复核非本期红，详见 §5）
+
 ---
 
 ### T280 · 前端：新增实体「所属模块」呈现（干净名 + 独立标记 + 行内预填）
@@ -814,7 +851,7 @@ T281 ─────────────────────────
 | T276 | `pytest tests/baselines/test_derive.py --junitxml=var/pytest-t276.xml`<br>`pytest tests/baselines --junitxml=var/pytest-baselines-t276.xml`<br>后端全量（干净库串行）<br>`check_frontend_contract.py` | 本文件 **48 passed**（基线 30 + 新增 18：词表 1 / 主路径 1 / 对例 1 / 前缀超集 1 / 整段剥离 1 / 连剥 1 / 不为空 1 / 空白 1 / 幂等参数化 10）<br>`tests/baselines` 全量 **256 passed / 0 failed**（零回归）<br>后端全量 **2962 passed / 1 failed / 0 errors / 0 skipped**（15m07s，165 deselected = e2e，干净库 `aitest_copilot_clean`，**串行**）——**唯一 1 条红是登记在册的存量红** `test_ac_185_timeout_kills_the_child_process`（**非本期引入**：本期对 `app/automation/` 与 `tests/automation/` **零改动**，`git diff` 可证）；junit 对比 T275 的 2945 → **2963 = +18**，与新增 18 条逐条对上<br>**变异测试 2/2 全部被捕获**：① M3 改成「包含即剥」→ **2 条红**（AC-460 对例 + 整段剥离） ② M4 去掉幂等保护（只剥一层）→ **2 条红**（连剥用例 + AC-461 幂等参数化）<br>`check_frontend_contract.py`：**前后端字段与路径全部一致**（`EXPECTED_ENDPOINTS = 20` / `EXPECTED_PAIRS = 32` 不变） | **无前台改动**（纯后端纯函数 + 单测 → Playwright / e2e **不适用**）。核对结论：① 主路径「登录功能模块 / 登录功能界面 / 登录」→ 全为「登录」 ② 对例「系统设置」vs「管理后台」→ 核心名不同（各自原样）→ 不合并 ③ 「文件分享功能」→「文件分享」 ④ 「系统设置」「管理后台」原样不动（只做整段剥离） ⑤ 10 个样本幂等（含「登录功能模块页面」两层剥） |
 | T277 | `pytest tests/baselines/test_derive.py --junitxml=var/pytest-t277.xml`<br>`pytest tests/baselines --junitxml=var/pytest-baselines-t277.xml`<br>后端全量（干净库串行）<br>`check_frontend_contract.py` | 本文件 **53 passed**（基线 48 + 新增 5：AC-459 三表述归并 / AC-470 跨章登录页 / 功能键变体 / R17 挂载不变 / 功能点不改名）<br>`tests/baselines` 全量 **261 passed / 0 failed**（零回归）<br>后端全量 **2967 passed / 1 failed / 0 errors / 0 skipped**（11m31s，165 deselected = e2e，干净库 `aitest_copilot_clean`，**串行**）——**唯一 1 条红是登记在册的存量红** `test_ac_185_timeout_kills_the_child_process`（**非本期引入**：本期对 `app/automation/` 与 `tests/automation/` **零改动**，`git diff` 可证）；junit 对比 T276 的 2963 → **2968 = +5**，与新增 5 条逐条对上<br>**变异测试 4/4 全部被捕获**：① A 模块键退回精确同名 → **4 条红** ② B 功能键退回精确同名 → **1 条红** ③ C 模块名取原名而非核心名 → **1 条红** ④ D 功能点也做归一化 → **1 条红**<br>`check_frontend_contract.py`：**前后端字段与路径全部一致**（`EXPECTED_ENDPOINTS = 20` / `EXPECTED_PAIRS = 32` 不变） | **无前台改动**（纯后端合并键 + 单测 → Playwright / e2e **不适用**）。核对结论：① 三章「登录功能模块」「登录功能界面」「登录」→ **1 个候选「登录」**（核心名），3 功能 + 3 功能点全保留，`source_chapter_id` 取首次出现 ② 跨章两个「登录页」→ **1 个功能**，2 个功能点全保留 ③ 「账号密码登录功能」vs「账号密码登录」→ 1 个功能「账号密码登录」 ④ 归并前后功能点总数 3 个一致、父功能均「账号密码登录」（R17） ⑤ 功能点「订单管理」**保留原样**（不剥「管理」） |
 | T278 | `pytest tests/incremental/test_match_discarded_stats.py --junitxml=var/pytest-t278.xml`<br>`pytest tests/incremental --junitxml=var/pytest-inc-t278.xml`<br>后端全量（干净库串行）<br>`check_frontend_contract.py` | 本文件 **8 passed**（基线 4 + 新增 4：AC-477 两类分离 / 明细同构 / AC-466 新链路补名 / 补名不写回库；另改 2 条：候选剔除改断言 `match_filtered` / 封顶改断言 `match_filtered_truncated`）<br>增量全量 **1425 passed / 0 failed**（基线 1421 + 4，零回归）<br>后端全量 **2971 passed / 1 failed / 0 errors / 0 skipped**（15m11s，165 deselected = e2e，干净库 `aitest_copilot_clean`，**串行**）——**唯一 1 条红是登记在册的存量红** `test_ac_185_timeout_kills_the_child_process`（**非本期引入**：本期对 `app/automation/` 与 `tests/automation/` **零改动**，`git diff` 可证）；junit 对比 T277 的 2968 → **2972 = +4**，与新增 4 条逐条对上<br>**变异测试 4/4 全部被捕获**：① M5a `_stats` 不拆两类 → **4 条红** ② M5b 反向串味（候选剔除同时进两类）→ **3 条红** ③ M5c 只补旧链路不补新链路目标名 → **1 条红** ④ M5d `match_filtered_truncated` 用错列表长度 → **1 条红**<br>`check_frontend_contract.py`：**前后端字段与路径全部一致**（`EXPECTED_ENDPOINTS = 20` / `EXPECTED_PAIRS = 32` 不变） | **无前台改动**（纯后端 `_stats` 拆分 + 读侧补名 → Playwright / e2e **不适用**）。核对结论：① 同轮「候选剔除 + 实体丢弃」→ `match_discarded` 只含越界那条、`match_filtered` 只含运维侧那条，码集合不相交 ② 两计数各为 1、之和 == 原合计 2 ③ 详情读侧 `match_discarded` / `match_filtered` 的 `target_name` 被补上（查不到留 `None`） ④ 补名是读时注入，库里两表均无 `target_name` 键 ⑤ `stats["discarded"]`（旧链路）与 `result.discarded`（总列表）零改动 |
-| T279 | `npm run build` + `npm run lint` + `run_e2e.py` | | |
+| T279 | `cd web; npm run build; npm run lint; cd ..`<br>`.\.venv\Scripts\python.exe scripts\run_e2e.py`（全量）<br>`run_e2e.py -k "t279 or t241_discarded"`（定向） | `npm run build` ✓（仅既有 chunk-size 提示）；`npm run lint` **33 warnings / 0 errors**（与基线一致，零新增；`MatchDiscardedPanel.tsx` 单文件 **0 warnings**）<br>定向 **6 passed**（新增 5 条 + 旧 T241 用例 1 条）<br>e2e 全量 **165 passed / 5 failed**（170 条 = 基线 165 + 新增 5；13m05s）——① 2 条**登记存量红**：`test_ac_31_project_lifecycle_ui` / `test_ac_33_34_archived_project_ui` ② 3 条**非本期引入（`git stash` 干净树复核）**：`test_ac_194_link_case_and_run_report_ui` / `test_ac_194_automation_full_flow`（**干净树仍红**——自动化执行未出「执行完成」提示，环境存量）· `test_ac_278_only_inner_container_scrolls`（全量并发下 flaky，**单跑 1 passed**） ③ T279 新增 5 条**全部绿**<br>**变异测试 5/5 全部被捕获**：① MA 主表混入候选剔除 → **1 条红** ② MB 丢弃码退回原码 → **2 条红**（新用例 + T241 旧用例） ③ MC 主表去掉分页 → **1 条红** ④ MD 原因列去掉省略样式 → **1 条红** ⑤ ME 判定结果退回裸 id → **1 条红** | 截图落 `.screenshots/T279/`（**9 张**，文件名含 AC 编号，逐张看过）：`ac-478-default-entity-only` / `ac-478-filtered-expanded` / `ac-467-page1` / `ac-467-page2` / `ac-465-code-tooltip` / `ac-466-target-name` / `ac-468-reason-tooltip` / `ac-468-reason-ellipsis` / `ac-476-truncated`。**看了哪几处 · 看到了什么**：① 提示条「本轮丢弃 13 条」（**不是 135**）② 折叠条「本轮过滤候选 122 次」（展开后见 `运维侧候选（同名不同域）` 明细）③ 默认表格 13 行 = 实体丢弃数 ④ 丢弃码中文（`目标不在候选清单` / `未给出理由` / `判定自相矛盾`），悬浮 tooltip 显示原码 `MATCH_TARGET_OUT_OF_CANDIDATES` / `MATCH_NO_REASON` ⑤ 「判定结果」列 `功能「账号密码登录」`，查不到目标显示 `—` ⑥ 原因列单行省略不撑表，悬浮 tooltip 见全文 ⑦ 分页器存在：共 25 条、2 页（第 1 页 20 行 / 第 2 页 5 行） ⑧ 截断态提示条「本轮丢弃 268 条（仅展示前 200 条）」+ 分页「共 200 条」10 页 ⑨ 无折行 / 错位 / 空白 |
 | T280 | `npm run build` + `npm run lint` + `run_e2e.py` | | |
 | T281 | `npm run build` + `npm run lint` + `run_e2e.py` | | |
 | T282 | 全量 pytest + e2e 全量 + 契约 + **迁移往返** + **新库验证** + 真实模型 | | |
@@ -849,3 +886,4 @@ T281 ─────────────────────────
 | **10** | **T276：第 2 层「前缀/超集」不另做「任意前缀即合并」** | spec §3.1 第 2 层一句「核心名相同但一个是另一个的前缀 / 超集 → 合并到较短者」**自相矛盾**（核心名相同就不存在前缀关系），且它给的代表样例「文件分享」vs「文件分享功能」**在第 1 层剥「功能」后已相等**；若按字面做「任意前缀即合并」→「登录」与「登录日志」会被误合成一个模块——与「宁可漏合，不可错合」冲突 | 实现只做**循环剥末尾类型后缀**（`normalize_name`）；第 2 层的代表样例仍成立（两条断言绿）；**无产品缺口**；要放宽成任意前缀归并，需用户显式改 spec。spec §3.1 / plan §2.3 已做事实修正。**2026-12-23 用户拍板：按当前口径执行，不做任意前缀归并** |
 | **—** | **T277：无偏差** | 按产出表落地（`app/baselines/derive.py` 的 `_MergedTree.add` + `tests/baselines/test_derive.py`）；功能点层按 D5 不动、既有 `test_ac_123_same_module_across_chapters_is_merged` 零改动仍绿 | — |
 | **—** | **T278：无偏差** | 按产出表落地（`matcher.py` 的 `_stats` 拆两类 + `service.py` 的 `_with_discarded_names` 扩展 + `test_match_discarded_stats.py`）；`MatchRunResult.discarded` 保持总列表、`stats["discarded"]` 逐字不变，既有 `test_matcher_guards.py` / `test_conclusion_target_name.py` 零改动仍绿 | — |
+| **11** | **T279：既有 e2e `test_match_analysis_ui.py::test_match_analysis_t241_discarded_panel_ui` 改了 2 处断言**（原断言裸码文本 `MATCH_TARGET_OUT_OF_CANDIDATES` / `MATCH_NO_REASON`） | spec §7.1「零处改动」里对 `test_match_analysis_ui.py` 的 Tab ③ 断言留了「**实施期核实，不预判**」；实跑确认这 2 处断言裸码 → 改中文码后必红。**2026-12-23 用户同意**改成「中文码 + 悬浮原码」断言（与 AC-465 同口径） | 旧用例的意图（「每条都有丢弃码 + 目标名 + 原因」）不变；`tests/e2e` 其余文件 0 改动；仍为 5 个文件 ≤ 5 红线；spec §7.1 / §7.2 已做事实修正 |

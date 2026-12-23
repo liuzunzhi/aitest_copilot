@@ -804,15 +804,24 @@ def test_match_analysis_t241_discarded_panel_ui(
     expect(wide_admin_page.get_by_test_id("match-discarded-summary")).to_contain_text(
         "本轮丢弃 2 条"
     )
-    expect(wide_admin_page.get_by_test_id("match-discarded-code-0")).to_contain_text(
-        "MATCH_TARGET_OUT_OF_CANDIDATES"
-    )
+    # 16 期 T279：丢弃码显示中文，悬浮可见原码（AC-465）
+    code_0 = wide_admin_page.get_by_test_id("match-discarded-code-0")
+    expect(code_0).to_contain_text("目标不在候选清单")
+    code_0.hover()
+    expect(
+        wide_admin_page.locator(".ant-tooltip:visible").filter(
+            has_text="MATCH_TARGET_OUT_OF_CANDIDATES"
+        )
+    ).to_have_count(1)
     table = wide_admin_page.get_by_test_id("match-discarded-table")
     expect(table).to_contain_text("扫码登录")
     expect(table).to_contain_text("匹配到的基线不在本轮候选清单内")
-    expect(wide_admin_page.get_by_test_id("match-discarded-code-1")).to_contain_text(
-        "MATCH_NO_REASON"
-    )
+    code_1 = wide_admin_page.get_by_test_id("match-discarded-code-1")
+    expect(code_1).to_contain_text("未给出理由")
+    code_1.hover()
+    expect(
+        wide_admin_page.locator(".ant-tooltip:visible").filter(has_text="MATCH_NO_REASON")
+    ).to_have_count(1)
     expect(table).to_contain_text("登录风控策略")
     expect(table).to_contain_text("模型未给出任何理由")
     print("[断言] Tab ③ 每条都有丢弃码 + 目标名 + 原因")

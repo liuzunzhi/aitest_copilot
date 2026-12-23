@@ -572,12 +572,14 @@ Tab ①（变更 / 受影响）不再为空
 
 **零处改动**（明确列出，避免误改）：
 - `tests/e2e/*` —— **既有 e2e 用例零改动**（本期只新增）；既有 `test_match_analysis_ui.py` 的 Tab ③ 断言若依赖「135 条全列出」需**实跑确认**后再定（**实施期核实，不预判**）。
+  > **T279 落地（事实修正，2026-12-23）**：实跑确认 `test_match_analysis_ui.py::test_match_analysis_t241_discarded_panel_ui` 有 2 处断言**裸码文本**（`match-discarded-code-0/1` 含 `MATCH_TARGET_OUT_OF_CANDIDATES` / `MATCH_NO_REASON`），改中文码后必红 → **经用户同意**改成「中文码 + 悬浮原码」断言（其余既有 e2e **零改动**；新增 `test_match_discard_split_ui.py` 5 条）。偏差记 tasks.md §6.2。
 - `app/incremental/matcher.py` 的 `evaluate_entity` —— **判定顺序与三张词表零改动**（N4 / R12）。
 
 ### 7.2 逐条核对：既有断言是否受影响
 
 | 既有断言 | 是否受影响 | 为什么不破 |
 |---|---|---|
+| `test_match_analysis_ui.py::test_match_analysis_t241_discarded_panel_ui` | **是** | T279 丢弃码改中文 → 2 处裸码文本断言改「中文码 + 悬浮原码」（**用户同意**，见 §7.1 注记） |
 | `test_ac_425_*`（噪声规则码双向对齐） | **否** | 清洗规则码与抽取口径段**不动**；M2 是**追加**一段（`0040` 的既定做法） |
 | `test_ac_429_prompt_keeps_prefix_verbatim` | **否** | `[MATCH_SYSTEM]` 前缀一字不动（C5） |
 | `test_ac_429_migration_is_at_least_0040` | **否** | 迁移号**只增不改**（新增 `0042`，`0040` 仍在链上） |
