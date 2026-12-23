@@ -1162,11 +1162,14 @@ def load_analysis(
 
 
 def _with_discarded_names(session: Session, item: dict) -> dict:
-    """给详情里的丢弃明细补目标名（12.10 期，AC-288）。
+    """给详情里的丢弃明细补目标名（12.10 期，AC-288；16 期 T278 顺带补新链路）。
 
     **只在详情接口注入**：列表接口逐行构造且不展示丢弃明细，在那里补会变成 N+1。
     `stats` 是 JSON 列，先深拷贝再改——直接改 ORM 对象的 dict 会把实例标脏
     （只读接口不该产生 UPDATE）。
+
+    覆盖三张明细列表：旧链路 `stats["discarded"]` + 新链路
+    `stats["match_discarded"]`（实体丢弃）/ `stats["match_filtered"]`（候选剔除）。
 
     丢弃明细里的目标完全可能已被删除（本就可能是越界 / 已删 id），
     查不到名字就留 `None`，绝不让接口报错。
@@ -1174,13 +1177,18 @@ def _with_discarded_names(session: Session, item: dict) -> dict:
     stats = item.get("stats")
     if not isinstance(stats, dict):
         return item
-    discarded = stats.get("discarded")
-    if not discarded:
+    detail_keys = [
+        key
+        for key in ("discarded", "match_discarded", "match_filtered")
+        if isinstance(stats.get(key), list) and stats[key]
+    ]
+    if not detail_keys:
         return item
 
     pairs = [
         (row.get("target_type"), row.get("target_id"))
-        for row in discarded
+        for key in detail_keys
+        for row in stats[key]
         if isinstance(row, dict)
         and row.get("target_type") in ("function", "feature_point")
         and isinstance(row.get("target_id"), int)
@@ -1188,10 +1196,13 @@ def _with_discarded_names(session: Session, item: dict) -> dict:
     names = _names_for(session, pairs)
 
     stats = copy.deepcopy(stats)
-    for row in stats["discarded"]:
-        if not isinstance(row, dict):
-            continue
-        row["target_name"] = names.get((row.get("target_type"), row.get("target_id")))
+    for key in detail_keys:
+        for row in stats[key]:
+            if not isinstance(row, dict):
+                continue
+            row["target_name"] = names.get(
+                (row.get("target_type"), row.get("target_id"))
+            )
     item["stats"] = stats
     return item
 

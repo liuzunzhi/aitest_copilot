@@ -96,6 +96,10 @@ MATCH_CANDIDATE_ENTRY = "MATCH_CANDIDATE_ENTRY"
 # 模型输出坏掉 / 调用失败（plan §5.3：单实体失败只丢该实体，其余继续）
 MATCH_BAD_OUTPUT = "MATCH_BAD_OUTPUT"
 
+# 16 期 T278（AC-477 / R18）：候选侧剔除的码集合 —— 归 `stats.match_filtered`（正常过滤）；
+# 其余码（越界 / 自相矛盾 / 无理由 / 坏输出）归 `stats.match_discarded`（实体丢弃，真失败）。
+CANDIDATE_FILTER_CODES = frozenset({MATCH_CANDIDATE_OPS_SIDE, MATCH_CANDIDATE_ENTRY})
+
 # 护栏留痕（写 `incremental_match_results.guard_note`）
 #
 # **历史码（15.5 hotfix 前写的行里还有它）**：`forced_modify_by_constraint_keyword`
@@ -487,11 +491,22 @@ def _stats(
     entity_count: int,
     truncated: bool,
 ) -> dict[str, Any]:
-    """新链路的统计键全部带 `match_` 前缀（与旧链路的 `diff_*` / `context_*` 不相交）。"""
+    """新链路的统计键全部带 `match_` 前缀（与旧链路的 `diff_*` / `context_*` 不相交）。
+
+    16 期 T278（AC-477）：丢弃痕迹**拆两类**——
+    - `match_filtered`：候选侧剔除（`filter_candidates` 的正常过滤）；
+    - `match_discarded`：实体侧丢弃（护栏判失败 / 模型输出坏掉）。
+    两个列表**各带计数与截断标记**，按码归属划分，**互不串味**。
+    """
     changed = sum(1 for item in outcomes if item.category == "changed")
     affected = sum(1 for item in outcomes if item.category == "affected")
     new = sum(1 for item in outcomes if item.category == "new")
     low = sum(1 for item in outcomes if item.low_confidence)
+    # 按码归属拆两类（不按产生位置猜）
+    filtered = [item for item in discarded if item.code in CANDIDATE_FILTER_CODES]
+    entity_discarded = [
+        item for item in discarded if item.code not in CANDIDATE_FILTER_CODES
+    ]
     return {
         "match_candidate_count": candidate_count,
         "match_entity_count": entity_count,
@@ -499,13 +514,19 @@ def _stats(
         "match_changed_count": changed,
         "match_affected_count": affected,
         "match_low_confidence_count": low,
-        "match_discarded_count": len(discarded),
+        "match_discarded_count": len(entity_discarded),
         # T241：逐条丢弃明细落 `stats`（Tab ③ 的数据源）。
         # 之前只有计数，前端只能看到「丢了 N 条」而不知道为什么丢。
         "match_discarded": [
-            item.to_dict() for item in list(discarded)[:MAX_DISCARDED_DETAILS]
+            item.to_dict() for item in entity_discarded[:MAX_DISCARDED_DETAILS]
         ],
-        "match_discarded_truncated": len(discarded) > MAX_DISCARDED_DETAILS,
+        "match_discarded_truncated": len(entity_discarded) > MAX_DISCARDED_DETAILS,
+        # T278：候选剔除明细（正常过滤，前端折叠展示）
+        "match_filtered_count": len(filtered),
+        "match_filtered": [
+            item.to_dict() for item in filtered[:MAX_DISCARDED_DETAILS]
+        ],
+        "match_filtered_truncated": len(filtered) > MAX_DISCARDED_DETAILS,
         "match_entity_truncated": truncated,
     }
 
@@ -594,6 +615,7 @@ def run_match(
 
 __all__ = [
     "ALLOWED_IMPACT_LEVELS",
+    "CANDIDATE_FILTER_CODES",
     "GUARD_CONSTRAINT_HINT",
     "GUARD_FORCED_MODIFY",
     "LOW_CONFIDENCE_THRESHOLD",

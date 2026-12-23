@@ -398,6 +398,12 @@
 | `match_filtered_truncated` | **新增** | 候选剔除明细是否被封顶 |
 | `discarded`（**旧链路**） | **逐字不变** | 旧链路的另一套码表，**不合并**（C2） |
 
+> **T278 落地（事实修正，2026-12-23）**：`_stats` 按**丢弃码归属**拆两类——
+> `CANDIDATE_FILTER_CODES = {MATCH_CANDIDATE_OPS_SIDE, MATCH_CANDIDATE_ENTRY}` 归 `match_filtered`，
+> 其余码（越界 / 自相矛盾 / 无理由 / 坏输出）归 `match_discarded`；两表共用 `MAX_DISCARDED_DETAILS = 200` 上限。
+> `_with_discarded_names` 读时补名覆盖三张列表（`discarded` / `match_discarded` / `match_filtered`）；
+> `MatchRunResult.discarded` 仍返回总列表（两类都在），既有 `test_matcher_guards.py` 断言零改动仍绿。
+
 ### 4.4 字段（不新增列）
 
 **S6' 的「整段正文」归到哪里**（**不新建列**，走既有载体）：

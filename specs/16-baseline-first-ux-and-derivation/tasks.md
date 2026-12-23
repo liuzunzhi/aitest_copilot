@@ -538,6 +538,40 @@
 
 **变异测试**：M5（不拆两类）→ AC-477 红。
 
+✅ **已完成**（T278 · 本提交 · `_stats` 拆两类 + 读侧补名）
+
+**实施口径（3 处落地决定）**：
+
+| # | 决定 | 为什么 |
+|---|---|---|
+| 1 | **按「丢弃码归属」拆两类**：新增常量 `CANDIDATE_FILTER_CODES = {MATCH_CANDIDATE_OPS_SIDE, MATCH_CANDIDATE_ENTRY}` 归 `match_filtered`；其余码（越界 / 自相矛盾 / 无理由 / 坏输出）归 `match_discarded` | 拆分的界线就是「正常过滤 vs 真失败」，按码判定不依赖产生位置（`filter_candidates` 与 `evaluate_entity` 的输出天然按这套码分区） |
+| 2 | **三个新键与 `match_discarded*` 同构**：`match_filtered` / `match_filtered_count` / `match_filtered_truncated`，共用 `MAX_DISCARDED_DETAILS = 200` 上限 | spec §4.3 表定稿的键名；前端 T279 直接按这三个键取数 |
+| 3 | **`MatchRunResult.discarded` 仍返回总列表（两类都在）**，留痕 `discarded_count` 口径不变 | 只改 `stats` 的键；`run.discarded` 是服务层留痕计数与既有单测的输入（`test_matcher_guards.py` 的 `result.discarded == []` 等零改动仍绿） |
+
+**T278 的 6 处核对点实跑结果**：
+
+| 核对点 | 实跑结果 |
+|---|---|
+| **两类分离** | ✅ 同一轮同时有候选剔除（运维侧）与实体丢弃（越界）→ `match_discarded` 只含越界那条、`match_filtered` 只含运维侧那条；两类码集合**不相交**（AC-477 / R18） |
+| **各带计数** | ✅ `match_discarded_count == 1` / `match_filtered_count == 1`，两者之和 == `len(result.discarded)`（原合计 2） |
+| **护栏零改动** | ✅ `git diff -U0 app/incremental/matcher.py` 的删除行**全部落在 `_stats` 分组**（`evaluate_entity` / `filter_candidates` / 三张词表零改动） |
+| **码值零改动** | ✅ 7 个 `MATCH_*` 常量字面量一字未动，只新增 `CANDIDATE_FILTER_CODES` 集合常量 |
+| **旧链路不变** | ✅ `stats["discarded"]` 未碰；`tests/incremental/test_conclusion_target_name.py`（AC-288）零改动仍绿 |
+| **目标名可读** | ✅ 详情读侧 `match_discarded` / `match_filtered` 的 `target_name` 被补上（查不到留 `None`，前端显示「—」）；深拷贝不写回库（库里两表均无 `target_name` 键） |
+
+**变异测试 4/4 全部被捕获**（T278 局部编号 M5a~M5d，即 M5「不拆两类」的正反方向 + 读侧补名；只改 `matcher.py` / `service.py`，跑完还原，**不碰库**）：
+
+| 变异 | 手法 | 抓到 |
+|---|---|---|
+| **M5a** | `_stats` 不拆两类（`filtered = []`，候选剔除留在 `match_discarded`） | **4 条红**（AC-477 两类分离 / 明细同构 / 封顶用例 / 候选剔除落 `match_filtered`） |
+| **M5b** | 反向串味（候选剔除同时进两个列表） | **3 条红**（AC-477 + 候选剔除用例 + 封顶用例） |
+| **M5c** | `_with_discarded_names` 只补旧链路 `discarded` | **1 条红**（`test_ac_466_new_chain_lists_get_target_name`） |
+| **M5d** | `match_filtered_truncated` 用错列表长度（拿 entity_discarded 判） | **1 条红**（封顶用例） |
+
+**用例变动**：`tests/incremental/test_match_discarded_stats.py` **4 → 8 条**（改 2 条：候选剔除改断言 `match_filtered` / 封顶改断言 `match_filtered_truncated`；新增 4 条：AC-477 两类分离 / 明细同构 / AC-466 新链路补名 / 补名不写回库）；`tests/incremental` 全量 **1425 passed / 0 failed**（基线 1421 + 4，零回归）
+
+**红线核对**：**3 个代码文件** + 2 个文档（tasks / spec）= 5 个 ≤ 5 ✅ · `app/models/`、`migrations/versions/`、`web/` **零改动** · 无 `delete(` · 契约锚点不变（20 / 32） · 前端 **零改动**（Playwright / e2e **不适用**）
+
 ---
 
 ### T279 · 前端：丢弃面板两类分离 + 可读性 + 分页
@@ -779,7 +813,7 @@ T281 ─────────────────────────
 | T275 | `pytest tests/incremental/test_match_prompt.py tests/incremental/test_match_prompt_alignment.py --junitxml=var/pytest-t275.xml`<br>`pytest tests/incremental --junitxml=var/pytest-inc-t275.xml`<br>后端全量（干净库串行）<br>`check_frontend_contract.py` | 定向 **75 passed / 0 failed**（`test_match_prompt.py` **56 passed**（基线 53 + 新增 3 条）/ `test_match_prompt_alignment.py` **19 passed**（零改动仍绿））<br>增量全量 **1421 passed / 0 failed**（基线 1418 + 3，零回归）<br>后端全量 **2944 passed / 1 failed / 0 errors / 0 skipped**（13m57s，165 deselected = e2e，干净库 `aitest_copilot_clean`，**串行**）——**唯一 1 条红是登记在册的存量红** `test_ac_185_timeout_kills_the_child_process`（**非本期引入**：本期对 `app/automation/` 与 `tests/automation/` **零改动**，`git diff` 可证）；junit 对比 T274 的 2939 → **2945 = +6**（= T274 口径变更 +3（25 → 28）+ T275 +3，逐条对上）<br>**变异测试 M7 两方向全部被捕获**：① M7a 只改 `OUTPUT_REQUIREMENT`（去掉 `matched_target_id`）→ **3 条红** ② M7b 只改模板 V3（去掉 `matched_target_type`）→ **1 条红**（同构钉子）<br>`check_frontend_contract.py`：**前后端字段与路径全部一致**（`EXPECTED_ENDPOINTS = 20` / `EXPECTED_PAIRS = 32` 不变） | **无前台改动**（纯后端 `OUTPUT_REQUIREMENT` 常量 + 单测 → Playwright / e2e **不适用**）。核对结论：① 两处同构——模板 V3 键集合 = **7 键**、`OUTPUT_REQUIREMENT` = **8 键**（多出 `target_module_name` = 登记在册的 T246 单边既有差异）、`output_keys - template_keys == {"target_module_name"}` ② 填法说明与模板同句（「必须从候选清单里选 id」「给不出就判 null」）③ `## 输出要求` 仍在末尾、候选排序稳定（`test_user_prompt_is_stable_across_calls` 仍绿）④ 零模型调用增量（`test_run_match_default_mock_is_new` `len(provider.calls)==1` · `test_run_match_caps_entities_at_100` `calls==MAX_ENTITIES` 仍绿） |
 | T276 | `pytest tests/baselines/test_derive.py --junitxml=var/pytest-t276.xml`<br>`pytest tests/baselines --junitxml=var/pytest-baselines-t276.xml`<br>后端全量（干净库串行）<br>`check_frontend_contract.py` | 本文件 **48 passed**（基线 30 + 新增 18：词表 1 / 主路径 1 / 对例 1 / 前缀超集 1 / 整段剥离 1 / 连剥 1 / 不为空 1 / 空白 1 / 幂等参数化 10）<br>`tests/baselines` 全量 **256 passed / 0 failed**（零回归）<br>后端全量 **2962 passed / 1 failed / 0 errors / 0 skipped**（15m07s，165 deselected = e2e，干净库 `aitest_copilot_clean`，**串行**）——**唯一 1 条红是登记在册的存量红** `test_ac_185_timeout_kills_the_child_process`（**非本期引入**：本期对 `app/automation/` 与 `tests/automation/` **零改动**，`git diff` 可证）；junit 对比 T275 的 2945 → **2963 = +18**，与新增 18 条逐条对上<br>**变异测试 2/2 全部被捕获**：① M3 改成「包含即剥」→ **2 条红**（AC-460 对例 + 整段剥离） ② M4 去掉幂等保护（只剥一层）→ **2 条红**（连剥用例 + AC-461 幂等参数化）<br>`check_frontend_contract.py`：**前后端字段与路径全部一致**（`EXPECTED_ENDPOINTS = 20` / `EXPECTED_PAIRS = 32` 不变） | **无前台改动**（纯后端纯函数 + 单测 → Playwright / e2e **不适用**）。核对结论：① 主路径「登录功能模块 / 登录功能界面 / 登录」→ 全为「登录」 ② 对例「系统设置」vs「管理后台」→ 核心名不同（各自原样）→ 不合并 ③ 「文件分享功能」→「文件分享」 ④ 「系统设置」「管理后台」原样不动（只做整段剥离） ⑤ 10 个样本幂等（含「登录功能模块页面」两层剥） |
 | T277 | `pytest tests/baselines/test_derive.py --junitxml=var/pytest-t277.xml`<br>`pytest tests/baselines --junitxml=var/pytest-baselines-t277.xml`<br>后端全量（干净库串行）<br>`check_frontend_contract.py` | 本文件 **53 passed**（基线 48 + 新增 5：AC-459 三表述归并 / AC-470 跨章登录页 / 功能键变体 / R17 挂载不变 / 功能点不改名）<br>`tests/baselines` 全量 **261 passed / 0 failed**（零回归）<br>后端全量 **2967 passed / 1 failed / 0 errors / 0 skipped**（11m31s，165 deselected = e2e，干净库 `aitest_copilot_clean`，**串行**）——**唯一 1 条红是登记在册的存量红** `test_ac_185_timeout_kills_the_child_process`（**非本期引入**：本期对 `app/automation/` 与 `tests/automation/` **零改动**，`git diff` 可证）；junit 对比 T276 的 2963 → **2968 = +5**，与新增 5 条逐条对上<br>**变异测试 4/4 全部被捕获**：① A 模块键退回精确同名 → **4 条红** ② B 功能键退回精确同名 → **1 条红** ③ C 模块名取原名而非核心名 → **1 条红** ④ D 功能点也做归一化 → **1 条红**<br>`check_frontend_contract.py`：**前后端字段与路径全部一致**（`EXPECTED_ENDPOINTS = 20` / `EXPECTED_PAIRS = 32` 不变） | **无前台改动**（纯后端合并键 + 单测 → Playwright / e2e **不适用**）。核对结论：① 三章「登录功能模块」「登录功能界面」「登录」→ **1 个候选「登录」**（核心名），3 功能 + 3 功能点全保留，`source_chapter_id` 取首次出现 ② 跨章两个「登录页」→ **1 个功能**，2 个功能点全保留 ③ 「账号密码登录功能」vs「账号密码登录」→ 1 个功能「账号密码登录」 ④ 归并前后功能点总数 3 个一致、父功能均「账号密码登录」（R17） ⑤ 功能点「订单管理」**保留原样**（不剥「管理」） |
-| T278 | `pytest tests/incremental/test_match_discarded_stats.py` | | — |
+| T278 | `pytest tests/incremental/test_match_discarded_stats.py --junitxml=var/pytest-t278.xml`<br>`pytest tests/incremental --junitxml=var/pytest-inc-t278.xml`<br>后端全量（干净库串行）<br>`check_frontend_contract.py` | 本文件 **8 passed**（基线 4 + 新增 4：AC-477 两类分离 / 明细同构 / AC-466 新链路补名 / 补名不写回库；另改 2 条：候选剔除改断言 `match_filtered` / 封顶改断言 `match_filtered_truncated`）<br>增量全量 **1425 passed / 0 failed**（基线 1421 + 4，零回归）<br>后端全量 **2971 passed / 1 failed / 0 errors / 0 skipped**（15m11s，165 deselected = e2e，干净库 `aitest_copilot_clean`，**串行**）——**唯一 1 条红是登记在册的存量红** `test_ac_185_timeout_kills_the_child_process`（**非本期引入**：本期对 `app/automation/` 与 `tests/automation/` **零改动**，`git diff` 可证）；junit 对比 T277 的 2968 → **2972 = +4**，与新增 4 条逐条对上<br>**变异测试 4/4 全部被捕获**：① M5a `_stats` 不拆两类 → **4 条红** ② M5b 反向串味（候选剔除同时进两类）→ **3 条红** ③ M5c 只补旧链路不补新链路目标名 → **1 条红** ④ M5d `match_filtered_truncated` 用错列表长度 → **1 条红**<br>`check_frontend_contract.py`：**前后端字段与路径全部一致**（`EXPECTED_ENDPOINTS = 20` / `EXPECTED_PAIRS = 32` 不变） | **无前台改动**（纯后端 `_stats` 拆分 + 读侧补名 → Playwright / e2e **不适用**）。核对结论：① 同轮「候选剔除 + 实体丢弃」→ `match_discarded` 只含越界那条、`match_filtered` 只含运维侧那条，码集合不相交 ② 两计数各为 1、之和 == 原合计 2 ③ 详情读侧 `match_discarded` / `match_filtered` 的 `target_name` 被补上（查不到留 `None`） ④ 补名是读时注入，库里两表均无 `target_name` 键 ⑤ `stats["discarded"]`（旧链路）与 `result.discarded`（总列表）零改动 |
 | T279 | `npm run build` + `npm run lint` + `run_e2e.py` | | |
 | T280 | `npm run build` + `npm run lint` + `run_e2e.py` | | |
 | T281 | `npm run build` + `npm run lint` + `run_e2e.py` | | |
@@ -814,3 +848,4 @@ T281 ─────────────────────────
 | **—** | **T275：无偏差** | 按产出表落地（2 个代码文件 + tasks.md / spec.md 回填）；产出表里 `tests/incremental/test_match_prompt_alignment.py` 写的是「若需补」→ **不补**：DB 正文 == `0042` 的 V3 常量已由 `test_ac_471_db_prompt_matches_v3_constant` 钉住，V3 常量 ↔ `OUTPUT_REQUIREMENT` 的键集合由新增钉子钉住（**传递闭包**已覆盖「库正文 ↔ 末尾段」） | — |
 | **10** | **T276：第 2 层「前缀/超集」不另做「任意前缀即合并」** | spec §3.1 第 2 层一句「核心名相同但一个是另一个的前缀 / 超集 → 合并到较短者」**自相矛盾**（核心名相同就不存在前缀关系），且它给的代表样例「文件分享」vs「文件分享功能」**在第 1 层剥「功能」后已相等**；若按字面做「任意前缀即合并」→「登录」与「登录日志」会被误合成一个模块——与「宁可漏合，不可错合」冲突 | 实现只做**循环剥末尾类型后缀**（`normalize_name`）；第 2 层的代表样例仍成立（两条断言绿）；**无产品缺口**；要放宽成任意前缀归并，需用户显式改 spec。spec §3.1 / plan §2.3 已做事实修正。**2026-12-23 用户拍板：按当前口径执行，不做任意前缀归并** |
 | **—** | **T277：无偏差** | 按产出表落地（`app/baselines/derive.py` 的 `_MergedTree.add` + `tests/baselines/test_derive.py`）；功能点层按 D5 不动、既有 `test_ac_123_same_module_across_chapters_is_merged` 零改动仍绿 | — |
+| **—** | **T278：无偏差** | 按产出表落地（`matcher.py` 的 `_stats` 拆两类 + `service.py` 的 `_with_discarded_names` 扩展 + `test_match_discarded_stats.py`）；`MatchRunResult.discarded` 保持总列表、`stats["discarded"]` 逐字不变，既有 `test_matcher_guards.py` / `test_conclusion_target_name.py` 零改动仍绿 | — |
