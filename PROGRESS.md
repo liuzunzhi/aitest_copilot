@@ -41,7 +41,7 @@
 
 ## 3. 当前冲刺任务（⚠️ 务必先做这个）
 
-**当前状态**：**16 期已收官**（2026-12-24，T272 ~ T282 全部完成）→ **等待下一期（17 期候选清单已登记，见 §「下期规划 / 技术债」→ 「17 期 · 候选清单」，共 17-1 ~ 17-7）**。
+**当前状态**：**16 期已收官**（2026-12-24，T272 ~ T282 全部完成）→ **等待下一期（17 期候选清单已登记，见 §「下期规划 / 技术债」→ 「17 期 · 候选清单」，共 17-1 ~ 17-7 + 分组「全界面可读性（内部码禁露）」17-8 ~ 17-10）**。
 16 期收官总结见 `specs/16-baseline-first-ux-and-derivation/收官总结.md`；
 方案稿见 `.trae/documents/16-baseline-first-ux-and-derivation.md`（**已拍板**，REV-1 ~ REV-11）。
 
@@ -2602,6 +2602,16 @@ DB 列默认值仍为 `0`（存量语义红线），前端表单默认「思维�
 | **17-7** | **`graph_path` 配套**：扩散路径排除根章 vs 结果行 `root_chapter_id` 恒为分析根的解耦 | 让结果行记**扩散命中章**的链路（需要「实体归属章」与「传导链落点」解耦） | 15.6 期技术债第 3 条的另一半，**与 17-1 是同一问题的两面**，**同批做** |
 
 > **17-1 / 17-7 有强前置**（依赖 16 期的 S5 + S6'）；**其余 5 项无前置**，可独立排期。
+
+#### 分组：全界面可读性（内部码禁露）（2026-12-24 · R19 固化）
+
+> **规则正文**：见 `specs/验证约定.md` §7（**R19**，全期、全界面生效），此处只登记整改项、不重复正文。
+
+| # | 项 | 现状 / 问题点 | 整改期望 | 前置 / 备注 |
+|---|---|---|---|---|
+| **17-8** | **护栏 tooltip 原码整改（`constraint_keyword_hint`）** | `web/src/pages/MatchEntityTable.tsx` 来源列 3 处 `Tooltip title={row.guard_note}` 直接展示原码（`constraint_keyword_hint` / `forced_modify_by_constraint_keyword` / `MATCH_LOW_CONFIDENCE`）；`web/src/pages/MatchTraceDrawer.tsx` 护栏留痕段落也追加显示 `（${note.code}）` | Tooltip / 详情面板**只展示中文说明**（复用 `MATCH_GUARD_NOTE_LABEL` 中文），不再挂原码；原码仅留库（`guard_note` / 接口字段）；同步改 `tests/e2e/test_incremental_legacy_migrated_ui.py` 中引用原码的断言 | 需先 grep 全部 UI 引用点与 e2e 断言；`matchMeta.ts` 的未知码兜底也要按 R19 收口（不再显示裸码） |
+| **17-9** | **16 期 AC-465 回溯（丢弃码 Tooltip 原码）** | 16 期 T279 按「中文 + 悬浮看原码」实现：`web/src/pages/MatchDiscardedPanel.tsx` 丢弃码 `<Tooltip title={value}>` 挂原码（`MATCH_TARGET_OUT_OF_CANDIDATES` 等），与 R19「Tooltip 只展示中文说明」冲突 | 丢弃码 Tag 仍显示中文，Tooltip 改为**中文说明**（不再挂原码）；同步回溯 `tests/e2e/` 中 AC-465 的「悬浮可见原码」断言；原码仍保留在接口 / 库中可查 | **不写进 16 期 tasks.md**（已收官），只在 17 期整改；AC-465 的口径变更需在 17 期 spec 中登记 |
+| **17-10** | **全界面自查 TODO（内部码 / 裸 ID 禁露）** | 尚未做全界面排查：需逐一核对主文本、Tooltip、详情面板、抽屉、弹窗、表格单元格是否出现大写枚举 / 下划线机器码 / 裸 ID | 按 R19 逐界面排查并产出整改清单（至少覆盖 `matchMeta.ts`、`MatchEntityTable.tsx`、`MatchTraceDrawer.tsx`、`MatchDiscardedPanel.tsx` 及项目 / 基线 / 测试点 / 用例等页面）；每处整改配 e2e 断言「界面不出现大写枚举 / 下划线机器码」；裸 ID 一律补可读名称，查不到显示「—」 | **TODO**；排查结果回填本分组 |
 
 ### 17 期前置小补丁（2026-12-24 · T282.1 · 我的项目列表分页）
 
