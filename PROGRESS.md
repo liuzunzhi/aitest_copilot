@@ -61,6 +61,8 @@
 
 **16 期存量 / flaky 红清单（统一登记 · 7 条）**：见 `收官总结.md` §7 —— 登记存量红 3 条（`ac_31` / `ac_33_34` / 后端 `ac_185`）+ 非本期引入 4 条（e2e `ac_194_link_case_and_run_report` / `ac_194_automation_full_flow` / `ac_278` / `ac_214`）。**判定口径**：清单内红不计本期新引入；清单外新红必须查因。
 
+**17 期前置小补丁（2026-12-24 · T282.1）**：**我的项目列表分页**——`ProjectListPage.tsx` 打开前端分页（默认 20 条/页，可切 20/50/100，显示总数），**不改后端契约**、不改 `AvailableProjectsPage`；单独提交，不混入 16 期收官提交 `70bba76`。详见 §「下期规划 / 技术债」→「17 期前置小补丁」。
+
 **上一期（已收官）：15.6 期 · 增量分析「证据与纠错闭环」—— T259 ~ T271 全部完成**，
 三件套见 `specs/15.6-evidence-and-remedy/`，**收官总结见
 `specs/15.6-evidence-and-remedy/收官总结.md`**。
@@ -2600,6 +2602,24 @@ DB 列默认值仍为 `0`（存量语义红线），前端表单默认「思维�
 | **17-7** | **`graph_path` 配套**：扩散路径排除根章 vs 结果行 `root_chapter_id` 恒为分析根的解耦 | 让结果行记**扩散命中章**的链路（需要「实体归属章」与「传导链落点」解耦） | 15.6 期技术债第 3 条的另一半，**与 17-1 是同一问题的两面**，**同批做** |
 
 > **17-1 / 17-7 有强前置**（依赖 16 期的 S5 + S6'）；**其余 5 项无前置**，可独立排期。
+
+### 17 期前置小补丁（2026-12-24 · T282.1 · 我的项目列表分页）
+
+> **来源**：16 期收官后核对 `.screenshots/T281/…-ac-469-list-with-sider.png` 时发现「我的项目」**没有分页**
+> （`ProjectListPage.tsx` 写死 `pagination={false}`，后端 `GET /api/projects` 返回全量数组；属**既有设计缺口**，非 16 期引入）。
+> **用户拍板（2026-12-24）**：只改 `ProjectListPage.tsx` 打开**前端分页**，**不改后端 `GET /api/projects` 契约**、**不改 `AvailableProjectsPage`**；
+> 单独提交，不混入 16 期收官提交 `70bba76`。
+
+| 项 | 内容 |
+|---|---|
+| 改了什么 | `web/src/pages/ProjectListPage.tsx`：Table 打开客户端分页 —— **默认 20 条/页**、`pageSizeOptions: [20, 50, 100]`、`showSizeChanger`、`showTotal`（「共 N 条」）；`page / pageSize` 受控；切换状态过滤 / 改每页条数时回第 1 页；列表变短时当前页夹回有效范围 |
+| 没改什么 | 后端 `GET /api/projects`（仍返回全量数组）· 契约（20 端点 / 32 字段组不变）· `AvailableProjectsPage.tsx` · 其他列表页 · 既有 testid |
+| 新增测试 | `tests/e2e/test_project_list_pagination_ui.py`（**1 条** · `@pytest.mark.task("T282.1")`）：造 21 个项目 → 断言分页器 + 「共 N 条」+ 第 1 页 20 行（最新在、最早不在）→ 第 2 页最早可见（行数 = min(20, N-20)）→ 切 50 条/页一页装下（N ≤ 50 时第 2 页消失） |
+| 实跑 | `npm run build` ✓；`npm run lint` **33 warnings / 0 errors**（零新增）；定向 e2e **1 passed**（`run_e2e.py -k "test_my_projects_list_is_paginated"`）——**不跑全量后端**（用户口径） |
+| 变异 | **3/3 全部被捕获**：M1 `pagination={false}` → 1 failed · M2 默认 `pageSize=50` → 1 failed · M3 去 `showTotal` → 1 failed（每个跑完还原文件，还原后定向 e2e 1 passed） |
+| 截图 | `.screenshots/T282.1/` **3 张**（逐张看过）：`page1`（20 行 + 共 21 条 + 1/2 页 + 20 条/页）· `page2`（1 行最早创建 + 第 2 页高亮）· `page-size-50`（下拉 20/50/100 + 21 行 + 50 条/页） |
+| 文件数 | 代码 **1**（`ProjectListPage.tsx`）+ 测试 **1**（新 e2e 文件）+ 文档 1（本回填）= **红线 2 ≤ 5** |
+| 提交 | 单独提交（`feat(projects): T282.1 我的项目列表客户端分页`），**不混入** 16 期收官提交 `70bba76` |
 
 ### 16 期 · 15.6 期收尾登记（2026-12-21）
 

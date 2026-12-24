@@ -51,6 +51,9 @@ export default function ProjectListPage() {
   const [projects, setProjects] = useState<Project[]>([])
   const [loading, setLoading] = useState(false)
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('active')
+  // T282.1（17 期前置小补丁）：我的项目列表客户端分页——默认 20 条/页，可切 20/50/100。
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(20)
   const [editing, setEditing] = useState<Project | null>(null)
   const [creating, setCreating] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -62,6 +65,9 @@ export default function ProjectListPage() {
     () => projects.filter((project) => project.status === statusFilter),
     [projects, statusFilter],
   )
+  // 列表变短（归档 / 删改后重载）时把当前页夹回有效范围内
+  const maxPage = Math.max(1, Math.ceil(visibleProjects.length / pageSize))
+  const currentPage = Math.min(page, maxPage)
 
   const reload = useCallback(async () => {
     setLoading(true)
@@ -205,7 +211,11 @@ export default function ProjectListPage() {
       <Space style={{ marginBottom: 16 }} data-testid="project-status-filter">
         <Segmented
           value={statusFilter}
-          onChange={(value) => setStatusFilter(value as StatusFilter)}
+          onChange={(value) => {
+            setStatusFilter(value as StatusFilter)
+            // 切换状态过滤后回到第 1 页，避免停在超出页数的空页
+            setPage(1)
+          }}
           options={[
             { label: '进行中', value: 'active' },
             { label: '已归档', value: 'archived' },
@@ -218,7 +228,22 @@ export default function ProjectListPage() {
         columns={columns}
         dataSource={visibleProjects}
         loading={loading}
-        pagination={false}
+        pagination={{
+          current: currentPage,
+          pageSize,
+          pageSizeOptions: [20, 50, 100],
+          showSizeChanger: true,
+          showTotal: (total) => `共 ${total} 条`,
+          onChange: (nextPage, nextPageSize) => {
+            if (nextPageSize !== pageSize) {
+              // 改每页条数时回到第 1 页
+              setPageSize(nextPageSize)
+              setPage(1)
+            } else {
+              setPage(nextPage)
+            }
+          },
+        }}
         data-testid="project-table"
       />
 
