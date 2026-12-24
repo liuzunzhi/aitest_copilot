@@ -29,8 +29,12 @@
 删了不可逆；且与项目「不物理删除」的一贯口径冲突。
 
 **新增两列的呈现范式**：`api_info` 用**四段式**（`接口路径：…` / `请求方式：…` / `请求数据：…` / `返回数据：…`），
-分隔符沿用既有结构化字段的 `；` 风格（`context.py` 的 `_structured_parts` 用 `；` 连接），
+**四段各占一行、用换行分隔**（**不用分号、不带编号**），
 渲染时**复用** `web/src/pages/structuredPoints.ts` 的 `parseStructuredPoints` 拆点 —— **不引入第二种呈现范式**。
+
+> ⚠️ **必须用换行、不能用 `；`**（评审 S-1）：`parseStructuredPoints` **只按换行拆行 + 剥数字编号**，
+> **不按 `；` 拆**（`structuredPoints.ts:70-82`）→ 用 `；` 连成一行会**挤成一行文字**，
+> 与 spec §6.2 的四行 ASCII 图不符。用换行 → **零前端改动**。
 
 **不加 4 个细分列**（`api_path` / `api_method` / `api_request` / `api_response`）的理由：
 ① 会变成 16 次 `add_column`；② 既有三字段都是"一段文本装多条"的范式；③ 用户对"接口路径单独一列"没有诉求。
@@ -100,12 +104,12 @@
 **层级专属行**：模块 = 功能数 / 排序；功能 = 所属模块 / 来自模块；功能点 = 所属功能
 
 **「基线版本」行**：三层统一显示**当前生效 revision 的 `version_no`**（`v1.n`）——
-读侧取 `baseline_revisions` 里 `status='approved'` 的最新一条（`service._latest_revision` 是现成口径，但**它取的是 `id` 最大**，
-**不是** `status='approved'` → **本期读侧要按 approved 取**，否则会拿到 submitted 的版本）。
+**取值 = 前端 `revisions` 列表的第 1 条**（该列表拉取时**已带 `status:'approved'` 过滤**，
+`web/src/pages/ProjectBaselineTree.tsx:190-196`）→ **零后端改动、不再二次筛 status**。
 
-> ⚠️ **实现注意**：`_latest_revision`（`service.py:1210-1215`）**不筛 status**；
-> 详情面板要的是**生效版本** → 前端已有 `revisions` state（`ProjectBaselineTree.tsx:76` 拉的 `listBaselineRevisions`），
-> **在已加载的列表里按 `status === 'approved'` 找最新**即可，**零后端改动**。
+> ⚠️ **实现注意**：**不要用后端 `_latest_revision`**（`app/baselines/service.py:1210-1215`）——
+> 它**只按 `id` 降序取第一条、不过滤 `status`** → 会拿到 **submitted / rejected** 的版本号 → 「基线版本」显示错。
+> **无 approved revision → 列表为空 → 显示「待分配」**（D13，复用 `baselineShared.ts:7-9` 的 `formatSnapshotVersion`）。
 
 **下掉功能层的「第 N 版」**：详情面板的「版本（第 N 版）」行 + 树上的「第 N 版」Tag。
 **内容级 `version_no` 列与行为完全不动**（API 仍返回、编辑仍 +1）。
@@ -193,6 +197,7 @@
 | **17-8** | `MatchEntityTable.tsx` 三处 `<Tooltip title={row.guard_note}>` → 改挂**中文说明**；`MatchTraceDrawer.tsx:580-587` 去掉 `（${note.code}）` | 与 17-16 **同批**（同一批改这两个文件 → **必须合并成一个 Task**） |
 | **17-9** | `MatchDiscardedPanel.tsx:98` 的 `<Tooltip title={value}>` → 改挂**中文说明**；回溯 `tests/e2e/` 里 AC-465 的「悬浮可见原码」断言 | 与 17-17 **同批**（同一文件） |
 | **17-10** | 逐界面核对主文本 / Tooltip / 详情面板 / 抽屉 / 弹窗 / 表格单元格的内部码与裸 ID，产出整改清单 + e2e 断言 | **跨文件** → 独立 Task；清单回填 `PROGRESS.md` |
+| ~~17-6~~ | ~~护栏判定条件收窄~~ | ⏸ **移出 18 期**（评审 M-1）——本期 **13 个 Task 无承载者**，不挂空头；**17-16 只做呈现 + 改判，不动剔除条件** |
 
 ---
 
@@ -202,16 +207,16 @@
 |---|---|---|---|---|
 | **T283** | **迁移 `0043`**（只加列，零模板变更）：12 次 `add_column` + ORM + 迁移往返测试 + 新库验证 | ≈ 4 | — | AC-483 / AC-504 |
 | **T284** | **迁移 `0044`**（只改模板正文，零 DDL）：推导模板 V4 + 匹配模板 V4 + **降级两条独立断言** | ≈ 4 | — | AC-484 / AC-504 |
-| **T285** | **schema + 服务层读写**（新列贯通 4 层：模块 / 功能 / 功能点 / 候选） | ≈ 5 | T283 | AC-483 |
+| **T285** | **schema + 服务层读写**（新列贯通 4 层：模块 / 功能 / 功能点 / 候选）+ **契约脚本补 4 对进 `PAIRS`**（基线三层 + `DeriveCandidateOut` → `EXPECTED_PAIRS` 32 → 36）+ **契约脚本跑绿 + 变异测试** | ≈ 5 | T283 | AC-483 |
 | **T286** | **推导链路贯通**（`CandidateNode` / `_normalize_node` / 候选落库 / 采纳写入）+ **增量候选清单带新字段** | ≈ 4 | T285 | AC-485 |
 | **T287** | **同域归并判据**（纯函数 + 单测 + **D7 跨模块先迁后合**） | ≈ 3 | T286 | AC-486 / AC-487 |
-| **T288** | **跨章上下文**（`build_user_prompt` + 滚动模块名清单）+ **疑似跳转标记**（只落 `rationale` 前缀，**不加列**；抽屉**纯文本提示** D12） | ≈ 3 | T286 | AC-488 / AC-489 |
+| **T288** | **跨章上下文**（`build_user_prompt` + 滚动模块名清单）+ **疑似跳转标记**（只落 `rationale` 前缀，**不加列**；抽屉**纯文本提示** D12） | ≈ 2 | T286 | AC-488 / AC-489 |
 | **T289a** | **前端 5 文件**：详情面板三层统一 + 表单加两字段 + 下掉「第 N 版」+ **基线版本「待分配」（D13）** | ≈ 5 | T285 | AC-490 / AC-491 |
 | **T289b** | **e2e 3 文件改断言**（**E-1 / E-2 / E-3，用户已同意 · 改断言不删用例 · 记偏差**） | ≈ 3 | T289a | AC-505 |
 | **T290** | **补全触发放宽 + 用词约束（原文校验 + 丢弃；近义词表仅作提示辅助）+ 契约钉子改完全相等**（模板 V4 已在 T284 落正文） | ≈ 4 | T284 | AC-492 / AC-493 / AC-494 |
-| **T291** | **人工改判后端**（端点 + 留痕 + **审计字段结构** + 撤销改判 + 权限 + **同项目基线校验 D10**） | ≈ 5 | T283 | AC-495 / AC-496 / AC-501 / AC-502 / AC-503 |
+| **T291** | **人工改判后端**（端点 + 留痕 + **审计字段结构** + 撤销改判 + 权限 + **同项目基线校验 D10** + **契约脚本补 1 对 `MatchOverrideIn/Out` → 36 → 37** + 跑绿 + 变异测试） | ≈ 5 | T283 | AC-495 / AC-496 / AC-501 / AC-502 / AC-503 |
 | **T292** | **人工改判前端 + 护栏文案**（操作列【改判】【撤销改判】+ **下拉只列本项目/本版本（D10）** + **改判后自动勾选 / 撤销恢复（D11）** + 两个 Tag 区分 + Tooltip 中文化，**与 17-8 合并**） | ≈ 4 | T291 | AC-497 |
-| **T293** | **丢弃面板文案与列宽**（**含 17-9 回溯**） | ≈ 2 | — | AC-498 / AC-499 |
+| **T293** | **丢弃面板文案与列宽**（**含 17-9 回溯**；**执行前必须先 grep 出确切的 e2e 文件数**，超 5 要拆） | ≈ 2 + N | — | AC-498 / AC-499 |
 | **T294** | **全界面自查整改**（17-10）+ 真实模型验证 + 全量回归 + 契约核对 + 文档回填 | ≈ N | 全部 | AC-500 |
 
 **合计约 48 ~ 54 个代码/测试文件**（均摊到每个 Task ≤ 5）。
@@ -254,8 +259,8 @@ T294（全界面自查 + 收尾）─┴─→ 全部完成
 | | `web/src/pages/matchMeta.ts` | 护栏文案 |
 | | `web/src/pages/MatchTraceDrawer.tsx` | 去原码 |
 | | `web/src/pages/MatchDiscardedPanel.tsx` | 文案 + 列宽 + tooltip |
-| | `web/src/pages/MatchNewDraftPanel.tsx` | 疑似跳转提示 |
-| **契约脚本** | `scripts/check_frontend_contract.py` | `EXPECTED_ENDPOINTS` 20 → 21 · `EXPECTED_PAIRS` 32 → 33 |
+| | `web/src/pages/baselineDeriveNodes.tsx` | **零改动**（`rationaleHint` 已直接渲染 `rationale` → D12 的纯文本提示天然成立，仅验证） |
+| **契约脚本** | `scripts/check_frontend_contract.py` | `EXPECTED_ENDPOINTS` 20 → 21 · `EXPECTED_PAIRS` 32 → **37**（**+4 基线三层 + `DeriveCandidateOut`** + **+1 改判** —— 前 4 对**此前不在 `PAIRS` 里**，评审 M-2 补进） |
 | **测试** | `tests/baselines/test_derive_merge.py`（新）· `tests/baselines/test_structured_fields.py`（新）· `tests/incremental/test_match_prompt.py`（改钉子）· `tests/incremental/test_match_semantic.py`（改触发 + 加校验）· `tests/incremental/test_match_override.py`（新）· `tests/migrations/test_0043*.py`（新）· `tests/migrations/test_0044*.py`（新） | 新增 + 改造 |
 | | `tests/e2e/test_baseline_tree_edit_ui.py`（E-1）· `tests/e2e/test_baseline_detail_ui.py`（E-2）· `tests/e2e/test_baselines_ui.py`（E-3） | **改断言不删用例** |
 
@@ -285,6 +290,7 @@ T294（全界面自查 + 收尾）─┴─→ 全部完成
 | | **M2**：`downgrade` 少删一列 | 删掉 `api_info` 的 `drop_column` | 往返后列仍在 → **红** |
 | **T284** | **M3**：降级不还原到 V3 | 把 `downgrade` 的正文改成 V4 的常量 | 降级后正文 != V3 常量 → **红** |
 | | **M4**：V4 改写了规则 10（原句） | 把规则 10 的追加句改成改写 | V3 原句断言 → **红** |
+| **T285** | **M18**：前端 TS 类型漏改一个字段名 | 把 `function_desc` 改成 `functionDesc` | 契约脚本字段比对（补进 `PAIRS` 的基线三层 / 候选）→ **红** |
 | **T287** | **M5**：同域映射表泛化 | 把 `/login/log` 也映射成「登录」 | 对例断言 → **红** |
 | | **M6**：跨模块直接合（不先迁） | 去掉步骤 3 的迁移 | 功能点父功能断言 / 模块归属断言 → **红** |
 | | **M7**：步骤 5 保险失效 | 去掉「功能点总数变化 → 回滚」 | 功能点总数断言 → **红** |
@@ -339,7 +345,7 @@ cd ..
 ### 6.3 契约与模板正文
 
 ```powershell
-# 契约脚本（锚点改了：20 → 21 端点、32 → 33 对）
+# 契约脚本（锚点改了：20 → 21 端点、32 → 37 对）
 .\.venv\Scripts\python.exe scripts\check_frontend_contract.py
 
 # 模板正文（0044 的两套模板都要核对）
@@ -364,7 +370,7 @@ cd ..
 | **2** | **带 `server_default` 给存量塞假空串**（`0028` 踩过） | 新列**一律不带** `server_default`（R21） |
 | **3** | **`0042` 的降级护栏在正文升到 V4 后抛错** | **这是预期行为**（历史迁移只在旧版本区间有效）→ `0044` 承担还原责任 |
 | **4** | **两套模板都是 V4，但正文不是同一个 V4** | 两张表两个模板，编号各自独立；**降级断言分开写**（两条独立断言） |
-| **5** | **`_latest_revision` 不筛 status** → 详情面板拿到 submitted 版本 | 前端在**已加载的 `revisions` 列表里按 `status === 'approved'` 找最新**（零后端改动） |
+| **5** | **`_latest_revision` 不筛 status** → 详情面板拿到 submitted 版本 | 前端直接**取 `revisions[0]`**（该列表拉取时**已带 `status:'approved'` 过滤**，`ProjectBaselineTree.tsx:190-196` → **不再二次筛**；零后端改动） |
 | **6** | **`context.py` 的清单预算比例**忘了随新字段降档 | 结构化字段变多 → 占比降档（`BASELINE_BRIEF_MAX_RATIO_WITH_STRUCTURED`），**正文优先级更高** |
 | **7** | **同域映射表泛化成前缀匹配** → 「登录日志」被误合 | 映射表**有限枚举** + **对例必测**（AC-486） |
 | **8** | **跨模块迁移忘了带功能点** → 功能点留在原模块 | 迁移是**功能整体位移**（功能 + 其功能点一起走） |
