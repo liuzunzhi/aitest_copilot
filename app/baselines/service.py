@@ -2530,6 +2530,9 @@ def _new_candidate(
         ui_elements=node.ui_elements,
         constraints=node.constraints,
         expected_results=node.expected_results,
+        # 17 期：字段分工两列随候选一起落库。
+        function_desc=node.function_desc,
+        api_info=node.api_info,
         source_chapter_id=node.source_chapter_id,
         source_chapter_title=node.source_chapter_title,
         confidence=node.confidence,
@@ -3045,6 +3048,9 @@ def _adopt_module_children(
                 ui_elements=function_candidate.ui_elements,
                 constraints=function_candidate.constraints,
                 expected_results=function_candidate.expected_results,
+                # 17 期：字段分工两列从候选写入结构表。
+                function_desc=function_candidate.function_desc,
+                api_info=function_candidate.api_info,
                 created_by=actor.id,
                 **_trace_kwargs(derive, function_candidate),
             )
@@ -3083,6 +3089,9 @@ def _adopt_module_children(
                     ui_elements=point_candidate.ui_elements,
                     constraints=point_candidate.constraints,
                     expected_results=point_candidate.expected_results,
+                    # 17 期：字段分工两列从候选写入结构表。
+                    function_desc=point_candidate.function_desc,
+                    api_info=point_candidate.api_info,
                     created_by=actor.id,
                     **_trace_kwargs(derive, point_candidate),
                 )
@@ -3178,6 +3187,9 @@ def adopt_derive_candidates(
                 ui_elements=candidate.ui_elements,
                 constraints=candidate.constraints,
                 expected_results=candidate.expected_results,
+                # 17 期：字段分工两列从候选写入结构表。
+                function_desc=candidate.function_desc,
+                api_info=candidate.api_info,
                 source_type=DERIVE_SOURCE_TYPE,
                 created_by=actor.id,
             )

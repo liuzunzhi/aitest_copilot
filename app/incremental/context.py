@@ -87,12 +87,18 @@ BASELINE_BRIEF_MAX_RATIO_WITH_DESC = 0.25
 # 必须再降一档，否则章节正文（模型判断的依据）会被挤没。
 BASELINE_BRIEF_MAX_RATIO_WITH_STRUCTURED = 0.2
 
-# 三个结构化字段的属性名与展示名（渲染顺序即此顺序）。
+# 结构化字段的属性名与展示名（渲染顺序即此顺序）。
 # 第一遍清单、第二遍 prompt、prompt 组装三处共用这一份定义——
 # 避免三处各写一份、漂移。
+#
+# 17 期：新增「功能描述 / 接口信息」两列，按 spec §3.1 的字段分工顺序插入
+# （功能描述 → 界面元素 → 约束条件 → 接口信息 → 预期结果）。
+# 存量对象这两列为空 → 渲染时跳过，既有输出逐字节不变。
 STRUCTURED_LABELS = (
+    ("function_desc", "功能描述"),
     ("ui_elements", "界面元素"),
     ("constraints", "约束条件"),
+    ("api_info", "接口信息"),
     ("expected_results", "预期结果"),
 )
 
@@ -178,19 +184,22 @@ CHUNK_MARKER_TEMPLATE = "（本章正文过长，已拆分为 {total} 段，本�
 
 @dataclass(frozen=True)
 class BaselineTarget:
-    """基线目标：名字 + 描述 + 三个结构化字段。
+    """基线目标：名字 + 描述 + 五个结构化字段。
 
     描述与结构化字段都是**可选上下文**，不是判定依据——AC-79 的越界丢弃只看
     key 在不在索引里，与它们无关。
 
-    三个新字段**带默认值且放在末尾**：`BaselineTarget(name=..., description=...)`
+    结构化字段**带默认值且放在末尾**：`BaselineTarget(name=..., description=...)`
     这种既有构造照常可用，dataclass 的相等性语义也不变（既有断言依赖）。
+    17 期在末尾追加 `function_desc` / `api_info`（字段分工两列）。
     """
     name: str
     description: str | None = None
     ui_elements: str | None = None
     constraints: str | None = None
     expected_results: str | None = None
+    function_desc: str | None = None
+    api_info: str | None = None
 
 
 @dataclass(frozen=True)
@@ -512,6 +521,8 @@ def baseline_index(
             BaselineFunction.ui_elements,
             BaselineFunction.constraints,
             BaselineFunction.expected_results,
+            BaselineFunction.function_desc,
+            BaselineFunction.api_info,
         ).where(
             BaselineFunction.project_id == project_id,
             BaselineFunction.status == "active",
@@ -525,6 +536,8 @@ def baseline_index(
             ui_elements=ui_elements,
             constraints=constraints,
             expected_results=expected_results,
+            function_desc=function_desc,
+            api_info=api_info,
         )
         for (
             function_id,
@@ -533,10 +546,12 @@ def baseline_index(
             ui_elements,
             constraints,
             expected_results,
+            function_desc,
+            api_info,
         ) in functions
     }
 
-    function_ids = [function_id for function_id, _, _, _, _, _ in functions]
+    function_ids = [row[0] for row in functions]
     if function_ids:
         points = session.execute(
             select(
@@ -546,6 +561,8 @@ def baseline_index(
                 BaselineFeaturePoint.ui_elements,
                 BaselineFeaturePoint.constraints,
                 BaselineFeaturePoint.expected_results,
+                BaselineFeaturePoint.function_desc,
+                BaselineFeaturePoint.api_info,
             ).where(
                 BaselineFeaturePoint.project_id == project_id,
                 BaselineFeaturePoint.status == "active",
@@ -560,6 +577,8 @@ def baseline_index(
                     ui_elements=ui_elements,
                     constraints=constraints,
                     expected_results=expected_results,
+                    function_desc=function_desc,
+                    api_info=api_info,
                 )
                 for (
                     point_id,
@@ -568,6 +587,8 @@ def baseline_index(
                     ui_elements,
                     constraints,
                     expected_results,
+                    function_desc,
+                    api_info,
                 ) in points
             }
         )

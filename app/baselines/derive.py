@@ -102,6 +102,9 @@ class CandidateNode:
     ui_elements: str | None = None
     constraints: str | None = None
     expected_results: str | None = None
+    # 17 期：字段分工两列（功能描述 / 接口信息）。
+    function_desc: str | None = None
+    api_info: str | None = None
     confidence: Decimal | None = None
     rationale: str | None = None
     source_chapter_id: int | None = None
@@ -271,6 +274,10 @@ def parse_modules(content: str) -> list[dict]:
 
     只放宽"怎么读 JSON"（复用 `parse_llm_json`），
     不放宽"根结构必须是 `{modules: [...]}`"——不是这个结构就是坏输出。
+
+    17 期：输出契约扩到 5 个字段（`description` / `ui_elements` / `constraints` /
+    `expected_results` / `function_desc` / `api_info` 中 `ui_elements` 起的三字段
+    与本次两字段由 `_normalize_node` 统一读取）。
     """
     payload = parse_llm_json(content)
     if not isinstance(payload, dict):
@@ -327,6 +334,10 @@ def _normalize_node(raw: Any, entity_type: str) -> dict | None:
         "ui_elements": _clip(raw.get("ui_elements"), MAX_DESCRIPTION_LEN),
         "constraints": _clip(raw.get("constraints"), MAX_DESCRIPTION_LEN),
         "expected_results": _clip(raw.get("expected_results"), MAX_DESCRIPTION_LEN),
+        # 17 期：字段分工两列。复用 `_clip`——规则与 `description` 完全一致
+        # （strip → 空串转 None → 截断到 500），超长截断不报错。
+        "function_desc": _clip(raw.get("function_desc"), MAX_DESCRIPTION_LEN),
+        "api_info": _clip(raw.get("api_info"), MAX_DESCRIPTION_LEN),
         "confidence": _to_confidence(raw.get("confidence")),
         "rationale": rationale,
     }
@@ -382,6 +393,8 @@ class _MergedTree:
                     ui_elements=raw["ui_elements"],
                     constraints=raw["constraints"],
                     expected_results=raw["expected_results"],
+                    function_desc=raw["function_desc"],
+                    api_info=raw["api_info"],
                     confidence=raw["confidence"],
                     rationale=raw["rationale"],
                     source_chapter_id=chapter_id,
@@ -403,6 +416,8 @@ class _MergedTree:
                         ui_elements=raw_function["ui_elements"],
                         constraints=raw_function["constraints"],
                         expected_results=raw_function["expected_results"],
+                        function_desc=raw_function["function_desc"],
+                        api_info=raw_function["api_info"],
                         confidence=raw_function["confidence"],
                         rationale=raw_function["rationale"],
                         source_chapter_id=chapter_id,
@@ -425,6 +440,8 @@ class _MergedTree:
                             ui_elements=raw_point["ui_elements"],
                             constraints=raw_point["constraints"],
                             expected_results=raw_point["expected_results"],
+                            function_desc=raw_point["function_desc"],
+                            api_info=raw_point["api_info"],
                             confidence=raw_point["confidence"],
                             rationale=raw_point["rationale"],
                             source_chapter_id=chapter_id,
@@ -449,6 +466,11 @@ def _fill_missing(node: CandidateNode, raw: dict) -> None:
         node.constraints = raw["constraints"]
     if node.expected_results is None:
         node.expected_results = raw["expected_results"]
+    # 17 期：字段分工两列同样「只补空缺」。
+    if node.function_desc is None:
+        node.function_desc = raw["function_desc"]
+    if node.api_info is None:
+        node.api_info = raw["api_info"]
     if node.confidence is None:
         node.confidence = raw["confidence"]
     if node.rationale is None:
