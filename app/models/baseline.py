@@ -67,6 +67,13 @@ class BaselineModule(Base):
     expected_results: Mapped[str | None] = mapped_column(
         String(500), nullable=True, comment="预期结果"
     )
+    # 17 期：字段分工两列。`description` 仍保留为「补充说明」。
+    function_desc: Mapped[str | None] = mapped_column(
+        String(500), nullable=True, comment="功能描述"
+    )
+    api_info: Mapped[str | None] = mapped_column(
+        String(500), nullable=True, comment="接口信息"
+    )
     sort_order: Mapped[int] = mapped_column(
         INTEGER(unsigned=True), nullable=False, server_default=text("0")
     )
@@ -112,6 +119,13 @@ class BaselineFunction(Base):
     )
     expected_results: Mapped[str | None] = mapped_column(
         String(500), nullable=True, comment="预期结果"
+    )
+    # 17 期：字段分工两列（见 `BaselineModule` 的同名注释）
+    function_desc: Mapped[str | None] = mapped_column(
+        String(500), nullable=True, comment="功能描述"
+    )
+    api_info: Mapped[str | None] = mapped_column(
+        String(500), nullable=True, comment="接口信息"
     )
     version_no: Mapped[int] = mapped_column(
         INTEGER(unsigned=True), nullable=False, server_default=text("1")
@@ -179,6 +193,13 @@ class BaselineFeaturePoint(Base):
     )
     expected_results: Mapped[str | None] = mapped_column(
         String(500), nullable=True, comment="预期结果"
+    )
+    # 17 期：字段分工两列（见 `BaselineModule` 的同名注释）
+    function_desc: Mapped[str | None] = mapped_column(
+        String(500), nullable=True, comment="功能描述"
+    )
+    api_info: Mapped[str | None] = mapped_column(
+        String(500), nullable=True, comment="接口信息"
     )
     source_type: Mapped[str] = mapped_column(
         String(16), nullable=False, server_default=text("'manual'")

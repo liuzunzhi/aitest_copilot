@@ -162,6 +162,13 @@ class BaselineDeriveCandidate(Base):
     expected_results: Mapped[str | None] = mapped_column(
         String(500), nullable=True, comment="预期结果"
     )
+    # 17 期：字段分工两列（与结构表同款——候选草稿也要有地方放）。
+    function_desc: Mapped[str | None] = mapped_column(
+        String(500), nullable=True, comment="功能描述"
+    )
+    api_info: Mapped[str | None] = mapped_column(
+        String(500), nullable=True, comment="接口信息"
+    )
     source_chapter_id: Mapped[int | None] = mapped_column(
         BIGINT(unsigned=True), nullable=True, comment="该候选从哪个章节抽出"
     )

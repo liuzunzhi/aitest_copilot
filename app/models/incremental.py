@@ -658,6 +658,27 @@ class IncrementalMatchResult(Base):
         nullable=True,
         comment="新增类实体的目标模块名（模型判断；为空=基线里没有对应模块，交给用户填）",
     )
+    # 17 期：人工改判留痕（4 列，全可空）。
+    overridden_from: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True,
+        comment="改判前的原目标（JSON：type/id）",
+    )
+    override_note: Mapped[str | None] = mapped_column(
+        String(500),
+        nullable=True,
+        comment="人工改判说明",
+    )
+    overridden_at: Mapped[datetime | None] = mapped_column(
+        DATETIME(fsp=3),
+        nullable=True,
+        comment="改判时间",
+    )
+    overridden_by: Mapped[int | None] = mapped_column(
+        BIGINT(unsigned=True),
+        nullable=True,
+        comment="改判操作人 id",
+    )
     draft_id: Mapped[int | None] = mapped_column(
         BIGINT(unsigned=True),
         nullable=True,
