@@ -181,10 +181,9 @@ def test_ac_271_edit_function_ui(admin_page: Page, api, shot) -> None:
     expect(admin_page.locator(".ant-modal:visible")).to_have_count(0)
 
     expect(_node(admin_page, "function", function["id"])).to_contain_text(NEW_NAME)
-    # **编辑算内容变更，版本号 +1**（`service.update_function`：
-    # name / 补充说明 / 三字段任一变化 → `version_no += 1`，12.7 期定稿的规则）。
-    # 这条不是本期新增行为，但编辑入口是第一次能从前台触发它，钉死在这里。
-    expect(_node(admin_page, "function", function["id"])).to_contain_text("第 2 版")
+    # 17 期 AC-491 / AC-505：功能层的「第 N 版」不再展示（树 Tag 与详情行均下掉）；
+    # 内容级 `version_no` 仍在库、仍递增 → 改到下面的 `_assert_created` 用 API 回查钉住。
+    expect(_node(admin_page, "function", function["id"])).not_to_contain_text("第 2 版")
     expect(admin_page.get_by_test_id("baseline-detail-title")).to_have_text(NEW_NAME)
     expect(admin_page.get_by_test_id("baseline-detail-description")).to_have_text(
         NEW_DESC
@@ -202,6 +201,8 @@ def test_ac_271_edit_function_ui(admin_page: Page, api, shot) -> None:
             "ui_elements": NEW_UI,
             "constraints": NEW_CS,
             "expected_results": NEW_ER,
+            # AC-505：编辑算内容变更 → 落库 version_no 递增到 2（UI 不再展示，改 API 回查）
+            "version_no": 2,
         },
     )
 

@@ -284,7 +284,8 @@ def test_ac_242_243_source_and_document_name_ui(
     expect(panel).to_contain_text("文档解析")
     expect(admin_page.get_by_test_id("baseline-detail-source-chapter")).to_be_visible()
     expect(panel).to_contain_text("变更")
-    expect(panel).to_contain_text("版")
+    # 17 期 AC-490：三层统一显示「基线版本」行（原断言只验有「版」字）
+    expect(panel).to_contain_text("基线版本")
     shot(admin_page, "ac242-source-and-label")
 
     # AC-243：来源文档展示**文档名**，不出现内部 id

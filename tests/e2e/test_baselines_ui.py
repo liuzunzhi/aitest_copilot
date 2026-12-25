@@ -456,48 +456,47 @@ def test_ac_73_filter_ui(admin_page: Page, api, make_user, shot) -> None:
     label_select = _filter_select(admin_page, 0)
     source_select = _filter_select(admin_page, 1)
     search = admin_page.get_by_placeholder("搜索功能名")
-    version_tags = admin_page.locator(".ant-tag", has_text="第 1 版")
 
-    # 不加筛选：两条功能都在，命中 2 条
+    # 17 期 AC-491 / AC-505：树上「第 N 版」Tag 已下掉 → 不再按版本 Tag 计数，
+    # 改用既有稳定的功能节点定位（`baseline-node-function-{id}`）断言「具体几行可见」。
+    # 不加筛选：两条功能都在（2 行可见）
     expect(_node(admin_page, "function", changed["id"])).to_be_visible()
     expect(_node(admin_page, "function", plain["id"])).to_be_visible()
-    expect(version_tags).to_have_count(2)
     shot(admin_page, "filter-initial")
 
-    # 标签类型 = 变更 → 只剩打过标的那条
+    # 标签类型 = 变更 → 只剩打过标的那条（1 行 < 筛选前 2 行）
     _pick_filter(admin_page, label_select, "变更")
     expect(_node(admin_page, "function", changed["id"])).to_be_visible()
     expect(_node(admin_page, "function", plain["id"])).to_have_count(0)
-    expect(version_tags).to_have_count(1)
     shot(admin_page, "filter-label")
 
-    # 标签 + 关键词叠加：搜另一条功能名 → 一条都不剩
+    # 标签 + 关键词叠加：搜另一条功能名 → 一条都不剩（0 行）
     search.fill(plain["name"])
     search.press("Enter")
-    expect(version_tags).to_have_count(0)
     expect(_node(admin_page, "function", changed["id"])).to_have_count(0)
+    expect(_node(admin_page, "function", plain["id"])).to_have_count(0)
     shot(admin_page, "filter-label-keyword")
 
-    # 清掉标签，只留关键词 → 命中未变更的那条
+    # 清掉标签，只留关键词 → 命中未变更的那条（1 行）
     _clear_filter(label_select)
     expect(_node(admin_page, "function", plain["id"])).to_be_visible()
     expect(_node(admin_page, "function", changed["id"])).to_have_count(0)
-    expect(version_tags).to_have_count(1)
 
-    # 清掉关键词 → 两条都回来；再按来源类型筛选
+    # 清掉关键词 → 两条都回来（2 行）；再按来源类型筛选
     search.fill("")
-    expect(version_tags).to_have_count(2)
+    expect(_node(admin_page, "function", changed["id"])).to_be_visible()
+    expect(_node(admin_page, "function", plain["id"])).to_be_visible()
     _pick_filter(admin_page, source_select, "文档解析")
-    # 两条都是手工添加 → 功能行全部被过滤，模块骨架保留
-    expect(version_tags).to_have_count(0)
+    # 两条都是手工添加 → 功能行全部被过滤（0 行），模块骨架保留
+    expect(_node(admin_page, "function", changed["id"])).to_have_count(0)
+    expect(_node(admin_page, "function", plain["id"])).to_have_count(0)
     expect(_node(admin_page, "module", module["id"])).to_be_visible()
     shot(admin_page, "filter-source")
 
-    # 清空筛选 → 两条功能都回来
+    # 清空筛选 → 两条功能都回来（2 行）
     _clear_filter(source_select)
     expect(_node(admin_page, "function", changed["id"])).to_be_visible()
     expect(_node(admin_page, "function", plain["id"])).to_be_visible()
-    expect(version_tags).to_have_count(2)
     shot(admin_page, "filter-cleared")
 
 
