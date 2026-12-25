@@ -363,6 +363,9 @@ export interface BaselineModule {
   ui_elements: string | null
   constraints: string | null
   expected_results: string | null
+  /** 17 期：字段分工两列（功能描述 / 接口信息）。 */
+  function_desc: string | null
+  api_info: string | null
   sort_order: number
   source_type: string
   status: string
@@ -380,6 +383,9 @@ export interface BaselineFunction {
   ui_elements: string | null
   constraints: string | null
   expected_results: string | null
+  /** 17 期：字段分工两列（功能描述 / 接口信息）。 */
+  function_desc: string | null
+  api_info: string | null
   version_no: number
   source_type: string
   status: string
@@ -405,6 +411,9 @@ export interface BaselineFeaturePoint {
   ui_elements: string | null
   constraints: string | null
   expected_results: string | null
+  /** 17 期：字段分工两列（功能描述 / 接口信息）。 */
+  function_desc: string | null
+  api_info: string | null
   source_type: string
   status: string
   /**
@@ -930,6 +939,13 @@ export interface BaselineDeriveCandidate {
   entity_type: DeriveCandidateType
   name: string
   description: string | null
+  /** 12.7 期：三个结构化字段（此前 TS 类型缺失，17 期 T285b 补齐以对齐 DeriveCandidateOut）。 */
+  ui_elements: string | null
+  constraints: string | null
+  expected_results: string | null
+  /** 17 期：字段分工两列（功能描述 / 接口信息）。 */
+  function_desc: string | null
+  api_info: string | null
   source_chapter_title: string | null
   confidence: number | null
   rationale: string | null

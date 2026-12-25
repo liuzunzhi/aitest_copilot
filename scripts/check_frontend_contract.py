@@ -37,7 +37,11 @@ EXPECTED_ENDPOINTS = 20  # 13 期 T197~T199：impact / review / changed-entities
 #                        + 15.6 期 T266 补【撤销】：POST match-results/{id}/revoke
 #                        （**前端开始调它的那一刻才改**——契约脚本核对的是
 #                        「**前端调用的**端点」，前端不调就数不到）
-EXPECTED_PAIRS = 32  # 11 个实体 schema + 2 个分页信封（13.5 期 T204 加 BaselineContentOut）
+EXPECTED_PAIRS = 36  # + **17 期 T285b 补 4 对基线实体**：ModuleOut ↔ BaselineModule /
+#                      FunctionOut ↔ BaselineFunction / FeaturePointOut ↔ BaselineFeaturePoint /
+#                      DeriveCandidateOut ↔ BaselineDeriveCandidate（评审 M-2）
+#                      —— 原 32 对：
+#                      11 个实体 schema + 2 个分页信封（13.5 期 T204 加 BaselineContentOut）
 #                      + 14 期 T227 补 ChapterLinkOut / ChapterLinkHistoryItem
 #                      + 15 期 T243 补新链路 8 对（见 PAIRS 末尾）
 #                      + 15 期 T245 补 MatchRunLogOut + MatchRunLogPageOut
@@ -404,6 +408,35 @@ PAIRS = [
         "batch_count",
         "last_analyzed_at",
     ),
+    # 17 期 T285b（评审 M-2）：基线三层 + 推导候选补进 PAIRS ——
+    # 前后端各加 `function_desc` / `api_info` 两字段（前端 TS 漏改 / 改错字段名立刻报红）。
+    (
+        "ModuleOut",
+        "BaselineModule",
+        "function_desc",
+        "api_info",
+    ),
+    (
+        "FunctionOut",
+        "BaselineFunction",
+        "function_desc",
+        "api_info",
+    ),
+    (
+        "FeaturePointOut",
+        "BaselineFeaturePoint",
+        "function_desc",
+        "api_info",
+    ),
+    (
+        "DeriveCandidateOut",
+        "BaselineDeriveCandidate",
+        "ui_elements",
+        "constraints",
+        "expected_results",
+        "function_desc",
+        "api_info",
+    ),
 ]
 
 # 分页信封的字段（前后端各一份，但字段名固定）
@@ -422,6 +455,28 @@ PAGE_PAIRS = (
 )
 
 
+# 后端 schema 的数据源（按顺序查找；**先 incremental，找不到再查 baselines**）
+# —— 17 期 T285b：既有 32 对全部在 incremental/schemas.py 里，解析路径不变；
+# 新分支只服务 4 对基线实体（ModuleOut / FunctionOut / FeaturePointOut / DeriveCandidateOut）。
+SCHEMA_SOURCES = (
+    ROOT / "app" / "incremental" / "schemas.py",
+    ROOT / "app" / "baselines" / "schemas.py",
+)
+
+
+def _schema_definition(schema_name: str) -> tuple[str, str]:
+    """按 `SCHEMA_SOURCES` 顺序找 class 定义，返回 `(base, body)`。"""
+    pattern = re.compile(
+        rf"^class {schema_name}\((\w+)\):(.*?)(?=^class |\Z)", re.M | re.S
+    )
+    for path in SCHEMA_SOURCES:
+        source = path.read_text(encoding="utf-8")
+        match = pattern.search(source)
+        if match is not None:
+            return match.group(1), match.group(2)
+    raise SystemExit(f"[FAIL] 后端找不到 schema：{schema_name}")
+
+
 def backend_fields(schema_name: str) -> set[str]:
     """从后端 Pydantic schema 里抠出字段名（**含继承来的字段**）。
 
@@ -429,14 +484,7 @@ def backend_fields(schema_name: str) -> set[str]:
     只声明 4 个增量字段，不把父类字段算进来的话——
     「前端多出 18 个字段」会**永远报红**，脚本就废了。
     """
-    source = (ROOT / "app" / "incremental" / "schemas.py").read_text(encoding="utf-8")
-    pattern = re.compile(
-        rf"^class {schema_name}\((\w+)\):(.*?)(?=^class |\Z)", re.M | re.S
-    )
-    match = pattern.search(source)
-    if match is None:
-        raise SystemExit(f"[FAIL] 后端找不到 schema：{schema_name}")
-    base, body = match.group(1), match.group(2)
+    base, body = _schema_definition(schema_name)
     fields = {field for field in re.findall(r"^\s{4}(\w+)\s*:", body, re.M)}
     if base != "BaseModel":
         fields |= backend_fields(base)
