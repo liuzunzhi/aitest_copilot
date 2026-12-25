@@ -97,6 +97,7 @@ from app.models.baseline import (
     BaselineFeaturePoint,
     BaselineFunction,
     BaselineLabel,
+    BaselineModule,
     BaselineRevision,
 )
 from app.models.baseline_new_drafts import BaselineNewDraft
@@ -2588,6 +2589,39 @@ def _semantic_items(
     return items, index_by_name
 
 
+def _active_baseline_module_names(
+    session: Session, *, project_id: int
+) -> list[str]:
+    """当前项目 active 基线模块名清单（17 期 T290：补全 Prompt 优先复用 / 原文校验白名单）。"""
+    return [
+        name
+        for name in session.scalars(
+            select(BaselineModule.name)
+            .where(
+                BaselineModule.project_id == project_id,
+                BaselineModule.status == "active",
+            )
+            .order_by(BaselineModule.sort_order, BaselineModule.id)
+        )
+        if name
+    ]
+
+
+def _document_full_text(session: Session, *, version_id: int) -> str:
+    """整份文档全文（该版本**全部章节**的标题 + 正文）——17 期 T290 原文校验范围。
+
+    **必须用整份文档全文**：模型给的模块名可能来自未选中章节
+    （如选 3.7 但模块名来自 3.1）——只校验所选章节正文会把合法模块名误丢弃。
+    章节标题也纳入（模块名常直接出现在标题里，如「3.1 文件分享」）。
+    """
+    rows = session.scalars(
+        select(DocumentChapter)
+        .where(DocumentChapter.version_id == version_id)
+        .order_by(DocumentChapter.seq)
+    ).all()
+    return "\n".join(f"{row.title}\n{row.content or ''}" for row in rows)
+
+
 def _write_match_terminal_status(
     *,
     project_id: int,
@@ -2752,6 +2786,14 @@ def execute_match_run(
         # **15.6 期 T268.1（F-1）**：改用 `complete_details`——
         # 同一次调用顺带返回归属模块（`module_name`），**不增加调用次数**。
         semantic_items, semantic_index = _semantic_items(entities, run.outcomes)
+        # 17 期 T290（17-15）：基线已有模块名清单（供补全 Prompt 优先复用）+
+        # 整份文档全文（供模块名原文校验；不能只看所选章节，模块名可能来自未选中章节）
+        existing_module_names = _active_baseline_module_names(
+            session, project_id=analysis.project_id
+        )
+        document_text = _document_full_text(
+            session, version_id=analysis.document_version_id
+        )
         # **15.6 期 T269（G-2）**：语义补全的 Prompt **从模板表读**——
         # 管理员改了库里的正文 → **改表即生效**（AC-453，**不发版**）。
         #
@@ -2761,14 +2803,21 @@ def execute_match_run(
             provider=provider,
             items=semantic_items,
             system_prompt=semantic_prompt,
+            existing_module_names=existing_module_names,
         )
-        # 实体名 → 模型给的模块名（**只有模型真给了才进这个表**）。
+        # 实体名 → 模型给的模块名（**原文校验通过 / 基线已有模块名才进这个表**）。
         # 落草稿时按实体名回查（草稿是按结果行落的，行上带实体名）。
         semantic_modules: dict[str, str] = {}
         for entity_name, index in semantic_index.items():
             detail = semantic_details.get(index)
             if detail and detail["module_name"]:
-                semantic_modules[entity_name] = detail["module_name"]
+                validated_name = match_semantic.validate_module_name(
+                    detail["module_name"],
+                    document_text=document_text,
+                    existing_module_names=existing_module_names,
+                )
+                if validated_name:
+                    semantic_modules[entity_name] = validated_name
         for outcome in run.outcomes:
             evidence = None
             if outcome.matched_target_id is not None:

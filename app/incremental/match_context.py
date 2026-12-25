@@ -686,15 +686,23 @@ def extract_entities(
 
 
 def _candidate_description(target: BaselineTarget) -> str:
-    """候选的描述文本：**结构化三字段优先**，全空才回退 `description`。
+    """候选的描述文本：**结构化字段优先**（17 期加入功能描述 / 接口信息），
+    全空才回退 `description`。
 
     12.7 期把 `description` 降级成「补充说明」后，约束条件 / 预期结果
-    才是判断「参数阈值类改动」的关键证据；全空时再退回描述，
-    保证存量对象（未补录三字段）仍然有上下文。
+    才是判断「参数阈值类改动」的关键证据；17 期把新两列也纳入候选描述
+    （spec §5.4：候选清单带 `function_desc` / `api_info`）；全空时再退回描述，
+    保证存量对象（未补录结构化字段）仍然有上下文。
     """
     parts = [
         value
-        for value in (target.ui_elements, target.constraints, target.expected_results)
+        for value in (
+            target.function_desc,
+            target.ui_elements,
+            target.constraints,
+            target.api_info,
+            target.expected_results,
+        )
         if value
     ]
     if parts:

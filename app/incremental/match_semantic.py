@@ -47,6 +47,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from app.llm.json_utils import strip_code_fence, strip_think_block
@@ -110,6 +111,15 @@ CELL_DESCRIPTION_MIN_LENGTH = 6
 
 # 单条上下文的入 Prompt 上限（防清单把 Prompt 撑爆）。
 CONTEXT_PROMPT_LIMIT = 500
+
+# 17 期（17-15 / AC-494）：**近义词表只做有限枚举**（偏差 4 已拍板）——
+# 仅作 Prompt 里的可读提示辅助，**不做泛化、不作为丢弃判据**。
+# 实际「丢弃」由原文校验 `validate_module_name` 承担（文档原文不出现 → 丢弃）。
+NEAR_SYNONYM_HINTS: tuple[tuple[str, str], ...] = (
+    ("分享", "共享"),
+    ("登陆", "登录"),
+    ("帐号", "账号"),
+)
 
 # ---------------------------------------------------------------- Prompt
 
@@ -201,8 +211,20 @@ class SemanticItem:
     raw_context: str
 
 
-def build_semantic_prompt(items: list[SemanticItem]) -> str:
-    """装配语义补全的 user prompt（**实体清单 + 输出契约**）。"""
+def build_semantic_prompt(
+    items: list[SemanticItem],
+    *,
+    existing_module_names: Sequence[str] | None = None,
+) -> str:
+    """装配语义补全的 user prompt（**实体清单 + 输出契约**）。
+
+    17 期 T290（17-15 / AC-494）：当传入 `existing_module_names`（即使为空列表，
+    表示「此轮要按新口径约束」）时，追加两段：
+    - `## 基线已有模块名（优先复用）`
+    - `## 模块名用词约束`（优先复用基线已有模块名 / 必须用需求文档原词 / 不得近义改写）
+
+    **不传该参数 → 输出与改前逐字节一致**（既有纯函数用例零改动）。
+    """
     lines = ["## 待补全实体"]
     for item in items:
         context = " ".join((item.raw_context or "").split())
@@ -211,6 +233,18 @@ def build_semantic_prompt(items: list[SemanticItem]) -> str:
         lines.append(f"- index {item.index}：{item.entity_name}")
         if context:
             lines.append(f"  原文上下文：{context}")
+    if existing_module_names is not None:
+        names = [name for name in existing_module_names if name]
+        lines.append("## 基线已有模块名（优先复用）")
+        if names:
+            lines.extend(f"- {name}" for name in names)
+        else:
+            lines.append("- （无）")
+        hints = "、".join(f"{left}≠{right}" for left, right in NEAR_SYNONYM_HINTS)
+        lines.append("## 模块名用词约束")
+        lines.append("- 优先复用上面「基线已有模块名」清单中的名字；")
+        lines.append(f"- 必须使用需求文档原文里的原词，不得近义改写（如：{hints}）；")
+        lines.append("- 文档原文与基线里都没有对应模块名时，module_name 留空字符串，不要硬凑。")
     lines.append(
         '## 输出要求\n只输出 JSON 数组，元素形如 '
         '{"index": 0, "description": "...", "module_name": "..."}；'
@@ -269,21 +303,14 @@ def has_usable_description(entity_name: str, excerpt: str) -> bool:
 def should_complete(entity_name: str, excerpt: str) -> bool:
     """这条新增类实体**要不要**做语义补全？
 
-    触发条件（spec §3.7）：**是接口路径** 或 **是表格行**，**且**自带描述里
-    没有可用的中文说明。
+    17 期 T290（17-15 / AC-493）：**新增类实体全量进补全清单**——
+    只要实体名非空就补全（不再只认接口路径 / 表格行；推翻 16 期 N1：
+    补全本来就是**整批 1 次调用**，放宽只增 item 数、不增调用次数）。
 
-    「普通功能名」（如 `回收站列表`）**不触发**——它本来就是中文，
-    模型补不出比原文更好的话，纯属浪费一次调用。
+    `excerpt` 保留在签名里只为兼容既有调用方（判据不再依赖它）。
     """
     name = (entity_name or "").strip()
-    line = excerpt or ""
-    if not name:
-        return False
-    is_path = bool(_INTERFACE_PATH_RE.match(name))
-    is_table_row = "|" in line
-    if not (is_path or is_table_row):
-        return False
-    return not has_usable_description(name, line)
+    return bool(name)
 
 
 # ---------------------------------------------------------------- 解析护栏
@@ -338,11 +365,42 @@ def _normalize_module_name(value: object) -> str | None:
     return text or None
 
 
+def validate_module_name(
+    module_name: object,
+    *,
+    document_text: str,
+    existing_module_names: Sequence[str] = (),
+) -> str | None:
+    """17 期 T290（AC-494）：模块名**原文校验 + 丢弃**（纯函数）。
+
+    通过条件（按优先级）：
+    1. 模型给的模块名**是基线已有模块名** → 复用（返回原名）；
+    2. 否则必须**在需求文档全文原文里出现过** → 保留；
+    3. 都不满足 → **丢弃**（返回 `None`，落草稿时 `parent_module_name` 留空，交人工填）。
+
+    **近义词表不参与判定**（`NEAR_SYNONYM_HINTS` 只做 Prompt 可读提示）：
+    「共享」若不在原文（原文写「分享」）→ 由原文校验直接丢弃；
+    它不会因为「分享/共享」在近义词表里而被放行。
+    """
+    name = _normalize_module_name(module_name)
+    if name is None:
+        return None
+    existing = {
+        item.strip() for item in existing_module_names if item and item.strip()
+    }
+    if name in existing:
+        return name
+    if name and name in (document_text or ""):
+        return name
+    return None
+
+
 def complete_details(
     *,
     provider,
     items: list[SemanticItem],
     system_prompt: str | None = None,
+    existing_module_names: Sequence[str] | None = None,
 ) -> dict[int, dict[str, str | None]]:
     """批量补全语义描述**与归属模块**（**每批 1 次调用**）。
 
@@ -371,7 +429,9 @@ def complete_details(
     effective_prompt = (
         MATCH_SEMANTIC_SYSTEM_PROMPT if system_prompt is None else system_prompt
     )
-    prompt = build_semantic_prompt(items)
+    prompt = build_semantic_prompt(
+        items, existing_module_names=existing_module_names
+    )
     try:
         response = provider.chat(
             LLMRequest(system=effective_prompt, user=prompt)
@@ -433,11 +493,13 @@ __all__ = [
     "FALLBACK_DESCRIPTION",
     "MATCH_SEMANTIC_PREFIX",
     "MATCH_SEMANTIC_SYSTEM_PROMPT",
+    "NEAR_SYNONYM_HINTS",
     "SEMANTIC_TEMPLATE_NAME",
     "SemanticItem",
     "build_semantic_prompt",
     "complete_details",
     "complete_descriptions",
+    "validate_module_name",
     "has_usable_description",
     "load_semantic_template",
     "should_complete",

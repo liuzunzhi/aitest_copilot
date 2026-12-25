@@ -116,14 +116,15 @@ def _load_migration(module_name: str, filename: str):
 
 
 @pytest.fixture(scope="module")
-def migration_0042():
-    """迁移 `0042` 的模块（匹配模板 V3 正文的权威来源）。"""
-    return _load_migration("m0042", "0042_match_template_v3.py")
+def migration_0044():
+    """迁移 `0044` 的模块（匹配模板 V4 正文的权威来源，17 期 T284 已落 `target_module_name`）。"""
+    return _load_migration("m0044", "0044_templates_v4_field_split.py")
 
 
 # ---------------------------------------------------------------- 契约键（判据自包含 · 写死字面量）
-# `OUTPUT_REQUIREMENT` 必须有的 8 个键（5 个基础键 + 16 期 S5 的两个新键 + 15 期 T246 的模块名）。
-EXPECTED_OUTPUT_CONTRACT_KEYS = (
+# 17 期 T290（17-15 / AC-492）：两处**合并为同一常量**（8 个键，含 `target_module_name`），
+# `output_keys == template_keys` **完全相等、零差集**（已删除旧的差集登记常量）。
+EXPECTED_CONTRACT_KEYS = (
     "match",
     "has_history",
     "impact_level",
@@ -133,21 +134,6 @@ EXPECTED_OUTPUT_CONTRACT_KEYS = (
     "matched_target_type",
     "target_module_name",
 )
-
-# 模板正文（模板 V3）的输出契约键（**不含** `target_module_name`）。
-EXPECTED_TEMPLATE_CONTRACT_KEYS = (
-    "match",
-    "has_history",
-    "impact_level",
-    "confidence",
-    "reasons",
-    "matched_target_id",
-    "matched_target_type",
-)
-
-# 登记在册的「只在 OUTPUT_REQUIREMENT 出现、模板正文从没加过」的既有差异（15 期 T246）：
-# `target_module_name` 当年只补了末尾段，没进模板正文——不是本期漂移，故显式登记。
-EXPECTED_OUTPUT_ONLY_CONTRACT_KEYS = ("target_module_name",)
 
 _CONTRACT_KEY_PATTERN = re.compile(r'"([a-z_]+)"\s*:')
 
@@ -276,13 +262,13 @@ def test_output_requirement_contract_is_tail():
 
     assert prompt.endswith(OUTPUT_REQUIREMENT)
     assert "只输出 JSON，不要其他内容" in prompt
-    for key in EXPECTED_OUTPUT_CONTRACT_KEYS:
+    for key in EXPECTED_CONTRACT_KEYS:
         assert f'"{key}"' in prompt
 
 
 def test_output_requirement_contract_keys_are_exact():
     """`OUTPUT_REQUIREMENT` 的键集合**逐键**钉死（含 S5 的两个新键）。"""
-    assert _contract_keys(OUTPUT_REQUIREMENT) == set(EXPECTED_OUTPUT_CONTRACT_KEYS)
+    assert _contract_keys(OUTPUT_REQUIREMENT) == set(EXPECTED_CONTRACT_KEYS)
 
 
 def test_output_requirement_explains_how_to_fill_matched_target_id():
@@ -291,24 +277,19 @@ def test_output_requirement_explains_how_to_fill_matched_target_id():
     assert "给不出就判 null" in OUTPUT_REQUIREMENT
 
 
-def test_two_places_share_the_same_contract_keys(migration_0042):
-    """**两处同构**（防漂移钉子）：`OUTPUT_REQUIREMENT` ↔ 模板 V3 正文的契约键一致。
+def test_two_places_share_the_same_contract_keys(migration_0044):
+    """**两处同构**（防漂移钉子 · 17 期 T290 / AC-492）：`OUTPUT_REQUIREMENT` ↔ 模板 V4 正文。
 
-    两处刻意各写一份：模板正文（System）给规则，`OUTPUT_REQUIREMENT`
-    （user prompt 末尾段）再重复一遍提高服从度（见 `match_prompt.py` 注释）。
-    **只改一处 → 模型行为取决于哪一段生效 → 不确定**（spec §3.3 D12）；
-    所以这里钉住两处键集合的一致性（当前**没有**其他用例钉这条）。
-
-    - 模板的契约键必须**全部**出现在末尾段（少一个 = 只改一处）；
-    - 末尾段多出来的键**只能是登记在册的既有差异**（`target_module_name`，T246）。
+    T284 已把 `target_module_name` 补进模板 V4 正文 → 两处键集合**完全相等、零差集**
+    （旧版「只在 OUTPUT_REQUIREMENT 出现的差集登记」已删除）。
     """
-    template_keys = _contract_keys(migration_0042.MATCH_SYSTEM_PROMPT_V3)
+    template_keys = _contract_keys(migration_0044.MATCH_SYSTEM_PROMPT_V4)
     output_keys = _contract_keys(OUTPUT_REQUIREMENT)
 
-    assert template_keys == set(EXPECTED_TEMPLATE_CONTRACT_KEYS)
-    assert output_keys == set(EXPECTED_OUTPUT_CONTRACT_KEYS)
-    assert template_keys <= output_keys
-    assert output_keys - template_keys == set(EXPECTED_OUTPUT_ONLY_CONTRACT_KEYS)
+    assert template_keys == set(EXPECTED_CONTRACT_KEYS)
+    assert output_keys == set(EXPECTED_CONTRACT_KEYS)
+    # 17 期钉子：**完全相等，零差集**
+    assert output_keys == template_keys
 
 
 def test_user_prompt_is_stable_across_calls():

@@ -32,11 +32,15 @@ from app.incremental.match_semantic import (
     DESCRIPTION_MAX_LENGTH,
     FALLBACK_DESCRIPTION,
     MATCH_SEMANTIC_PREFIX,
+    NEAR_SYNONYM_HINTS,
     SemanticItem,
+    build_semantic_prompt,
     complete_descriptions,
+    complete_details,
     has_usable_description,
     should_complete,
     table_row_description,
+    validate_module_name,
 )
 from app.models.baseline_new_drafts import BaselineNewDraft
 from app.models.incremental import IncrementalMatchResult
@@ -76,15 +80,18 @@ def test_should_complete_for_table_row_without_description():
     assert should_complete("接口路径", "/file/recycle/list | POST | 说明") is True
 
 
-def test_should_not_complete_for_plain_chinese_name():
-    """普通中文功能名 → **不补全**（原文就是中文，补了也是废话）。"""
-    assert should_complete("回收站列表", "回收站列表支持批量删除") is False
+def test_ac_493_plain_chinese_name_triggers_completion():
+    """17 期 AC-493（推翻 16 期 N1）：普通中文功能名 → **也进补全清单**。
+
+    补全本来就是整批 1 次调用；放宽只增 item 数、不增调用次数。
+    """
+    assert should_complete("回收站列表", "回收站列表支持批量删除") is True
 
 
-def test_should_not_complete_for_table_row_with_chinese_description():
-    """表格行末列**已有中文** → **不补全**（不浪费一次调用）。"""
+def test_ac_493_table_row_with_chinese_description_also_triggers():
+    """17 期 AC-493：表格行已有中文 → 同样进补全清单（新增类实体全量）。"""
     excerpt = "/file/recycle/list | POST | 新增 | 分页查询回收站文件列表"
-    assert should_complete("接口路径", excerpt) is False
+    assert should_complete("接口路径", excerpt) is True
 
 
 def test_has_usable_description_rules():
@@ -470,26 +477,39 @@ def test_ac_427_failed_completion_still_writes_draft(
     assert drafts[0].description == FALLBACK_DESCRIPTION
 
 
-def test_plain_chinese_entity_is_skipped(client: TestClient, db: Session):
-    """普通中文功能名 → **不补全**（`ai_status='skipped'`、描述留空）。
+def test_ac_493_plain_chinese_entity_is_completed(client: TestClient, db: Session):
+    """17 期 AC-493：普通中文功能名也进补全清单（`ai_status='generated'`）。
 
-    **没有多余的模型调用**：Mock 的默认响应是 `[]`，
-    若真发了请求，`provider.calls` 会多一条。
+    整批仍只 **1 次**补全调用（匹配 1 次 + 补全 1 次 = 2 次，R24）。
     """
     chain, analysis_id = _match_analysis(
         client, db, chapters=[("3.2 接口变更", "回收站列表支持批量删除")]
     )
     _baseline_function(db, chain)
+    queue = [
+        json.dumps(
+            {
+                "match": "null",
+                "has_history": False,
+                "impact_level": "none",
+                "confidence": 0.5,
+                "reasons": ["新功能"],
+            }
+        ),
+        json.dumps(
+            [{"index": 0, "description": "回收站列表支持批量删除", "module_name": ""}]
+        ),
+    ]
 
-    _summary, provider, _analysis, _m = _run(db, chain, analysis_id)
+    _summary, provider, _analysis, _m = _run(db, chain, analysis_id, queue=queue)
 
     rows = _new_rows(db, analysis_id)
     assert rows
     payload = json.loads(rows[0].context_text)
-    assert payload["ai_status"] == "skipped"
-    assert payload["ai_description"] == ""
-    # **只调了匹配那一次**（没有补全调用）
-    assert len(provider.calls) == 1
+    assert payload["ai_status"] == "generated"
+    assert payload["ai_description"] == "回收站列表支持批量删除"
+    # 匹配 1 次 + 整批补全 1 次
+    assert len(provider.calls) == 2
 
     drafts = list(
         db.scalars(
@@ -499,7 +519,7 @@ def test_plain_chinese_entity_is_skipped(client: TestClient, db: Session):
         ).all()
     )
     assert drafts
-    assert drafts[0].description is None
+    assert drafts[0].description == "回收站列表支持批量删除"
 
 
 # ---------------------------------------------------------------- 留痕（P0-3）
@@ -601,6 +621,231 @@ def test_semantic_completion_is_called_once_per_batch(
     assert len(provider.calls) == 6
 
 
-def test_paragraph_entity_never_triggers_completion():
-    """普通段落实体 → **不触发**补全（纯函数判据的直白版）。"""
-    assert should_complete("回收站列表", _paragraph("回收站列表支持批量删除")) is False
+def test_ac_493_paragraph_entity_triggers_completion():
+    """17 期 AC-493：普通段落实体同样进补全清单（新增类实体全量）。"""
+    assert should_complete("回收站列表", _paragraph("回收站列表支持批量删除")) is True
+
+
+# ---------------------------------------------------------------- 17 期 T290：AC-493 / AC-494
+
+
+def test_ac_493_semantic_items_include_all_new_entities():
+    """`_semantic_items`：新增类实体全量进清单（普通中文名也在内）；非新增类不进来。"""
+    from types import SimpleNamespace
+
+    from app.incremental.match_prompt import RequirementEntity
+    from app.incremental.service import _semantic_items
+
+    entities = [
+        RequirementEntity(
+            entity_type="function", name=name, chapter_id=1, excerpt=name, context=name
+        )
+        for name in ("令牌安全", "回收站列表支持批量删除", "/file/share/create")
+    ]
+    outcomes = [
+        SimpleNamespace(category="new", entity_name=entity.name)
+        for entity in entities
+    ] + [SimpleNamespace(category="changed", entity_name="变更实体")]
+
+    items, index_by_name = _semantic_items(entities, outcomes)
+
+    assert [item.entity_name for item in items] == [
+        "令牌安全",
+        "回收站列表支持批量删除",
+        "/file/share/create",
+    ]
+    assert index_by_name == {
+        "令牌安全": 0,
+        "回收站列表支持批量删除": 1,
+        "/file/share/create": 2,
+    }
+
+
+def test_ac_494_prompt_contains_baseline_module_names_and_wording():
+    """补全 Prompt 含基线已有模块名清单 + 用词约束（优先复用 / 原文原词 / 不得近义改写）。"""
+    items = [SemanticItem(index=0, entity_name="/file/share/create", raw_context="接口")]
+
+    prompt = build_semantic_prompt(items, existing_module_names=["登录", "上传"])
+
+    assert "## 基线已有模块名（优先复用）" in prompt
+    assert "- 登录" in prompt
+    assert "- 上传" in prompt
+    assert "## 模块名用词约束" in prompt
+    assert "优先复用" in prompt
+    assert "必须使用需求文档原文里的原词" in prompt
+    assert "不得近义改写" in prompt
+    assert "分享≠共享" in prompt  # 来自有限枚举 NEAR_SYNONYM_HINTS（可读提示辅助）
+
+    # 不传该参数 → 输出与改前一致（不出现新两段）
+    legacy = build_semantic_prompt(items)
+    assert "## 基线已有模块名" not in legacy
+    assert "## 模块名用词约束" not in legacy
+
+
+def test_ac_494_complete_details_passes_module_names_and_calls_once():
+    """`complete_details` 把基线模块名清单带进 Prompt，仍**整批 1 次调用**（R24）。"""
+    provider = _EchoProvider(
+        json.dumps([{"index": 0, "description": "新建分享链接", "module_name": "登录"}])
+    )
+
+    result = complete_details(
+        provider=provider, items=ITEMS, existing_module_names=["登录", "上传"]
+    )
+
+    assert len(provider.calls) == 1
+    prompt = provider.calls[0].user
+    assert "## 基线已有模块名（优先复用）" in prompt
+    assert "- 登录" in prompt
+    assert "## 模块名用词约束" in prompt
+    assert result[0]["module_name"] == "登录"
+
+
+def test_ac_494_near_synonym_table_is_limited_enum():
+    """近义词表只做有限枚举（偏差 4），不做泛化。"""
+    assert NEAR_SYNONYM_HINTS == (("分享", "共享"), ("登陆", "登录"), ("帐号", "账号"))
+
+
+def test_ac_494_validate_module_name_reuse_existing_or_in_document():
+    """原文校验：基线已有模块名可复用；否则必须在文档全文原文出现。"""
+    document_text = "3.1 文件分享\n文件分享支持创建链接与访问控制"
+
+    # 基线已有模块名 → 复用（即使不在文档原文里）
+    assert (
+        validate_module_name(
+            "登录", document_text=document_text, existing_module_names=["登录"]
+        )
+        == "登录"
+    )
+    # 文档原文出现 → 保留
+    assert (
+        validate_module_name(
+            "文件分享", document_text=document_text, existing_module_names=[]
+        )
+        == "文件分享"
+    )
+    # 近义改写（原文写「分享」写成「共享」）→ 丢弃（由原文校验承担，不靠近义词表）
+    assert (
+        validate_module_name(
+            "文件共享", document_text=document_text, existing_module_names=[]
+        )
+        is None
+    )
+    # 文档原文与基线里都没有 → 丢弃
+    assert (
+        validate_module_name(
+            "不存在的模块", document_text=document_text, existing_module_names=["登录"]
+        )
+        is None
+    )
+    # 非字符串 / 空 → None
+    assert validate_module_name(123, document_text=document_text) is None
+    assert validate_module_name("   ", document_text=document_text) is None
+
+
+def _analysis_with_selected_chapters(
+    client: TestClient, db: Session, *, chapters, selected_indexes
+):
+    """建结构 + 文档 + 分析记录（只把 `selected_indexes` 的章节作为分析根）。"""
+    chain = H.build_chain(db, chapters=chapters)
+    headers = H.login(client, chain["admin"])
+    response = client.post(
+        H.BASE.format(project_id=chain["project"].id) + "/match-analyses",
+        json={
+            "baseline_revision_id": chain["revision"].id,
+            "chapter_ids": [chain["chapters"][i].id for i in selected_indexes],
+        },
+        headers=headers,
+    )
+    assert response.status_code == 201, response.text
+    return chain, response.json()["analysis_id"]
+
+
+def _match_new_null() -> str:
+    return json.dumps(
+        {
+            "match": "null",
+            "has_history": False,
+            "impact_level": "none",
+            "confidence": 0.5,
+            "reasons": ["新接口"],
+        }
+    )
+
+
+def test_ac_494_original_validation_uses_full_document_not_only_selected_chapter(
+    client: TestClient, db: Session
+):
+    """原文校验范围 = **整份文档全文**（含未选中章节）：未选中章节里的模块名不被误丢弃。"""
+    chain, analysis_id = _analysis_with_selected_chapters(
+        client,
+        db,
+        chapters=[
+            ("3.1 文件分享", "文件分享支持创建链接"),
+            ("3.2 接口变更", "/file/share/create"),
+        ],
+        selected_indexes=[1],  # 只选 3.2；模块名「文件分享」只在未选中的 3.1
+    )
+    _baseline_function(db, chain)
+    queue = [
+        _match_new_null(),
+        json.dumps(
+            [
+                {
+                    "index": 0,
+                    "description": "新建分享链接",
+                    "module_name": "文件分享",
+                }
+            ]
+        ),
+    ]
+
+    _run(db, chain, analysis_id, queue=queue)
+
+    drafts = list(
+        db.scalars(
+            select(BaselineNewDraft).where(
+                BaselineNewDraft.analysis_id == analysis_id
+            )
+        ).all()
+    )
+    assert drafts
+    assert drafts[0].parent_module_name == "文件分享"
+    assert drafts[0].module_name_source == "ai_suggested"
+
+
+def test_ac_494_near_synonym_module_name_is_discarded_on_flow(
+    client: TestClient, db: Session
+):
+    """模型给「文件共享」（原文只有「文件分享」）→ 丢弃该模块名，草稿 `parent_module_name` 留空。"""
+    chain, analysis_id = _analysis_with_selected_chapters(
+        client,
+        db,
+        chapters=[("3.2 接口变更", "/file/share/create")],
+        selected_indexes=[0],
+    )
+    _baseline_function(db, chain)
+    queue = [
+        _match_new_null(),
+        json.dumps(
+            [
+                {
+                    "index": 0,
+                    "description": "新建分享链接",
+                    "module_name": "文件共享",
+                }
+            ]
+        ),
+    ]
+
+    _run(db, chain, analysis_id, queue=queue)
+
+    drafts = list(
+        db.scalars(
+            select(BaselineNewDraft).where(
+                BaselineNewDraft.analysis_id == analysis_id
+            )
+        ).all()
+    )
+    assert drafts
+    assert drafts[0].parent_module_name is None
+    assert drafts[0].module_name_source is None
