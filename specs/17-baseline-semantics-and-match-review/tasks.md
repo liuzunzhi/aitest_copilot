@@ -18,10 +18,10 @@
 | **`0044` 的降级口径** | 匹配模板还原到 **V3**（`0042` 的 `MATCH_SYSTEM_PROMPT_V3` 常量，逐字）；推导模板还原到 **V3**（`0042` 的推导模板 V3 常量，逐字）。**两条断言独立写、互不合并** |
 | **后端全量基线** | **2971 passed / 1 failure / 0 errors / 0 skipped**（16 期收官实跑 2026-12-24，干净库 `aitest_copilot_clean`，**串行** 15m10s；**唯一 1 条红是登记在册的存量红** `test_ac_185_timeout_kills_the_child_process`——**stash 复核过**：干净树上单跑**仍红** → **非本期引入**；本期对 `app/automation/` 与 `tests/automation/` **零改动**） |
 | **增量模块基线** | `tests/incremental` **1425 passed / 0 failed**（16 期 T278 收官实跑） |
-| **基线模块基线** | `tests/baselines` 以 16 期收官全量为准（**本期 T285 / T286 / T287 会改它**，跑前先记基线数字） |
+| **基线模块基线** | `tests/baselines` 以 16 期收官全量为准（**本期 T285a / T285b / T286 / T287 会改它**，跑前先记基线数字） |
 | **e2e 基线** | **171 条**（16 期收官实跑 **171 passed / 4 failed**；**4 条是登记在册的存量红** `ac_31_lifecycle` / `ac_33_34_archived` / `ac_194_link_case_and_run_report_ui` / `ac_194_automation_full_flow`，**已单独复跑确认**，**不新增**） |
 | **前端基线** | `npm run build` 零报错；`npm run lint` **33 warnings / 0 errors**，本期**零新增** |
-| **契约脚本基线** | `EXPECTED_ENDPOINTS = 20`、`EXPECTED_PAIRS = 32` —— **本期：新增 1 个端点 → 20 → 21；补进 4 对基线实体（基线三层 + `DeriveCandidateOut`）+ 1 对改判 → 32 → 37**（T285 补 4 对 → 36；T291 补 1 对 → 37） |
+| **契约脚本基线** | `EXPECTED_ENDPOINTS = 20`、`EXPECTED_PAIRS = 32` —— **本期：新增 1 个端点 → 20 → 21；补进 4 对基线实体（基线三层 + `DeriveCandidateOut`）+ 1 对改判 → 32 → 37**（T285b 补 4 对 → 36；T291 补 1 对 → 37） |
 | **干净库 / e2e 库** | `aitest_copilot_clean` / `aitest_copilot_e2e`（`scripts/run_e2e.py` 自动处理） |
 | **已知存量红** | ① e2e `test_ac_31_lifecycle` ② e2e `test_ac_33_34_archived` ③ e2e `test_ac_194_link_case_and_run_report_ui`（环境存量） ④ e2e `test_ac_194_automation_full_flow`（并发 flaky） ⑤ 后端 `tests/automation/test_runner.py::test_ac_185_timeout_kills_the_child_process`（**不修、不阻塞交付**） |
 | **本期范围** | **10 件事**：17-11 → 17-12 → 17-13 → 17-15 → 17-14 → 17-16 → 17-17 → 17-8 → 17-9 → 17-10（**17-6 已移出 18 期，与 17-16 解耦**——评审 M-1；见 spec §0.2 / §11） |
@@ -132,18 +132,35 @@
 
 ---
 
-### T285 · 后端：schema + 服务层读写（新列贯通 4 层）
+### T285a · 后端（4 文件）：schema + 服务层读写（新列贯通 4 层）
 
 > **对应 AC**：AC-483 · **红线**：R20 / R21 / R29
+>
+> **拆分依据**（用户 2026-12-25 拍板）：原 T285 含契约脚本 + 前端 TS 共 6 文件 → **超 R30**；
+> 拆 **T285a（后端 4 文件，不动契约脚本）** / **T285b（`web/src/api/index.ts` + 契约脚本 2 文件）** → 各自 ≤ 5，**不登记偏差**。
 
 | 项 | 内容 |
 |---|---|
-| **做什么** | ① **schema**：`app/baselines/schemas.py` 的 10 个模型（`ModuleCreate/Update/Out`、`FunctionCreate/Update/Out`、`FeaturePointCreate/Update/Out`、`DeriveCandidateOut`）各加 `function_desc` / `api_info`（`max_length=500`）；<br>② **服务层**：`app/baselines/service.py` 的读侧（`list_modules` / `list_functions` / `list_feature_points` / `_collect_structure` 快照 / `get_*`）+ 写侧（`create_*` / `update_*`）；<br>③ **router**：`app/baselines/router.py` 透传（**零新增端点**）；<br>④ **契约脚本**：把 **4 对基线实体**（`BaselineModule` / `BaselineFunction` / `BaselineFeaturePoint` / `DeriveCandidateOut`）补进 `check_frontend_contract.py` 的 `PAIRS` → **`EXPECTED_PAIRS` 32 → 36**（评审 M-2；此时改判端点还没做，`EXPECTED_ENDPOINTS` 仍是 20） |
-| **改哪些文件** | `app/baselines/schemas.py` · `app/baselines/service.py` · `app/baselines/router.py` · `scripts/check_frontend_contract.py` · `tests/baselines/test_structured_fields.py`（新建） |
-| **不改什么** | ① **零新增端点**（`EXPECTED_ENDPOINTS` 不变）；② `description` 的列名与语义不动；③ 不改 `app/baselines/new_drafts.py` 写路径 |
-| **验证** | ① 单测：模块 / 功能 / 功能点 / 候选 四层的**新建 → 读 → 改 → 再读** 往返一致（两个新字段各自断言）；② **快照测试**：`_collect_structure` 的 `structure_json` 里含两个新字段（**历史快照不丢信息**）；③ **不传 = 不改**（与 `description` 同口径：`if ui_elements is not None` 的写法）；④ **契约脚本跑绿**：`EXPECTED_ENDPOINTS` 仍是 20、`EXPECTED_PAIRS` 32 → **36**（+4 基线实体）；⑤ **变异测试**：故意改坏前端 TS 类型的一个字段名（如 `function_desc` → `functionDesc`）→ 契约脚本**报红**，还原后复绿（R25） |
+| **做什么** | ① **schema**：`app/baselines/schemas.py` 的 10 个模型（`ModuleCreate/Update/Out`、`FunctionCreate/Update/Out`、`FeaturePointCreate/Update/Out`、`DeriveCandidateOut`）各加 `function_desc` / `api_info`（`max_length=500`）；<br>② **服务层**：`app/baselines/service.py` 的读侧（`list_modules` / `list_functions` / `list_feature_points` / `_collect_structure` 快照 / `get_derive_detail` 候选）+ 写侧（`create_*` / `update_*`）；<br>③ **router**：`app/baselines/router.py` 透传（**零新增端点**）；<br>④ **不动契约脚本**（锚点保持 32、脚本保持绿）——补 4 对 `PAIRS` 与 M18 移到 **T285b** |
+| **改哪些文件** | `app/baselines/schemas.py` · `app/baselines/service.py` · `app/baselines/router.py` · `tests/baselines/test_structured_fields.py`（新建） |
+| **不改什么** | ① **零新增端点**（`EXPECTED_ENDPOINTS` 不变）；② `description` 的列名与语义不动；③ 不改 `app/baselines/new_drafts.py` 写路径；④ **不动 `scripts/check_frontend_contract.py`**（T285b 才改） |
+| **验证** | ① 单测：模块 / 功能 / 功能点 / 候选 四层的**新建 → 读 → 改 → 再读** 往返一致（两个新字段各自断言）；② **快照测试**：`_collect_structure` 的 `structure_json` 里含两个新字段（**历史快照不丢信息**）；③ **不传 = 不改**（与 `description` 同口径：`if ui_elements is not None` 的写法）；④ 契约脚本仍 32 对、跑绿 |
+| **红线自检** | R20（零删除）· R21 · R29 · R30（4 文件） |
+
+---
+
+### T285b · 前端类型 + 契约锚点（2 文件）：PAIRS 补 4 对（32 → 36）+ 变异 M18
+
+> **对应 AC**：AC-483 · **红线**：R25 / R30
+
+| 项 | 内容 |
+|---|---|
+| **做什么** | ① `web/src/api/index.ts`：3 个基线 TS 类型（`BaselineModule` / `BaselineFunction` / `BaselineFeaturePoint`）各 +2 字段（`function_desc` / `api_info`）；`BaselineDeriveCandidate` 补 2 新字段 + **补齐 3 个历史字段**（`ui_elements` / `constraints` / `expected_results`）；<br>② `scripts/check_frontend_contract.py`：**扩展数据源读取 `app/baselines/schemas.py`**（当前只读 `app/incremental/schemas.py`）；**4 对基线实体**（`BaselineModule` / `BaselineFunction` / `BaselineFeaturePoint` / `DeriveCandidateOut`）补进 `PAIRS` → **`EXPECTED_PAIRS` 32 → 36**（评审 M-2；此时改判端点还没做，`EXPECTED_ENDPOINTS` 仍是 20） |
+| **改哪些文件** | `web/src/api/index.ts` · `scripts/check_frontend_contract.py`（**恰好 2 个**） |
+| **不改什么** | ① **零新增端点**（`EXPECTED_ENDPOINTS` 保持 20）；② 不改后端 schema / service / router |
+| **验证** | ① **契约脚本跑绿**：`EXPECTED_ENDPOINTS` 仍是 20、`EXPECTED_PAIRS` 32 → **36**（+4 基线实体）；② **变异测试 M18**：故意改坏前端 TS 类型的一个字段名（如 `function_desc` → `functionDesc`）→ 契约脚本**报红**，还原后复绿（R25）；③ `npm run build` + `npm run lint` 确认无新增报错/警告 |
 | **变异** | **M18**：前端 TS 类型漏改一个字段名 → 契约脚本字段比对 → **红**（补进 PAIRS 后基线三层与候选受机器保护） |
-| **红线自检** | R20（零删除）· R21 · R25（契约锚点 + 变异）· R29 · R30 |
+| **红线自检** | R25（契约锚点 + 变异）· R30（2 文件） |
 
 ---
 
@@ -191,20 +208,21 @@
 
 ---
 
-### T289a · 前端（5 文件）：详情面板三层统一 + 表单两字段 + 下掉「第 N 版」
+### T289a · 前端（4 文件）：详情面板三层统一 + 表单两字段 + 下掉「第 N 版」
 
-> **对应 AC**：AC-490 / AC-491 · **红线**：R29 · **文件数**：5（≤ R30 上限）→ **不登记偏差**
+> **对应 AC**：AC-490 / AC-491 · **红线**：R29 · **文件数**：4（≤ R30 上限）→ **不登记偏差**
 >
 > **拆分依据**（用户 2026-12-24 拍板）：原 T289 涉及 5 前端 + 3 e2e = 8 文件 → 超 R30。
-> **拆两个提交**：**T289a** = 前端 5 文件 / **T289b** = e2e 3 文件 → 各自 ≤ 5，**符合 R30**。
+> **拆两个提交**：**T289a** = 前端 4 文件 / **T289b** = e2e 3 文件 → 各自 ≤ 5，**符合 R30**。
+> **2026-12-25 调整**：`web/src/api/index.ts` 提前到 **T285b**（配合契约脚本 PAIRS 补 4 对），T289a 剩 4 文件。
 
 | 项 | 内容 |
 |---|---|
-| **做什么** | ① `web/src/pages/BaselineDetailPanel.tsx`：三层**公共行集合统一**（功能描述 → 界面元素 → 约束条件 → 接口信息 → 预期结果 → 补充说明 → 基线版本 → 标签 → 状态 → 创建时间 → 来源类型）+ **层级专属行**（模块：功能数 / 排序；功能：所属模块 / 来自模块；功能点：所属功能）+ **下掉功能层的「版本（第 N 版）」行**；<br>② `web/src/pages/baselineTreeNodes.tsx`：**下掉功能行的「第 N 版」Tag**；<br>③ `web/src/pages/ProjectBaselineTree.tsx`：把**生效 revision** 的 `version_no` 传给详情面板（**取 `revisions[0]`**——该列表拉取时**已带 `status:'approved'` 过滤**，`ProjectBaselineTree.tsx:190-196`，**不再二次筛**，零后端改动）；**无 approved revision → 显示「待分配」**（D13，复用 `baselineShared.ts:7-9` 的 `formatSnapshotVersion`）；<br>④ `web/src/pages/ProjectBaselineTreeDialogs.tsx`：表单加 `function_desc` / `api_info` 两个 `Form.Item` + **`description` 的 placeholder 改文案**；<br>⑤ `web/src/api/index.ts`：3 个基线 TS 类型各 +2 字段 |
-| **改哪些文件** | `web/src/pages/BaselineDetailPanel.tsx` · `web/src/pages/baselineTreeNodes.tsx` · `web/src/pages/ProjectBaselineTree.tsx` · `web/src/pages/ProjectBaselineTreeDialogs.tsx` · `web/src/api/index.ts`（**恰好 5 个**） |
+| **做什么** | ① `web/src/pages/BaselineDetailPanel.tsx`：三层**公共行集合统一**（功能描述 → 界面元素 → 约束条件 → 接口信息 → 预期结果 → 补充说明 → 基线版本 → 标签 → 状态 → 创建时间 → 来源类型）+ **层级专属行**（模块：功能数 / 排序；功能：所属模块 / 来自模块；功能点：所属功能）+ **下掉功能层的「版本（第 N 版）」行**；<br>② `web/src/pages/baselineTreeNodes.tsx`：**下掉功能行的「第 N 版」Tag**；<br>③ `web/src/pages/ProjectBaselineTree.tsx`：把**生效 revision** 的 `version_no` 传给详情面板（**取 `revisions[0]`**——该列表拉取时**已带 `status:'approved'` 过滤**，`ProjectBaselineTree.tsx:190-196`，**不再二次筛**，零后端改动）；**无 approved revision → 显示「待分配」**（D13，复用 `baselineShared.ts:7-9` 的 `formatSnapshotVersion`）；<br>④ `web/src/pages/ProjectBaselineTreeDialogs.tsx`：表单加 `function_desc` / `api_info` 两个 `Form.Item` + **`description` 的 placeholder 改文案** |
+| **改哪些文件** | `web/src/pages/BaselineDetailPanel.tsx` · `web/src/pages/baselineTreeNodes.tsx` · `web/src/pages/ProjectBaselineTree.tsx` · `web/src/pages/ProjectBaselineTreeDialogs.tsx`（**恰好 4 个**；`web/src/api/index.ts` 已由 T285b 完成） |
 | **不改什么** | ① **既有 testid 零改名**（`baseline-detail-ui-elements` / `-constraints` / `-expected-results` / `-description` 一律不改名）；② **不改 `baseline_functions.version_no` 列与行为**（API 仍返回、编辑仍 +1）；③ 不改 `app/`（**零后端改动**） |
 | **验证** | ① **e2e（AC-490）**：模块 / 功能 / 功能点 三层**公共行集合一致**（各 3 个 testid）+ **三层都显示「基线版本」**（同一 `version_no`）；**无 approved revision → 「待分配」**（D13）；② **e2e（AC-491）**：功能层与树节点**都不含「第 N 版」**；③ **UI 只验「『第 N 版』不再出现」**；④ 截图：三层各一张 + 表单一组 → `.screenshots/T289a/` |
-| **红线自检** | **R29（既有 testid 零改名）** · **R30（5 个文件，符合上限）** |
+| **红线自检** | **R29（既有 testid 零改名）** · **R30（4 个文件，符合上限）** |
 
 ---
 
@@ -243,7 +261,7 @@
 
 | 项 | 内容 |
 |---|---|
-| **做什么** | ① **新端点**：`POST /api/projects/{project_id}/incremental/analyses/{analysis_id}/match-results/{result_id}/override`（入参 `{target_type, target_id, note?}`）；<br>② **改判逻辑**：改 `matched_target_type/id` → 人工指定的目标；写 `overridden_from` / `override_note` / `overridden_at` / `overridden_by`；**护栏提示标记为已处理**；<br>③ **目标校验（D10）**：**目标必须属于同一项目基线**且**在本次分析锚定的基线版本内**——**跨项目 / 跨版本 → 400**；**不限于候选清单内**（D10 选 A 明确允许清单外）；<br>④ **审计** `incremental.match.override`（**字段结构见 spec §3.6**：who / when / analysis_id / result_id / from / to / note；`before_data` / `after_data` 的目标**带可读名**）；<br>⑤ **撤销改判**：还原 `matched_target_*` + 清空 4 列 + 审计 `…override.revert`；**无痕迹时撤销 → 409**；<br>⑥ **权限**：成员可写、访客 403（复用 `ensure_match_member_writable`）；<br>⑦ **不动已固化标签**（D8）；<br>⑧ **契约脚本**：`EXPECTED_ENDPOINTS` 20 → **21**、`EXPECTED_PAIRS` **36 → 37**（+1 改判 `MatchOverrideIn/Out`；T285 已补 4 对基线实体 32 → 36） |
+| **做什么** | ① **新端点**：`POST /api/projects/{project_id}/incremental/analyses/{analysis_id}/match-results/{result_id}/override`（入参 `{target_type, target_id, note?}`）；<br>② **改判逻辑**：改 `matched_target_type/id` → 人工指定的目标；写 `overridden_from` / `override_note` / `overridden_at` / `overridden_by`；**护栏提示标记为已处理**；<br>③ **目标校验（D10）**：**目标必须属于同一项目基线**且**在本次分析锚定的基线版本内**——**跨项目 / 跨版本 → 400**；**不限于候选清单内**（D10 选 A 明确允许清单外）；<br>④ **审计** `incremental.match.override`（**字段结构见 spec §3.6**：who / when / analysis_id / result_id / from / to / note；`before_data` / `after_data` 的目标**带可读名**）；<br>⑤ **撤销改判**：还原 `matched_target_*` + 清空 4 列 + 审计 `…override.revert`；**无痕迹时撤销 → 409**；<br>⑥ **权限**：成员可写、访客 403（复用 `ensure_match_member_writable`）；<br>⑦ **不动已固化标签**（D8）；<br>⑧ **契约脚本**：`EXPECTED_ENDPOINTS` 20 → **21**、`EXPECTED_PAIRS` **36 → 37**（+1 改判 `MatchOverrideIn/Out`；T285b 已补 4 对基线实体 32 → 36） |
 | **改哪些文件** | `app/incremental/match_router.py` · `app/incremental/service.py` · `app/incremental/schemas.py` · `scripts/check_frontend_contract.py` · `tests/incremental/test_match_override.py`（新建） |
 | **不改什么** | ① **不改 `revoke_match_result` 的既有语义**（撤销 ≠ 改判）；② **不改 `category`**（历史事实性）；③ **不改 `apply_match_results` 的标签写入路径**；④ 不改 `errors.py` 的既有码 |
 | **验证** | ① **AC-495**：改判后 `matched_target_*` = 新值 + `overridden_from` 有原值；**跨项目 / 跨版本 → 400** 的断言（**含同项目 / 同版本成功的对例**）；② **AC-496**：访客改判 → **403**；改判**不**触发标签清除；撤销的既有行为**逐字不变**（既有单测零改动通过）；③ **AC-501**：审计行**逐个字段断言**（`action` / `actor_id` / `actor_role` / `project_id` / `target_type` / `target_id` / `before_data.target`（带 name）/ `after_data.target`（带 name）/ `after_data.analysis_id` / `after_data.note` / `reason`）；④ **AC-502**：撤销改判 → 还原 + 清列；**再撤一次 → 409**；⑤ **AC-503**：改判一条**已固化**的行 → `baseline_labels` **逐字不变**；⑥ **契约脚本跑绿 + 变异测试**：`EXPECTED_ENDPOINTS` 21 / `EXPECTED_PAIRS` **37**（**并做变异测试** —— R25：改坏 `MatchOverrideOut` 前端类型字段名 → 报红，还原复绿）；⑦ `category` 不变的断言 |
@@ -303,13 +321,14 @@
 
 | Task | 依赖 | 被依赖 |
 |---|---|---|
-| **T283**（`0043` 加列） | — | T285 / T291 |
+| **T283**（`0043` 加列） | — | T285a / T291 |
 | **T284**（`0044` 模板） | — | T290 |
-| **T285**（schema + 服务层） | T283 | T286 / T289a |
-| **T286**（推导链路） | T285 | T287 / T288 |
+| **T285a**（schema + 服务层读写） | T283 | T285b / T286 |
+| **T285b**（前端 TS 类型 + 契约脚本 32 → 36） | T285a | T286 / T289a |
+| **T286**（推导链路） | T285a / T285b | T287 / T288 |
 | **T287**（同域归并） | T286 | T294 |
 | **T288**（跨章上下文） | T286 | T294 |
-| **T289a**（前端 5 文件：详情面板 + 表单 + 基线版本） | T285 | T289b / T294 |
+| **T289a**（前端 4 文件：详情面板 + 表单 + 基线版本） | T285b | T289b / T294 |
 | **T289b**（e2e 3 文件：E-1 / E-2 / E-3 改断言） | T289a | T294 |
 | **T290**（补全 + 契约钉子） | T284 | T294 |
 | **T291**（改判后端） | T283 | T292 |
@@ -352,7 +371,8 @@
 |---|---|---|---|---|
 | T283 | `pytest tests/migrations/test_0043_field_split_and_override.py`<br>`pytest tests/migrations tests/common/test_migration_head.py tests/common/test_check_migrations.py tests/baselines/test_structured_description.py`<br>`check_migrations.py --strict migrations/versions/0043_field_split_and_override.py`<br>`check_migration.py --skip-upgrade --column ...`（12 列逐个）<br>`alembic heads` + `downgrade 0042` + `upgrade head`<br>新库验证（`aitest_copilot_t274new` 建 → `upgrade head` → 校验 → 删）+ 开发库存量抽样 | 新文件 **11 passed / 0 failed**（revision ×1 / 只加列 ×1 / 零模板 ×1 / 12 列可空+无默认+注释 ×5（按表参数化）/ 存量行 NULL ×1 / 往返 ×1 / 12 列零漂移 ×1）<br>回归 **71 passed / 0 failed**（`tests/migrations` + `test_migration_head` + `test_check_migrations` + `test_structured_description`）<br>`check_migrations.py --strict` 0043：**0 ERROR / 0 WARN**；`check_migration.py` 12 列**全部零漂移**<br>`alembic heads` = `0043 (head)`；真跑往返 `downgrade 0042` → 12 列全部消失且既有列保留 → `upgrade head` → 12 列回来（仍可空、无默认值）<br>新库（`aitest_copilot_t274new` 从 0 升到 head）：12 列 **IS_NULLABLE=YES / COLUMN_DEFAULT=NULL / 注释逐字一致**；两模板仍 `version_no=3`（0043 零模板变更）<br>开发库 `aitest_copilot_v2` 升到 0043 后存量抽样：modules 74 / functions 188 / feature_points 164 / derive_candidates 598 / match_results 765 行，**12 个新列非空计数全 0（恒 NULL）**<br>**变异 2/2 被捕获**：M1 给 `function_desc` 加 `server_default=''` → **4 条红**（4 张结构表 COLUMN_DEFAULT 检测）· M2 `downgrade` 漏删 `api_info` → 往返用例**红**（`downgrade 后 baseline_modules.api_info 仍在`）；还原后复跑 11 passed | AC-483（0043 段）：4 张表 `function_desc` / `api_info` 存在、可空、无 `server_default`、存量行恒 NULL（读写往返与 422 属 T285）<br>AC-504（0043 段）：`0043` 只加 12 列（结构 8 + 改判 4）、零模板变更、downgrade 断言列没了；`0044` 段留 T284<br>红线：R21 ✓ / R22 ✓（`git diff --diff-filter=M b10a040 HEAD -- migrations/versions` 为空）/ R30 ✓（5 文件）/ R31 ✓（0043 只加列） | — |
 | T284 | `pytest tests/migrations/test_0044_templates_v4_field_split.py`<br>`pytest tests/migrations tests/common/test_migration_head.py tests/common/test_check_migrations.py tests/incremental/test_match_prompt.py`<br>`check_migrations.py --strict migrations/versions/0044_templates_v4_field_split.py`<br>`alembic heads` + `downgrade 0043` + `upgrade head`<br>四库升 0044 + 模板正文一致性核对 + 12 列存量抽样（dev/e2e/clean）<br>新库验证（`aitest_copilot_t274new` 建 → `upgrade head` → 校验 → 删） | 新文件 **25 passed / 0 failed**（迁移图 ×1 / 零 DDL ×1 / V3 副本 == `0042` ×1 / 规则 12/13 断言 ×2 / V3 原句逐字保留 ×2 / 匹配模板 V4 断言 ×3 / 纯函数升版·降级·幂等·护栏 ×12 / 库内 head=V4 ×1 / 真跑往返 ×1）<br>回归 **135 passed / 0 failed**（`tests/migrations` + `test_migration_head` + `test_check_migrations` + `test_match_prompt`）<br>`check_migrations.py --strict` 0044：**0 ERROR / 0 WARN**<br>`alembic heads` = `0044 (head)`；真跑往返 `downgrade 0043` → **两条独立断言**：匹配模板正文 == `0042` `MATCH_SYSTEM_PROMPT_V3`、推导模板正文 == `0042` `DERIVE_SYSTEM_PROMPT_V3`（均 `version_no=3`）→ `upgrade head` → 两模板 `version_no=4` 且正文 == V4 常量<br>**四库齐平**：`v2` / `test` / `e2e` / `clean` 全部 `0044 (head)`；四库两套模板均 `version_no=4` 且正文 **== V4 常量（4/4 True）**（e2e/clean 走 `0042 → 0043 → 0044`）<br>**12 列存量抽样**（e2e/clean 同款）：`v2` 74/188/164/598/765 行、`e2e` / `clean` 各表 0 行 —— **新列非空计数全 0**（无回填、无假值）<br>**新库验证**：全新空库从 0 升到 `0044` → 推导模板 `version_no=4` 正文 == V4、匹配模板 `version_no=4` 正文 == V4（临时库验后已删）<br>**变异 2/2 被捕获**：M3 把降级还原目标改成 V4（同步放宽迁移内断言使其「降级成功」）→ 往返用例**红**（`降级后匹配模板正文 != 0042 的 V3 常量`）· M4 V4 改写规则 10 原句 → `test_ac_484_derive_v3_original_sentences_preserved_verbatim` **红**（V3 原句不在 V4）；还原后 135 passed | AC-484：推导模板 V4 含规则 12 / 13（编号接 11 之后）、规则 5 / 7 / 10 为追加句（V3 原句逐字保留）、匹配模板 V4 契约键 8 个（含 `target_module_name`）与用词约束两条<br>AC-504（0044 段）：`0044` 只改 2 个模板正文（零 DDL，AST 断言 `op.*` 仅 `execute`/`get_bind`）、downgrade 两条独立断言逐字还原 V3<br>红线：R22 ✓（历史迁移零改动）/ R30 ✓（2 文件）/ R31 ✓（零 DDL）/ R34 ✓（V3 原句逐字保留） | — |
-| T285 | | | | — |
+| T285a | `pytest tests/baselines/test_structured_fields.py`<br>`pytest tests/baselines`<br>`check_frontend_contract.py`（确认锚点仍 20 / 32） | 新文件 **9 passed / 0 failed**（模块往返 ×1 / 功能往返 ×1 / 功能点往返 ×1 / 不传为 None ×1 / 不传不改 ×1 / 超长 422 ×1 / 功能新字段变更 version_no+1 ×1 / 候选详情读侧 ×1 / 快照三层含两字段 ×1）<br>回归 **270 passed / 0 failed**（`tests/baselines` 全量）<br>契约脚本：**32 对 + 20 端点全部一致**（锚点未动，脚本保持绿） | AC-483（后端段）：模块 / 功能 / 功能点 / 候选四层读写往返一致；不传 = 不改；功能新字段变更算内容变更（`version_no` +1）；快照 `structure_json` 三层含两字段；超长 422<br>红线：R20 ✓（无删除）/ R21 ✓ / R29 ✓ / R30 ✓（4 文件） | — |
+| T285b | | | | — |
 | T286 | | | | — |
 | T287 | | | | — |
 | T288 | | | | — |
@@ -372,6 +392,7 @@
 
 | 原号 | 新号 | 原因 | 日期 |
 |---|---|---|---|
+| **T285** | **T285a + T285b** | 原 T285 含契约脚本 + 前端 TS 共 6 文件 → **超 R30**；**用户 2026-12-25 拍板拆两个提交**：T285a（后端 4 文件，不动契约脚本）/ T285b（`web/src/api/index.ts` + 契约脚本 2 文件，PAIRS 32 → 36 + M18）→ 各自 ≤ 5，**不登记偏差**；T289a 清单同步划掉 `web/src/api/index.ts`（变 4 文件） | 2026-12-25 |
 | **T289** | **T289a + T289b** | 原 T289 涉及 5 前端 + 3 e2e = 8 文件 → **超 R30**；**用户 2026-12-24 拍板拆两个提交**：T289a（前端 5 文件）/ T289b（e2e 3 文件）→ 各自 ≤ 5，**不登记偏差** | 2026-12-24 |
 
 ### 6.2 实施偏差

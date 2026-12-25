@@ -90,6 +90,8 @@ def create_module(
         ui_elements=payload.ui_elements,
         constraints=payload.constraints,
         expected_results=payload.expected_results,
+        function_desc=payload.function_desc,
+        api_info=payload.api_info,
         sort_order=payload.sort_order,
     )
     return ModuleOut(
@@ -99,6 +101,8 @@ def create_module(
         ui_elements=module.ui_elements,
         constraints=module.constraints,
         expected_results=module.expected_results,
+        function_desc=module.function_desc,
+        api_info=module.api_info,
         sort_order=module.sort_order,
         source_type=module.source_type,
         status=module.status,
@@ -125,6 +129,8 @@ def update_module(
         ui_elements=payload.ui_elements,
         constraints=payload.constraints,
         expected_results=payload.expected_results,
+        function_desc=payload.function_desc,
+        api_info=payload.api_info,
         sort_order=payload.sort_order,
         status=payload.status,
     )
@@ -135,6 +141,8 @@ def update_module(
         ui_elements=module.ui_elements,
         constraints=module.constraints,
         expected_results=module.expected_results,
+        function_desc=module.function_desc,
+        api_info=module.api_info,
         sort_order=module.sort_order,
         source_type=module.source_type,
         status=module.status,
@@ -185,6 +193,8 @@ def migrate_functions(
             ui_elements=item.ui_elements,
             constraints=item.constraints,
             expected_results=item.expected_results,
+            function_desc=item.function_desc,
+            api_info=item.api_info,
             version_no=item.version_no,
             source_type=item.source_type,
             status=item.status,
@@ -258,6 +268,8 @@ def create_function(
         ui_elements=payload.ui_elements,
         constraints=payload.constraints,
         expected_results=payload.expected_results,
+        function_desc=payload.function_desc,
+        api_info=payload.api_info,
     )
     return FunctionOut(
         id=function.id,
@@ -268,6 +280,8 @@ def create_function(
         ui_elements=function.ui_elements,
         constraints=function.constraints,
         expected_results=function.expected_results,
+        function_desc=function.function_desc,
+        api_info=function.api_info,
         version_no=function.version_no,
         source_type=function.source_type,
         status=function.status,
@@ -297,6 +311,8 @@ def update_function(
         ui_elements=payload.ui_elements,
         constraints=payload.constraints,
         expected_results=payload.expected_results,
+        function_desc=payload.function_desc,
+        api_info=payload.api_info,
         status=payload.status,
     )
     return FunctionOut(
@@ -308,6 +324,8 @@ def update_function(
         ui_elements=function.ui_elements,
         constraints=function.constraints,
         expected_results=function.expected_results,
+        function_desc=function.function_desc,
+        api_info=function.api_info,
         version_no=function.version_no,
         source_type=function.source_type,
         status=function.status,
@@ -381,6 +399,8 @@ def create_feature_point(
         ui_elements=payload.ui_elements,
         constraints=payload.constraints,
         expected_results=payload.expected_results,
+        function_desc=payload.function_desc,
+        api_info=payload.api_info,
     )
     return FeaturePointOut(
         id=point.id,
@@ -390,6 +410,8 @@ def create_feature_point(
         ui_elements=point.ui_elements,
         constraints=point.constraints,
         expected_results=point.expected_results,
+        function_desc=point.function_desc,
+        api_info=point.api_info,
         source_type=point.source_type,
         status=point.status,
         # 12.8 期：来源追溯字段（只读）。新建的点没有来源，两项为 None。
@@ -421,6 +443,8 @@ def update_feature_point(
         ui_elements=payload.ui_elements,
         constraints=payload.constraints,
         expected_results=payload.expected_results,
+        function_desc=payload.function_desc,
+        api_info=payload.api_info,
         status=payload.status,
     )
     return FeaturePointOut(
@@ -431,6 +455,8 @@ def update_feature_point(
         ui_elements=point.ui_elements,
         constraints=point.constraints,
         expected_results=point.expected_results,
+        function_desc=point.function_desc,
+        api_info=point.api_info,
         source_type=point.source_type,
         status=point.status,
         # 12.8 期：来源追溯字段（只读）。编辑不写追溯列，这里只是原样带回。

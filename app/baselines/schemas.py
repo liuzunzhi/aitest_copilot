@@ -66,6 +66,9 @@ class ModuleCreate(BaseModel):
     ui_elements: str | None = Field(default=None, max_length=500)
     constraints: str | None = Field(default=None, max_length=500)
     expected_results: str | None = Field(default=None, max_length=500)
+    # 17 期：字段分工两列（功能描述 / 接口信息）。
+    function_desc: str | None = Field(default=None, max_length=500)
+    api_info: str | None = Field(default=None, max_length=500)
     sort_order: int = 0
 
 
@@ -77,6 +80,8 @@ class ModuleUpdate(BaseModel):
     ui_elements: str | None = Field(default=None, max_length=500)
     constraints: str | None = Field(default=None, max_length=500)
     expected_results: str | None = Field(default=None, max_length=500)
+    function_desc: str | None = Field(default=None, max_length=500)
+    api_info: str | None = Field(default=None, max_length=500)
     sort_order: int | None = None
     status: str | None = Field(default=None, pattern="^(active|archived)$")
 
@@ -88,6 +93,8 @@ class ModuleOut(BaseModel):
     ui_elements: str | None = None
     constraints: str | None = None
     expected_results: str | None = None
+    function_desc: str | None = None
+    api_info: str | None = None
     sort_order: int
     source_type: str
     status: str
@@ -104,6 +111,8 @@ class FunctionCreate(BaseModel):
     ui_elements: str | None = Field(default=None, max_length=500)
     constraints: str | None = Field(default=None, max_length=500)
     expected_results: str | None = Field(default=None, max_length=500)
+    function_desc: str | None = Field(default=None, max_length=500)
+    api_info: str | None = Field(default=None, max_length=500)
 
 
 class FunctionUpdate(BaseModel):
@@ -114,6 +123,8 @@ class FunctionUpdate(BaseModel):
     ui_elements: str | None = Field(default=None, max_length=500)
     constraints: str | None = Field(default=None, max_length=500)
     expected_results: str | None = Field(default=None, max_length=500)
+    function_desc: str | None = Field(default=None, max_length=500)
+    api_info: str | None = Field(default=None, max_length=500)
     status: str | None = Field(default=None, pattern="^(active|archived)$")
 
 
@@ -130,6 +141,8 @@ class FeaturePointCreate(BaseModel):
     ui_elements: str | None = Field(default=None, max_length=500)
     constraints: str | None = Field(default=None, max_length=500)
     expected_results: str | None = Field(default=None, max_length=500)
+    function_desc: str | None = Field(default=None, max_length=500)
+    api_info: str | None = Field(default=None, max_length=500)
 
 
 class FeaturePointUpdate(BaseModel):
@@ -140,6 +153,8 @@ class FeaturePointUpdate(BaseModel):
     ui_elements: str | None = Field(default=None, max_length=500)
     constraints: str | None = Field(default=None, max_length=500)
     expected_results: str | None = Field(default=None, max_length=500)
+    function_desc: str | None = Field(default=None, max_length=500)
+    api_info: str | None = Field(default=None, max_length=500)
     status: str | None = Field(default=None, pattern="^(active|archived)$")
 
 
@@ -178,6 +193,8 @@ class FeaturePointOut(BaseModel):
     ui_elements: str | None = None
     constraints: str | None = None
     expected_results: str | None = None
+    function_desc: str | None = None
+    api_info: str | None = None
     source_type: str
     status: str
     # 12.8 期：两个**只读**来源追溯字段。
@@ -204,6 +221,8 @@ class FunctionOut(BaseModel):
     ui_elements: str | None = None
     constraints: str | None = None
     expected_results: str | None = None
+    function_desc: str | None = None
+    api_info: str | None = None
     version_no: int
     source_type: str
     status: str
@@ -400,6 +419,9 @@ class DeriveCandidateOut(BaseModel):
     ui_elements: str | None = None
     constraints: str | None = None
     expected_results: str | None = None
+    # 17 期：字段分工两列（候选草稿也要有地方放）。
+    function_desc: str | None = None
+    api_info: str | None = None
     source_chapter_title: str | None = None
     confidence: float | None = None
     rationale: str | None = None

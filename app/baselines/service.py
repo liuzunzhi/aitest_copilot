@@ -308,6 +308,9 @@ def list_modules(
             "ui_elements": module.ui_elements,
             "constraints": module.constraints,
             "expected_results": module.expected_results,
+            # 17 期：字段分工两列。
+            "function_desc": module.function_desc,
+            "api_info": module.api_info,
             "sort_order": module.sort_order,
             "source_type": module.source_type,
             "status": module.status,
@@ -329,6 +332,8 @@ def create_module(
     ui_elements: str | None = None,
     constraints: str | None = None,
     expected_results: str | None = None,
+    function_desc: str | None = None,
+    api_info: str | None = None,
     sort_order: int = 0,
 ) -> BaselineModule:
     """新建模块。同项目模块名重复 → 409。"""
@@ -342,6 +347,8 @@ def create_module(
         ui_elements=ui_elements,
         constraints=constraints,
         expected_results=expected_results,
+        function_desc=function_desc,
+        api_info=api_info,
         sort_order=sort_order,
         created_by=actor.id,
     )
@@ -372,6 +379,8 @@ def update_module(
     ui_elements: str | None = None,
     constraints: str | None = None,
     expected_results: str | None = None,
+    function_desc: str | None = None,
+    api_info: str | None = None,
     sort_order: int | None = None,
     status: str | None = None,
 ) -> BaselineModule:
@@ -386,6 +395,8 @@ def update_module(
         "ui_elements": module.ui_elements,
         "constraints": module.constraints,
         "expected_results": module.expected_results,
+        "function_desc": module.function_desc,
+        "api_info": module.api_info,
         "sort_order": module.sort_order,
         "status": module.status,
     }
@@ -402,6 +413,11 @@ def update_module(
             module.constraints = constraints
         if expected_results is not None:
             module.expected_results = expected_results
+        # 17 期：字段分工两列。不传 = 不改（同口径）。
+        if function_desc is not None:
+            module.function_desc = function_desc
+        if api_info is not None:
+            module.api_info = api_info
         if sort_order is not None:
             module.sort_order = sort_order
         if status is not None:
@@ -426,6 +442,8 @@ def update_module(
             "ui_elements": module.ui_elements,
             "constraints": module.constraints,
             "expected_results": module.expected_results,
+            "function_desc": module.function_desc,
+            "api_info": module.api_info,
             "sort_order": module.sort_order,
             "status": module.status,
         },
@@ -595,6 +613,9 @@ def list_functions(
                 "ui_elements": function.ui_elements,
                 "constraints": function.constraints,
                 "expected_results": function.expected_results,
+                # 17 期：字段分工两列。
+                "function_desc": function.function_desc,
+                "api_info": function.api_info,
                 "version_no": function.version_no,
                 "source_type": function.source_type,
                 "status": function.status,
@@ -625,6 +646,8 @@ def create_function(
     ui_elements: str | None = None,
     constraints: str | None = None,
     expected_results: str | None = None,
+    function_desc: str | None = None,
+    api_info: str | None = None,
 ) -> BaselineFunction:
     """在模块下新建功能。同模块功能名重复 → 409。"""
     _ensure_writable_project(session, project_id)
@@ -639,6 +662,8 @@ def create_function(
         ui_elements=ui_elements,
         constraints=constraints,
         expected_results=expected_results,
+        function_desc=function_desc,
+        api_info=api_info,
         created_by=actor.id,
     )
     _guarded_insert(session, function, DuplicateFunctionName, "同模块已存在同名功能")
@@ -668,11 +693,13 @@ def update_function(
     ui_elements: str | None = None,
     constraints: str | None = None,
     expected_results: str | None = None,
+    function_desc: str | None = None,
+    api_info: str | None = None,
     status: str | None = None,
 ) -> BaselineFunction:
     """改功能内容。
 
-    入参只有名称/描述/三个结构化字段/状态——来源追溯字段只读（AC-63），
+    入参只有名称/描述/三个结构化字段/两个字段分工字段/状态——来源追溯字段只读（AC-63），
     不提供写入路径。内容变更时 `version_no` +1。
     """
     _ensure_writable_project(session, project_id)
@@ -685,6 +712,8 @@ def update_function(
         "ui_elements": function.ui_elements,
         "constraints": function.constraints,
         "expected_results": function.expected_results,
+        "function_desc": function.function_desc,
+        "api_info": function.api_info,
         "version_no": function.version_no,
         "status": function.status,
     }
@@ -711,6 +740,13 @@ def update_function(
         if expected_results is not None and expected_results != function.expected_results:
             function.expected_results = expected_results
             content_changed = True
+        # 17 期：字段分工两列任一变更也算内容变更（同口径）。
+        if function_desc is not None and function_desc != function.function_desc:
+            function.function_desc = function_desc
+            content_changed = True
+        if api_info is not None and api_info != function.api_info:
+            function.api_info = api_info
+            content_changed = True
         if status is not None and status != function.status:
             function.status = status
         if content_changed:
@@ -733,6 +769,8 @@ def update_function(
             "ui_elements": function.ui_elements,
             "constraints": function.constraints,
             "expected_results": function.expected_results,
+            "function_desc": function.function_desc,
+            "api_info": function.api_info,
             "version_no": function.version_no,
             "status": function.status,
         },
@@ -835,6 +873,9 @@ def list_feature_points(
             "ui_elements": point.ui_elements,
             "constraints": point.constraints,
             "expected_results": point.expected_results,
+            # 17 期：字段分工两列。
+            "function_desc": point.function_desc,
+            "api_info": point.api_info,
             "source_type": point.source_type,
             "status": point.status,
             # 12.8 期：来源追溯字段（只读）。
@@ -861,6 +902,8 @@ def create_feature_point(
     ui_elements: str | None = None,
     constraints: str | None = None,
     expected_results: str | None = None,
+    function_desc: str | None = None,
+    api_info: str | None = None,
 ) -> BaselineFeaturePoint:
     """在功能下新建功能点。同功能功能点名重复 → 409。"""
     _ensure_writable_project(session, project_id)
@@ -875,6 +918,8 @@ def create_feature_point(
         ui_elements=ui_elements,
         constraints=constraints,
         expected_results=expected_results,
+        function_desc=function_desc,
+        api_info=api_info,
         created_by=actor.id,
     )
     _guarded_insert(
@@ -906,6 +951,8 @@ def update_feature_point(
     ui_elements: str | None = None,
     constraints: str | None = None,
     expected_results: str | None = None,
+    function_desc: str | None = None,
+    api_info: str | None = None,
     status: str | None = None,
 ) -> BaselineFeaturePoint:
     """改功能点内容。追溯字段同样只读。"""
@@ -919,6 +966,8 @@ def update_feature_point(
         "ui_elements": point.ui_elements,
         "constraints": point.constraints,
         "expected_results": point.expected_results,
+        "function_desc": point.function_desc,
+        "api_info": point.api_info,
         "status": point.status,
     }
 
@@ -934,6 +983,11 @@ def update_feature_point(
             point.constraints = constraints
         if expected_results is not None:
             point.expected_results = expected_results
+        # 17 期：字段分工两列。不传 = 不改（同口径）。
+        if function_desc is not None:
+            point.function_desc = function_desc
+        if api_info is not None:
+            point.api_info = api_info
         if status is not None:
             point.status = status
 
@@ -956,6 +1010,8 @@ def update_feature_point(
             "ui_elements": point.ui_elements,
             "constraints": point.constraints,
             "expected_results": point.expected_results,
+            "function_desc": point.function_desc,
+            "api_info": point.api_info,
             "status": point.status,
         },
     )
@@ -2114,6 +2170,9 @@ def _collect_structure(
                     "ui_elements": function.ui_elements,
                     "constraints": function.constraints,
                     "expected_results": function.expected_results,
+                    # 17 期：字段分工两列进快照（历史快照不丢信息）。
+                    "function_desc": function.function_desc,
+                    "api_info": function.api_info,
                     "version_no": function.version_no,
                     "source_type": function.source_type,
                     "feature_points": [
@@ -2124,6 +2183,8 @@ def _collect_structure(
                             "ui_elements": point.ui_elements,
                             "constraints": point.constraints,
                             "expected_results": point.expected_results,
+                            "function_desc": point.function_desc,
+                            "api_info": point.api_info,
                             "source_type": point.source_type,
                         }
                         for point in points_by_function.get(function.id, [])
@@ -2138,6 +2199,8 @@ def _collect_structure(
                 "ui_elements": module.ui_elements,
                 "constraints": module.constraints,
                 "expected_results": module.expected_results,
+                "function_desc": module.function_desc,
+                "api_info": module.api_info,
                 "sort_order": module.sort_order,
                 "source_type": module.source_type,
                 "functions": module_functions,
@@ -2818,6 +2881,9 @@ def get_derive_detail(session: Session, project_id: int, derive_id: int) -> dict
             "ui_elements": row.ui_elements,
             "constraints": row.constraints,
             "expected_results": row.expected_results,
+            # 17 期：字段分工两列随候选返回。
+            "function_desc": row.function_desc,
+            "api_info": row.api_info,
             "source_chapter_title": row.source_chapter_title,
             "confidence": row.confidence,
             "rationale": row.rationale,
