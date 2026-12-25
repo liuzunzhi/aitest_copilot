@@ -274,6 +274,9 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
             ui_elements: values.ui_elements ?? null,
             constraints: values.constraints ?? null,
             expected_results: values.expected_results ?? null,
+            // 17 期：字段分工两列
+            function_desc: values.function_desc ?? null,
+            api_info: values.api_info ?? null,
           })
           message.success('模块已更新')
         } else {
@@ -283,6 +286,9 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
             ui_elements: values.ui_elements ?? null,
             constraints: values.constraints ?? null,
             expected_results: values.expected_results ?? null,
+            // 17 期：字段分工两列
+            function_desc: values.function_desc ?? null,
+            api_info: values.api_info ?? null,
           })
           message.success('模块已创建')
         }
@@ -306,6 +312,9 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
             ui_elements: values.ui_elements ?? null,
             constraints: values.constraints ?? null,
             expected_results: values.expected_results ?? null,
+            // 17 期：字段分工两列
+            function_desc: values.function_desc ?? null,
+            api_info: values.api_info ?? null,
           })
           message.success('功能已更新')
         } else {
@@ -316,6 +325,9 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
             ui_elements: values.ui_elements ?? null,
             constraints: values.constraints ?? null,
             expected_results: values.expected_results ?? null,
+            // 17 期：字段分工两列
+            function_desc: values.function_desc ?? null,
+            api_info: values.api_info ?? null,
           })
           message.success('功能已创建')
         }
@@ -342,6 +354,9 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
             ui_elements: values.ui_elements ?? null,
             constraints: values.constraints ?? null,
             expected_results: values.expected_results ?? null,
+            // 17 期：字段分工两列
+            function_desc: values.function_desc ?? null,
+            api_info: values.api_info ?? null,
           })
           message.success('功能点已更新')
         } else {
@@ -351,6 +366,9 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
             ui_elements: values.ui_elements ?? null,
             constraints: values.constraints ?? null,
             expected_results: values.expected_results ?? null,
+            // 17 期：字段分工两列
+            function_desc: values.function_desc ?? null,
+            api_info: values.api_info ?? null,
           })
           message.success('功能点已创建')
         }
@@ -868,7 +886,16 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
             overflowY: 'auto',
           }}
         >
-          <BaselineDetailPanel selected={selectedEntity} documentNames={documentNames} />
+          <BaselineDetailPanel
+            selected={selectedEntity}
+            documentNames={documentNames}
+            /*
+             * 17 期（17-14）：三层共用同一个生效 revision 版本号。
+             * `revisions` 拉取时已带 `status:'approved'` 过滤（见 reloadRevisions）→
+             * 直接取 `revisions[0]`，不再二次筛；列表为空 → `null` → 面板显示「待分配」。
+             */
+            revisionVersionNo={revisions[0]?.version_no ?? null}
+          />
         </div>
       </div>
 

@@ -23,10 +23,14 @@ import type { LabelTarget } from './baselineShared'
 export interface NameDescFormValues {
   name: string
   description?: string | null
+  /** 17 期：功能描述（业务概述 / 操作方式 / 价值说明） */
+  function_desc?: string | null
   /** 12.7 期：界面元素，如「用户名输入框、密码输入框、登录按钮」 */
   ui_elements?: string | null
   /** 12.7 期：约束条件，如「仅支持手机号」 */
   constraints?: string | null
+  /** 17 期：接口信息（接口路径 / 请求方式 / 请求数据 / 返回数据，四段换行） */
+  api_info?: string | null
   /** 12.7 期：预期结果，如「点击登录能成功」 */
   expected_results?: string | null
 }
@@ -128,6 +132,14 @@ export interface BaselineTreeDialogsProps {
 function StructuredFormItems() {
   return (
     <>
+      <Form.Item name="function_desc" label="功能描述">
+        <Input.TextArea
+          rows={2}
+          maxLength={500}
+          data-testid="baseline-form-function-desc"
+          placeholder="如：业务概述、操作方式、价值说明（支持用户通过账号密码登录）"
+        />
+      </Form.Item>
       <Form.Item name="ui_elements" label="界面元素">
         <Input.TextArea
           rows={2}
@@ -141,7 +153,15 @@ function StructuredFormItems() {
           rows={2}
           maxLength={500}
           data-testid="baseline-form-constraints"
-          placeholder="如：仅支持手机号"
+          placeholder="如：仅支持手机号；连续失败 5 次锁定 15 分钟"
+        />
+      </Form.Item>
+      <Form.Item name="api_info" label="接口信息">
+        <Input.TextArea
+          rows={2}
+          maxLength={500}
+          data-testid="baseline-form-api-info"
+          placeholder="如：接口路径：/login（每段一行：接口路径/请求方式/请求数据/返回数据）"
         />
       </Form.Item>
       <Form.Item name="expected_results" label="预期结果">
@@ -180,6 +200,8 @@ function ModuleFormModal({
         ui_elements: editing.ui_elements,
         constraints: editing.constraints,
         expected_results: editing.expected_results,
+        function_desc: editing.function_desc,
+        api_info: editing.api_info,
       })
     } else {
       form.resetFields()
@@ -208,7 +230,7 @@ function ModuleFormModal({
         </Form.Item>
         <StructuredFormItems />
         <Form.Item name="description" label="补充说明">
-          <Input.TextArea rows={2} placeholder="其他无法归入以上三项的信息（选填）" />
+          <Input.TextArea rows={2} placeholder="仅填上面都装不下的额外信息（选填，不再兜底）" />
         </Form.Item>
       </Form>
     </Modal>
@@ -238,6 +260,8 @@ function FunctionFormModal({
         ui_elements: editing.ui_elements,
         constraints: editing.constraints,
         expected_results: editing.expected_results,
+        function_desc: editing.function_desc,
+        api_info: editing.api_info,
       })
     } else {
       form.resetFields()
@@ -266,7 +290,7 @@ function FunctionFormModal({
         </Form.Item>
         <StructuredFormItems />
         <Form.Item name="description" label="补充说明">
-          <Input.TextArea rows={2} placeholder="其他无法归入以上三项的信息（选填）" />
+          <Input.TextArea rows={2} placeholder="仅填上面都装不下的额外信息（选填，不再兜底）" />
         </Form.Item>
       </Form>
     </Modal>
@@ -303,6 +327,8 @@ function FeaturePointFormModal({
         ui_elements: editing.ui_elements,
         constraints: editing.constraints,
         expected_results: editing.expected_results,
+        function_desc: editing.function_desc,
+        api_info: editing.api_info,
       })
     } else {
       form.resetFields()
@@ -337,7 +363,7 @@ function FeaturePointFormModal({
         </Form.Item>
         <StructuredFormItems />
         <Form.Item name="description" label="补充说明">
-          <Input.TextArea rows={2} placeholder="其他无法归入以上三项的信息（选填）" />
+          <Input.TextArea rows={2} placeholder="仅填上面都装不下的额外信息（选填，不再兜底）" />
         </Form.Item>
       </Form>
     </Modal>

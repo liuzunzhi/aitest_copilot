@@ -376,7 +376,7 @@ export function buildBaselineTreeData(options: BaselineTreeNodeOptions): Baselin
                   <Typography.Text className="baseline-node-name">
                     {fn.name}
                   </Typography.Text>
-                  <Tag color="blue">第 {fn.version_no} 版</Tag>
+                  {/* 17 期（17-14 / AC-491）：下掉「第 N 版」Tag —— 三层统一看详情面板的「基线版本」 */}
                   {/* AC-63：来源只展示，不可编辑。功能层保留（功能点是它的子级，不重复） */}
                   <Tag
                     color={fn.source_type === 'manual' ? 'default' : 'cyan'}

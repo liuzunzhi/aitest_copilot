@@ -516,8 +516,10 @@ export async function createBaselineModule(
   body: {
     name: string
     description?: string | null
+    function_desc?: string | null
     ui_elements?: string | null
     constraints?: string | null
+    api_info?: string | null
     expected_results?: string | null
     sort_order?: number
   },
@@ -535,8 +537,10 @@ export async function updateBaselineModule(
   body: {
     name?: string
     description?: string | null
+    function_desc?: string | null
     ui_elements?: string | null
     constraints?: string | null
+    api_info?: string | null
     expected_results?: string | null
     sort_order?: number
     status?: 'active' | 'archived'
@@ -598,8 +602,10 @@ export async function createBaselineFunction(
     module_id: number
     name: string
     description?: string | null
+    function_desc?: string | null
     ui_elements?: string | null
     constraints?: string | null
+    api_info?: string | null
     expected_results?: string | null
   },
 ): Promise<BaselineFunction> {
@@ -616,8 +622,10 @@ export async function updateBaselineFunction(
   body: {
     name?: string
     description?: string | null
+    function_desc?: string | null
     ui_elements?: string | null
     constraints?: string | null
+    api_info?: string | null
     expected_results?: string | null
     status?: string
   },
@@ -655,8 +663,10 @@ export async function createBaselineFeaturePoint(
   body: {
     name: string
     description?: string | null
+    function_desc?: string | null
     ui_elements?: string | null
     constraints?: string | null
+    api_info?: string | null
     expected_results?: string | null
   },
 ): Promise<BaselineFeaturePoint> {
@@ -673,8 +683,10 @@ export async function updateBaselineFeaturePoint(
   body: {
     name?: string
     description?: string | null
+    function_desc?: string | null
     ui_elements?: string | null
     constraints?: string | null
+    api_info?: string | null
     expected_results?: string | null
     status?: string
   },

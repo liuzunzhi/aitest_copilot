@@ -26,6 +26,7 @@ import type {
   LabelType,
 } from '../api'
 import { LABEL_TYPE_META } from './baselineMeta'
+import { formatSnapshotVersion } from './baselineShared'
 import StructuredPointList from './StructuredPointList'
 import BaselineSourceTraceButton from './BaselineSourceTraceButton'
 import { pickSourceTrace } from './baselineSourceTrace'
@@ -63,6 +64,13 @@ interface Props {
   selected: BaselineNodeEntity | null
   /** 文档 id → 文档名（业务名称）。取不到的名字不会展示，避免暴露内部 id。 */
   documentNames: Record<number, string>
+  /**
+   * 17 期（17-14）：当前生效 revision 的版本号（`v1.n` 的 n）。
+   * 由父组件统一取 `revisions[0].version_no`（列表已按 `status:'approved'` 过滤）；
+   * **无 approved revision → `null`** → `formatSnapshotVersion` 显示「待分配」。
+   * 三层共用同一个值。
+   */
+  revisionVersionNo: number | null | undefined
 }
 
 /** 状态 → 中文。 */
@@ -122,14 +130,22 @@ function StructuredText({
   return <StructuredPointList value={value} testId={testId} slug={slug} />
 }
 
-/** 三个结构化字段的 label 与 testid 后缀（12.7 期）。
+/** 结构化字段的 label 与 testid 后缀。
  *
  * **与后端 `app/incremental/context.py` 的 `STRUCTURED_LABELS` 保持一致**——
  * 同一套展示名，前端详情面板与模型 prompt 里说的是同一种东西。
  *
- * **12.8 期**：多一个 `slug`——分点容器的 testid 用它（`baseline-detail-points-ui-elements`）。
+ * 17 期（17-14）：新增「功能描述」「接口信息」两行，**顺序按字段分工口径**：
+ * 功能描述 → 界面元素 → 约束条件 → 接口信息 → 预期结果。
+ * 既有 testid（ui-elements / constraints / expected-results）**零改名**。
  */
 const STRUCTURED_META = [
+  {
+    key: 'function_desc',
+    label: '功能描述',
+    testId: 'baseline-detail-function-desc',
+    slug: 'function-desc',
+  },
   {
     key: 'ui_elements',
     label: '界面元素',
@@ -143,6 +159,12 @@ const STRUCTURED_META = [
     slug: 'constraints',
   },
   {
+    key: 'api_info',
+    label: '接口信息',
+    testId: 'baseline-detail-api-info',
+    slug: 'api-info',
+  },
+  {
     key: 'expected_results',
     label: '预期结果',
     testId: 'baseline-detail-expected-results',
@@ -150,16 +172,31 @@ const STRUCTURED_META = [
   },
 ] as const
 
-/** 三个结构化字段的详情行。**值为空则整行不显示**。
- *
- * 与「来源文档查不到就不显示那一行」是同一条口径（spec §3.4）：
- * 留一行空行会让人误以为"系统没加载出来"。
- */
-function structuredItems(entity: {
+/** 三层公共字段（17-14：模块 / 功能 / 功能点共用同一套公共行）。 */
+interface CommonDetailFields {
+  function_desc: string | null
   ui_elements: string | null
   constraints: string | null
+  api_info: string | null
   expected_results: string | null
-}): DescriptionsItemType[] {
+  description: string | null
+  label_types?: LabelType[]
+  status: string
+  created_at: string
+  source_type: string
+}
+
+/** 三层公共行（顺序固定，spec §6.2）：
+ * 功能描述 → 界面元素 → 约束条件 → 接口信息 → 预期结果 → 补充说明
+ * → 基线版本 → 标签 → 状态 → 创建时间 → 来源类型。
+ *
+ * 结构化字段**值为空则整行不显示**（与既有口径一致）；
+ * 「补充说明」固定显示（空值展示「未填写描述」，既有 e2e 依赖 `baseline-detail-description`）。
+ */
+function commonItems(
+  entity: CommonDetailFields,
+  revisionVersionNo: number | null | undefined,
+): DescriptionsItemType[] {
   const items: DescriptionsItemType[] = []
   for (const meta of STRUCTURED_META) {
     const value = entity[meta.key]
@@ -170,6 +207,39 @@ function structuredItems(entity: {
       children: <StructuredText value={value} testId={meta.testId} slug={meta.slug} />,
     })
   }
+  // 补充说明（整行）：奇偶补齐，避免 antd Descriptions 的 span 行错位告警
+  if (items.length % 2 === 1) {
+    items[items.length - 1] = { ...items[items.length - 1], span: 2 }
+  }
+  items.push({
+    key: 'desc',
+    label: '补充说明',
+    span: 2,
+    children: <DescriptionText description={entity.description} />,
+  })
+  items.push(
+    {
+      key: 'revision',
+      label: '基线版本',
+      children: (
+        <span data-testid="baseline-detail-revision-version">
+          {formatSnapshotVersion(revisionVersionNo)}
+        </span>
+      ),
+    },
+    { key: 'labels', label: '标签', children: <LabelTags types={entity.label_types ?? []} /> },
+    { key: 'status', label: '状态', children: statusText(entity.status) },
+    {
+      key: 'created',
+      label: '创建时间',
+      children: new Date(entity.created_at).toLocaleString(),
+    },
+    {
+      key: 'source',
+      label: '来源类型',
+      children: SOURCE_TYPE_LABELS[entity.source_type] ?? entity.source_type,
+    },
+  )
   return items
 }
 
@@ -197,59 +267,21 @@ function LabelTags({ types }: { types: LabelType[] }) {
   )
 }
 
-/**
- * 把「补充说明」追加为表格最后一行的整行单元格。
- *
- * **为什么要做奇偶补齐**：antd 6 的 `useRow` 按 `span` 累加填行，
- * 若当前行已有 1 格、下一个又是 `span: 2`，`count` 会超过 `column` →
- * 打 dev 警告（`Sum of column 'span' in a line not match 'column'`），
- * 并且**把这一项的 span 压成 1**，长文本被挤进半宽单元格。
- *
- * 所以先看现有项数是奇是偶：奇数说明最后一项独占半行，把它也撑满，
- * 让「补充说明」能干净地从新一行开始。偶数则直接追加。
- */
-function appendDescription(
-  items: DescriptionsItemType[],
-  description: string | null,
+/** 模块详情：公共行 + 层级专属行（功能数 / 排序）。 */
+function moduleItems(
+  module: BaselineModule,
+  revisionVersionNo: number | null | undefined,
 ): DescriptionsItemType[] {
-  if (items.length % 2 === 1) {
-    const last = items[items.length - 1]
-    items[items.length - 1] = { ...last, span: 2 }
-  }
-  items.push({
-    key: 'desc',
-    label: '补充说明',
-    span: 2,
-    children: <DescriptionText description={description} />,
-  })
+  const items = commonItems(module, revisionVersionNo)
+  items.push(
+    { key: 'count', label: '功能数', children: module.function_count },
+    { key: 'sort', label: '排序', children: module.sort_order },
+  )
   return items
 }
 
-/** 模块详情。 */
-function moduleItems(module: BaselineModule): DescriptionsItemType[] {
-  const items: DescriptionsItemType[] = [
-    {
-      key: 'source',
-      label: '来源类型',
-      children: SOURCE_TYPE_LABELS[module.source_type] ?? module.source_type,
-    },
-    { key: 'count', label: '功能数', children: module.function_count },
-    { key: 'sort', label: '排序', children: module.sort_order },
-    { key: 'status', label: '状态', children: statusText(module.status) },
-    {
-      key: 'created',
-      label: '创建时间',
-      children: new Date(module.created_at).toLocaleString(),
-    },
-  ]
-  // 12.7 期：三个结构化字段（值为空则整行不显示）
-  items.push(...structuredItems(module))
-  // 补充说明固定在表格最下方
-  return appendDescription(items, module.description)
-}
-
 /**
- * 功能的来源追溯块。
+ * 功能的来源追溯块（层级专属，公共行里的「来源类型」已由 `commonItems` 统一）。
  *
  * **内部主键一律不展示**（`ui-internal-id-hiding` 准则）：
  * - `source_document_id` → 转成文档业务名称；查不到就**不显示这一行**，
@@ -262,13 +294,7 @@ function functionSourceItems(
   fn: BaselineFunction,
   documentNames: Record<number, string>,
 ): DescriptionsItemType[] {
-  const items: DescriptionsItemType[] = [
-    {
-      key: 'source',
-      label: '来源类型',
-      children: SOURCE_TYPE_LABELS[fn.source_type] ?? fn.source_type,
-    },
-  ]
+  const items: DescriptionsItemType[] = []
 
   const documentName =
     fn.source_document_id !== null ? documentNames[fn.source_document_id] : undefined
@@ -302,65 +328,38 @@ function functionSourceItems(
   return items
 }
 
-/** 功能详情。 */
+/** 功能详情：公共行 + 层级专属行（所属模块 / 来自模块 + 来源追溯）。 */
 function functionItems(
   fn: BaselineFunction,
   documentNames: Record<number, string>,
   movedFromName: string | undefined,
+  revisionVersionNo: number | null | undefined,
 ): DescriptionsItemType[] {
-  const items: DescriptionsItemType[] = [
-    // 版本放最上：一眼看出这是第几版
-    { key: 'version', label: '版本', children: `第 ${fn.version_no} 版` },
-    { key: 'module', label: '所属模块', children: fn.module_name },
-    { key: 'labels', label: '标签', children: <LabelTags types={fn.label_types} /> },
-  ]
+  const items = commonItems(fn, revisionVersionNo)
+  items.push({ key: 'module', label: '所属模块', children: fn.module_name })
   if (movedFromName) {
     items.push({ key: 'moved', label: '来自模块', children: movedFromName })
   }
-  // 12.7 期：三个结构化字段（值为空则整行不显示）
-  items.push(...structuredItems(fn))
-  items.push(
-    { key: 'status', label: '状态', children: statusText(fn.status) },
-    {
-      key: 'created',
-      label: '创建时间',
-      children: new Date(fn.created_at).toLocaleString(),
-    },
-  )
   items.push(...functionSourceItems(fn, documentNames))
-  // 补充说明固定在表格最下方
-  return appendDescription(items, fn.description)
+  return items
 }
 
-/** 功能点详情。 */
+/** 功能点详情：公共行 + 层级专属行（所属功能）。 */
 function pointItems(
   point: BaselineFeaturePoint,
   functionName: string | undefined,
+  revisionVersionNo: number | null | undefined,
 ): DescriptionsItemType[] {
-  const items: DescriptionsItemType[] = [
-    { key: 'function', label: '所属功能', children: functionName ?? '—' },
-  ]
-  // 12.7 期：三个结构化字段（值为空则整行不显示）
-  items.push(...structuredItems(point))
-  items.push(
-    {
-      key: 'source',
-      label: '来源类型',
-      children: SOURCE_TYPE_LABELS[point.source_type] ?? point.source_type,
-    },
-    { key: 'labels', label: '标签', children: <LabelTags types={point.label_types} /> },
-    { key: 'status', label: '状态', children: statusText(point.status) },
-    {
-      key: 'created',
-      label: '创建时间',
-      children: new Date(point.created_at).toLocaleString(),
-    },
-  )
-  // 补充说明固定在表格最下方
-  return appendDescription(items, point.description)
+  const items = commonItems(point, revisionVersionNo)
+  items.push({ key: 'function', label: '所属功能', children: functionName ?? '—' })
+  return items
 }
 
-export default function BaselineDetailPanel({ selected, documentNames }: Props) {
+export default function BaselineDetailPanel({
+  selected,
+  documentNames,
+  revisionVersionNo,
+}: Props) {
   if (!selected) {
     return (
       <div data-testid="baseline-detail-panel">
@@ -379,15 +378,20 @@ export default function BaselineDetailPanel({ selected, documentNames }: Props) 
   let traceFields: SourceTraceFields
   if (selected.kind === 'module') {
     title = selected.module.name
-    items = moduleItems(selected.module)
+    items = moduleItems(selected.module, revisionVersionNo)
     traceFields = pickSourceTrace(selected.module)
   } else if (selected.kind === 'function') {
     title = selected.fn.name
-    items = functionItems(selected.fn, documentNames, selected.movedFromName)
+    items = functionItems(
+      selected.fn,
+      documentNames,
+      selected.movedFromName,
+      revisionVersionNo,
+    )
     traceFields = pickSourceTrace(selected.fn)
   } else {
     title = selected.point.name
-    items = pointItems(selected.point, selected.functionName)
+    items = pointItems(selected.point, selected.functionName, revisionVersionNo)
     traceFields = pickSourceTrace(selected.point)
   }
 
