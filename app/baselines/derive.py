@@ -20,7 +20,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
@@ -42,6 +42,14 @@ MAX_RATIONALE_LEN = 1000
 
 EMPTY_CHAPTER_REASON = "empty_content"
 NO_STRUCTURE_REASON = "no_structured_content"
+
+# 17 期 T288（17-13）：跨章上下文
+# 「已产出的模块名」上限 20 个（超出截断并在 prompt 里注明省略数量）。
+MAX_CONTEXT_MODULE_NAMES = 20
+
+# 17 期 T288（D9）：疑似跳转标记（只落 rationale 文本前缀；不加列、不进契约）。
+SUSPECTED_JUMP_PREFIX = "【疑似跳转】"
+SUSPECTED_JUMP_EXPECTED_PREFIXES = ("跳转至", "跳转到", "进入")
 
 # 16 期 T276（S1 / D2 / D3）：模块 / 功能名归一化用的**类型后缀词表**（spec §3.1）。
 # 顺序：**长的在前**（「功能模块」先于「功能」「模块」），匹配到第一个即停。
@@ -249,6 +257,39 @@ def render_existing_brief(
     return "\n".join(lines)
 
 
+def _render_chapter_context(
+    *,
+    chapter_title: str,
+    prev_chapter_title: str | None,
+    next_chapter_title: str | None,
+    produced_module_names: Sequence[str],
+) -> str:
+    """渲染 T288 的两段跨章上下文（【相邻章标题】+【已产出的模块名】）。
+
+    - 相邻章**只给标题不给正文**（给正文会把预算吃掉）；
+    - 已产出模块名**上限 20 个**，超出时注明省略数量；
+    - 顺序固定，既有段落顺序不动。
+    """
+    lines = [
+        "## 相邻章标题",
+        f"- 上一章：{prev_chapter_title or '（无）'}",
+        f"- 本章：{chapter_title}",
+        f"- 下一章：{next_chapter_title or '（无）'}",
+        "",
+        f"## 已产出的模块名（本次推导到目前为止，最多 {MAX_CONTEXT_MODULE_NAMES} 个）",
+    ]
+    names = [name for name in produced_module_names if name]
+    kept = names[:MAX_CONTEXT_MODULE_NAMES]
+    if kept:
+        lines.extend(f"- {name}" for name in kept)
+    else:
+        lines.append("- （无）")
+    omitted = len(names) - len(kept)
+    if omitted > 0:
+        lines.append(f"- （其余 {omitted} 个模块名已省略）")
+    return "\n".join(lines)
+
+
 def build_user_prompt(
     template: PromptTemplate,
     *,
@@ -258,18 +299,61 @@ def build_user_prompt(
     chapter_title: str,
     chapter_content: str,
     max_chars: int | None = None,
+    prev_chapter_title: str | None = None,
+    next_chapter_title: str | None = None,
+    produced_module_names: Sequence[str] | None = None,
 ) -> str:
-    """组装用户提示词。超长时**只截断章节正文**，前缀保持不变。"""
-    prefix = template.user_prompt.rstrip()
-    prefix += (
+    """组装用户提示词。超长时**只截断章节正文**，前缀保持不变。
+
+    17 期 T288：新增可选上下文参数（相邻章标题 / 已产出模块名）。
+    **不传上下文参数时输出与改前逐字节一致**（有回归断言钉住）。
+    上下文段计入既有 `max_chars` 预算：超限时**先截上下文再截正文**（正文优先级更高）。
+    """
+    context_enabled = (
+        produced_module_names is not None
+        or prev_chapter_title is not None
+        or next_chapter_title is not None
+    )
+    base_prefix = template.user_prompt.rstrip()
+    base_prefix += (
         "\n\n## 文档信息\n"
         f"- 文档名：{document_name}\n"
         f"- 版本：v{version_no}"
         "\n\n## 已有基线结构（避免重复抽取）\n"
         f"{existing_brief}"
-        f"\n\n## 章节：{chapter_title}\n"
     )
+    tail = f"\n\n## 章节：{chapter_title}\n"
+    context_section = ""
+    if context_enabled:
+        context_section = _render_chapter_context(
+            chapter_title=chapter_title,
+            prev_chapter_title=prev_chapter_title,
+            next_chapter_title=next_chapter_title,
+            produced_module_names=produced_module_names or [],
+        )
+    no_context_prefix = f"{base_prefix}{tail}"
+    if not context_section:
+        prefix = no_context_prefix
+        if max_chars is None or len(prefix) + len(chapter_content) <= max_chars:
+            return f"{prefix}{chapter_content}"
+        remaining = max(0, max_chars - len(prefix))
+        return f"{prefix}{chapter_content[:remaining]}"
+
+    prefix = f"{base_prefix}\n\n{context_section}{tail}"
     if max_chars is None or len(prefix) + len(chapter_content) <= max_chars:
+        return f"{prefix}{chapter_content}"
+
+    # 超限：先尝试保住完整正文，只压缩上下文
+    # （扣掉上下文段前的分隔符 `\n\n` 两个字符，保证拼完不超预算）
+    room = max_chars - len(no_context_prefix) - len(chapter_content) - 2
+    if room > 0:
+        trimmed = context_section[:room]
+        prefix = f"{base_prefix}\n\n{trimmed}{tail}"
+        if len(prefix) + len(chapter_content) <= max_chars:
+            return f"{prefix}{chapter_content}"
+    # 上下文让位（丢弃），正文再按既有逻辑截断
+    prefix = no_context_prefix
+    if len(prefix) + len(chapter_content) <= max_chars:
         return f"{prefix}{chapter_content}"
     remaining = max(0, max_chars - len(prefix))
     return f"{prefix}{chapter_content[:remaining]}"
@@ -721,6 +805,55 @@ def merge_same_domain_functions(
     return modules
 
 
+# ---------------------------------------------------------------- 17 期 T288：疑似跳转标记（D9）
+
+
+def _is_blank(value: str | None) -> bool:
+    return not (value or "").strip()
+
+
+def _looks_like_suspected_jump(node: CandidateNode) -> bool:
+    """疑似跳转兜底的三条件（**极窄 · 缺一不标**，spec §3.4）：
+
+    1. `expected_results` 以「跳转至 / 跳转到 / 进入」开头；
+    2. `description` / `function_desc` / `api_info` **全空**；
+    3. **无任何功能点**。
+    """
+    if node.entity_type != "function":
+        return False
+    expected = (node.expected_results or "").strip()
+    if not expected.startswith(SUSPECTED_JUMP_EXPECTED_PREFIXES):
+        return False
+    if not (
+        _is_blank(node.description)
+        and _is_blank(node.function_desc)
+        and _is_blank(node.api_info)
+    ):
+        return False
+    if node.children:
+        return False
+    return True
+
+
+def mark_suspected_jumps(modules: list[CandidateNode]) -> list[CandidateNode]:
+    """17 期 T288（D9）：疑似跳转兜底——只给 `rationale` 加 `【疑似跳转】` 前缀。
+
+    - **不加列、不进契约、不自动归并 / 不丢弃**：候选照常返回给用户；
+    - 模型原文保留在前缀后面；超长仍按 `MAX_RATIONALE_LEN` 截断（前缀优先保留）。
+    """
+    for module in modules:
+        for function in module.children:
+            if function.entity_type != "function":
+                continue
+            if not _looks_like_suspected_jump(function):
+                continue
+            original = function.rationale or ""
+            if original.startswith(SUSPECTED_JUMP_PREFIX):
+                continue
+            function.rationale = f"{SUSPECTED_JUMP_PREFIX}{original}"[:MAX_RATIONALE_LEN]
+    return modules
+
+
 def _notify(
     on_chapter: Callable[[ChapterProgress], None] | None,
     progress: ChapterProgress,
@@ -776,6 +909,9 @@ def run_derive(
     skipped: list[dict] = []
     processed = 0
     total = len(flat)
+    # 17 期 T288：本次推导到目前为止「已产出的模块名」（逐章滚动，供下一章 prompt）
+    produced_module_names: list[str] = []
+    seen_module_names: set[str] = set()
 
     for position, chapter in enumerate(flat, start=1):
         content = chapter.get("content") or ""
@@ -809,6 +945,14 @@ def run_derive(
                     chapter_title=chapter["title"],
                     chapter_content=content,
                     max_chars=max_chars,
+                    # 17 期 T288：相邻章标题（只给标题）+ 已产出模块名（滚动到当前章）
+                    prev_chapter_title=(
+                        flat[position - 2].get("title") if position > 1 else None
+                    ),
+                    next_chapter_title=(
+                        flat[position].get("title") if position < total else None
+                    ),
+                    produced_module_names=list(produced_module_names),
                 ),
             )
         )
@@ -840,6 +984,11 @@ def run_derive(
             chapter_title=chapter["title"],
         )
         after = _tree_size(tree)
+        # 17 期 T288：本章产出并入「已产出模块名」清单（去重、保持顺序，供后续章滚动使用）
+        for module_name in tree.modules:
+            if module_name not in seen_module_names:
+                seen_module_names.add(module_name)
+                produced_module_names.append(module_name)
         _notify(
             on_chapter,
             ChapterProgress(
@@ -854,12 +1003,15 @@ def run_derive(
             ),
         )
 
+    # 17 期 T287：跨章节合并后做同域归并（兜底）；模板规则 13 仍是主路径。
+    modules = merge_same_domain_functions(tree.to_list())
+    # 17 期 T288（D9）：归并后处理——疑似跳转只给 rationale 加前缀（不自动归并 / 不丢弃）
+    modules = mark_suspected_jumps(modules)
     return DeriveResult(
         chapter_count=len(flat),
         processed_count=processed,
         skipped_chapters=skipped,
-        # 17 期 T287：跨章节合并后做同域归并（兜底）；模板规则 13 仍是主路径。
-        modules=merge_same_domain_functions(tree.to_list()),
+        modules=modules,
     )
 
 
@@ -869,11 +1021,14 @@ __all__ = [
     "DOMAIN_ALIAS",
     "DeriveResult",
     "EMPTY_CHAPTER_REASON",
+    "MAX_CONTEXT_MODULE_NAMES",
     "NO_STRUCTURE_REASON",
+    "SUSPECTED_JUMP_PREFIX",
     "TYPE_SUFFIXES",
     "build_user_prompt",
     "flatten_chapters",
     "is_interface_function",
+    "mark_suspected_jumps",
     "merge_same_domain_functions",
     "normalize_name",
     "parse_modules",
