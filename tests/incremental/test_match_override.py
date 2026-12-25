@@ -774,3 +774,54 @@ def test_ac_503_override_keeps_baseline_labels_untouched(client: TestClient, db:
     db.expire_all()
     fresh_again = db.get(BaselineLabel, label.id)
     assert _label_snapshot(fresh_again) == before, "撤销改判不得改动已固化标签"
+
+
+# ---------------------------------------------------------------- 标识字段（T291b · 契约同步）
+
+
+def test_list_and_detail_expose_override_flags(client: TestClient, db: Session):
+    """`GET match-results` / `{id}` 带「已改判 / 护栏已处理」标识（spec §5.2）。
+
+    改判前两个标识都 `False`；改判后都 `True` 且 `guard_note` 存储值不动
+    （原码留库、只是不再上界面）；撤销改判后恢复 `False`。
+    """
+    chain, analysis_id, rows, functions, _structures = _setup(client, db)
+    row = rows[0]
+    row.guard_note = "constraint_keyword_hint"
+    db.flush()
+    headers = H.login(client, chain["admin"])
+    list_url = (
+        f"{H.BASE.format(project_id=chain['project'].id)}"
+        f"/analyses/{analysis_id}/match-results"
+    )
+
+    def _item() -> dict:
+        response = client.get(list_url, headers=headers)
+        assert response.status_code == 200, response.text
+        return next(item for item in response.json()["items"] if item["id"] == row.id)
+
+    before = _item()
+    assert before["overridden"] is False
+    assert before["guard_handled"] is False
+
+    assert _override(
+        client, chain, analysis_id, row.id, target_id=functions[1].id
+    ).status_code == 200
+
+    after = _item()
+    assert after["matched_target_id"] == functions[1].id
+    assert after["overridden"] is True
+    assert after["guard_handled"] is True
+    # **护栏原码仍留库**（R19：原码留库，只是不再上界面）
+    assert after["guard_note"] == "constraint_keyword_hint"
+
+    detail = client.get(f"{list_url}/{row.id}", headers=headers)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["overridden"] is True
+    assert detail.json()["guard_handled"] is True
+
+    assert _revert(client, chain, analysis_id, row.id).status_code == 200
+    restored = _item()
+    assert restored["matched_target_id"] == functions[0].id
+    assert restored["overridden"] is False
+    assert restored["guard_handled"] is False
