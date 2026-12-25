@@ -49,6 +49,9 @@ __all__ = [
     "MatchChapterNodeOut",
     "MatchEntityDetailOut",
     "MatchEntityOut",
+    "MatchOverrideIn",
+    "MatchOverrideOut",
+    "MatchOverrideRevertOut",
     "MatchProgressLogOut",
     "MatchProgressOut",
     "MatchRevokeOut",
@@ -836,6 +839,46 @@ class MatchRevokeOut(BaseModel):
     revoked: bool
     result_id: int
     label_id: int
+
+
+class MatchOverrideIn(BaseModel):
+    """【人工改判】入参（17 期 T291 · AC-495）。
+
+    `target_type` 只允许 `function` / `feature_point`（服务层校验 → 400
+    `INVALID_MATCH_OVERRIDE`）；`note` 可选（≤500 字，与结果行
+    `override_note` 同文）。
+    """
+
+    target_type: str
+    target_id: int
+    note: str | None = None
+
+
+class MatchOverrideOut(BaseModel):
+    """【人工改判】结果（17 期 T291 · AC-495）。
+
+    **只回结果**：前端据此把该行自动勾选（D11 是前端行为）——后端
+    **不做勾选状态持久化**。
+    """
+
+    overridden: bool
+    result_id: int
+    target_type: str
+    target_id: int
+    target_name: str
+
+
+class MatchOverrideRevertOut(BaseModel):
+    """【撤销改判】结果（17 期 T291 · AC-502）。
+
+    还原后的目标原样回给前端（原目标为空时三字段为 `None`）。
+    """
+
+    reverted: bool
+    result_id: int
+    target_type: str | None = None
+    target_id: int | None = None
+    target_name: str | None = None
 
 
 class MatchChapterNodeOut(BaseModel):

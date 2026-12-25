@@ -52,10 +52,12 @@ from app.common.errors import (
     IncrementalAnalysisNotFound,
     InvalidConflictResolution,
     InvalidImpactReview,
+    InvalidMatchOverride,
     InvalidSplitGranularity,
     LLMCallFailed,
     MatchChapterNotFound,
     MatchInputEmpty,
+    MatchOverrideMissing,
     NoActiveDocumentVersion,
     NotProjectMember,
     SecondPassConflictsPending,
@@ -3357,6 +3359,320 @@ def revoke_match_result(
     session.flush()
     session.commit()
     return {"revoked": True, "result_id": row.id, "label_id": label.id}
+
+
+# ------------------------------------------------------------ 人工改判（17 期 T291）
+
+# 改判目标只允许这两类基线实体（基线三层的「模块」不可作为改判目标）
+_MATCH_OVERRIDE_TARGET_TYPES = ("function", "feature_point")
+_MATCH_OVERRIDE_AUDIT_ACTION = "incremental.match.override"
+_MATCH_OVERRIDE_REVERT_AUDIT_ACTION = "incremental.match.override.revert"
+
+
+def _frozen_structure_ids(
+    revision: BaselineRevision,
+) -> tuple[set[int], set[int]] | None:
+    """锚定基线版本的**冻结实体 id 集合**；结构不可用 → `None`。
+
+    与 `_resolve_baseline_version` 同源：`structure_json` 只在审核通过时冻结。
+    存量 revision / 未冻结结构 → 没有「版本内实体」可言 → 返回 `None`，
+    调用方退化为**只校验同项目**（不阻断改判）。
+    """
+    if not revision.structure_json:
+        return None
+    try:
+        structure = json.loads(revision.structure_json)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(structure, list):
+        return None
+    return _structure_entity_ids(structure)
+
+
+def _override_target_entity(
+    session: Session, *, target_type: str, target_id: int
+) -> BaselineFunction | BaselineFeaturePoint | None:
+    """按类型取基线实体（不存在的类型 → `None`）。"""
+    if target_type == "function":
+        return session.get(BaselineFunction, target_id)
+    if target_type == "feature_point":
+        return session.get(BaselineFeaturePoint, target_id)
+    return None
+
+
+def _override_target_payload(
+    session: Session, *, target_type: str | None, target_id: int | None
+) -> dict | None:
+    """审计里的 `target`：`{"type","id","name"}`（**带可读名**；查不到名给 `None`）。"""
+    if target_type is None or target_id is None:
+        return None
+    names = _names_for(session, [(target_type, int(target_id))])
+    return {
+        "type": target_type,
+        "id": int(target_id),
+        "name": names.get((target_type, int(target_id))),
+    }
+
+
+def _validate_override_target(
+    session: Session,
+    *,
+    project_id: int,
+    analysis: IncrementalAnalysis,
+    target_type: str,
+    target_id: int,
+) -> BaselineFunction | BaselineFeaturePoint:
+    """D10 校验：**同类型 + 同项目 + 同版本**（**不限候选清单内**）。
+
+    跨项目 / 跨版本 → 400 `INVALID_MATCH_OVERRIDE`；不存在 / 已归档同样 400。
+    「同版本」按 `analysis.baseline_revision_id` 的**冻结结构**判：revision 的
+    `structure_json` 不可用（存量未冻结）→ 降级为只校验同项目。
+    返回目标实体（供取名称与写审计用）。
+    """
+    if target_type not in _MATCH_OVERRIDE_TARGET_TYPES:
+        raise InvalidMatchOverride(
+            f"改判目标类型只能是 {'/'.join(_MATCH_OVERRIDE_TARGET_TYPES)}，收到「{target_type}」"
+        )
+    if int(target_id) <= 0:
+        raise InvalidMatchOverride("改判目标不存在")
+    entity = _override_target_entity(
+        session, target_type=target_type, target_id=int(target_id)
+    )
+    if entity is None:
+        raise InvalidMatchOverride("改判目标不存在")
+    if entity.project_id != project_id:
+        raise InvalidMatchOverride("改判目标必须属于同一项目的基线（跨项目不可改判）")
+    if entity.status != "active":
+        raise InvalidMatchOverride("改判目标已归档，不可作为改判目标")
+
+    if analysis.baseline_revision_id is None:
+        return entity
+    revision = session.get(BaselineRevision, analysis.baseline_revision_id)
+    if revision is None:
+        return entity
+    frozen = _frozen_structure_ids(revision)
+    if frozen is None:
+        return entity
+    function_ids, point_ids = frozen
+    scoped = function_ids if target_type == "function" else point_ids
+    if int(target_id) not in scoped:
+        raise InvalidMatchOverride(
+            "改判目标不在本次分析锚定的基线版本内（跨版本不可改判）"
+        )
+    return entity
+
+
+def override_match_result(
+    session: Session,
+    *,
+    project_id: int,
+    analysis_id: int,
+    result_id: int,
+    target_type: str,
+    target_id: int,
+    note: str | None,
+    actor: User,
+) -> dict:
+    """【人工改判】把一条匹配结果的指向改成人工指定的基线实体（17 期 T291）。
+
+    校验顺序（与【撤销】同构——顺序错了用户会收到指不到真因的错误码）：
+
+    1. 项目不存在 → 404 / 项目归档 → 409（`ensure_writable_project`）；
+    2. 权限：**成员可写、访客 403**（复用 `ensure_match_member_writable`）；
+    3. 分析记录不存在 / 不属于本项目 → 404；
+    4. 结果行不存在 / 不属于本分析 → 404；
+    5. 目标校验（D10）：类型错 / 不存在 / 跨项目 / 跨版本 / 已归档 → 400。
+
+    **只改结论行**：`matched_target_type/id` → 新目标；原值写 `overridden_from`
+    （JSON `{"type","id"}`，**只在首次改判时写**——连续改判两次原值不变）；
+    `override_note` / `overridden_at` / `overridden_by` 一并落库。
+
+    **不改什么**：`category` 不动（历史事实性，D6）；**已固化标签不动**（D8）；
+    **不动 `revoke_match_result`**（撤销 = 标签失效 + 行归档，与改判严格区分）。
+
+    **幂等**：已改判且目标没变 → 200 幂等成功，**不重写 `overridden_from`、
+    不重复写审计**。
+
+    **审计**：`incremental.match.override`，**与业务同一事务**
+    （`write_audit` 只 add + flush；本函数末尾 commit 一次）。
+    """
+    permissions.ensure_writable_project(session, project_id, action="改判匹配结果")
+    ensure_match_member_writable(session, project_id=project_id, actor=actor)
+    analysis = load_analysis(session, project_id=project_id, analysis_id=analysis_id)
+
+    row = session.scalar(
+        select(IncrementalMatchResult).where(
+            IncrementalMatchResult.id == result_id,
+            IncrementalMatchResult.analysis_id == analysis_id,
+        )
+    )
+    if row is None:
+        raise IncrementalAnalysisNotFound("匹配结果不存在")
+
+    target = _validate_override_target(
+        session,
+        project_id=project_id,
+        analysis=analysis,
+        target_type=target_type,
+        target_id=target_id,
+    )
+    clean_note = (note or "").strip()[:500] or None
+    already_overridden = row.overridden_at is not None
+    same_target = (
+        row.matched_target_type == target_type
+        and row.matched_target_id == int(target_id)
+    )
+    if already_overridden and same_target:
+        # 幂等成功：不改 overridden_from、不重复写审计
+        return {
+            "overridden": True,
+            "result_id": row.id,
+            "target_type": target_type,
+            "target_id": int(target_id),
+            "target_name": target.name,
+        }
+
+    before_target = _override_target_payload(
+        session,
+        target_type=row.matched_target_type,
+        target_id=row.matched_target_id,
+    )
+    if not already_overridden:
+        if row.matched_target_type is not None and row.matched_target_id is not None:
+            row.overridden_from = json.dumps(
+                {"type": row.matched_target_type, "id": int(row.matched_target_id)},
+                ensure_ascii=False,
+            )
+        else:
+            # 原本没有命中目标（如新增类）：原值为空，靠 `overridden_at` 区分
+            # 「改判过」与「没改判过」
+            row.overridden_from = None
+    row.matched_target_type = target_type
+    row.matched_target_id = int(target_id)
+    row.override_note = clean_note
+    row.overridden_at = _now()
+    row.overridden_by = actor.id
+    session.flush()
+
+    write_audit(
+        session,
+        _MATCH_OVERRIDE_AUDIT_ACTION,
+        actor_id=actor.id,
+        actor_role=actor.global_role,
+        project_id=project_id,
+        target_type="incremental_match_result",
+        target_id=row.id,
+        before_data={"target": before_target},
+        after_data={
+            "analysis_id": analysis.id,
+            "target": {
+                "type": target_type,
+                "id": int(target_id),
+                "name": target.name,
+            },
+            "note": clean_note,
+            "guard_handled": True,
+        },
+        reason="manual_override",
+    )
+    session.commit()
+    return {
+        "overridden": True,
+        "result_id": row.id,
+        "target_type": target_type,
+        "target_id": int(target_id),
+        "target_name": target.name,
+    }
+
+
+def revert_match_override(
+    session: Session,
+    *,
+    project_id: int,
+    analysis_id: int,
+    result_id: int,
+    actor: User,
+) -> dict:
+    """【撤销改判】还原 `matched_target_*` + 清空 4 个留痕列（17 期 T291 · AC-502）。
+
+    校验顺序与【人工改判】一致（项目 → 权限 → 分析 → 结果行）；
+    **无改判痕迹**（`overridden_at IS NULL`）→ **409 `MATCH_OVERRIDE_MISSING`**
+    （不静默成功）；再撤一次同样 409（痕迹已被清空）。
+
+    **只还原目标、不改标签**（与改判同口径，D8）；`category` 不动。
+    审计 `incremental.match.override.revert`：`before_data` = 改判后的目标、
+    `after_data` = 还原后的目标（**对称**）、`reason` = 「撤销人工改判」。
+    """
+    permissions.ensure_writable_project(session, project_id, action="撤销改判")
+    ensure_match_member_writable(session, project_id=project_id, actor=actor)
+    analysis = load_analysis(session, project_id=project_id, analysis_id=analysis_id)
+
+    row = session.scalar(
+        select(IncrementalMatchResult).where(
+            IncrementalMatchResult.id == result_id,
+            IncrementalMatchResult.analysis_id == analysis_id,
+        )
+    )
+    if row is None:
+        raise IncrementalAnalysisNotFound("匹配结果不存在")
+    if row.overridden_at is None:
+        raise MatchOverrideMissing("该行没有改判痕迹，无法撤销改判")
+
+    before_target = _override_target_payload(
+        session,
+        target_type=row.matched_target_type,
+        target_id=row.matched_target_id,
+    )
+
+    restored_type: str | None = None
+    restored_id: int | None = None
+    if row.overridden_from:
+        try:
+            parsed = json.loads(row.overridden_from)
+        except (TypeError, ValueError):
+            parsed = None
+        if isinstance(parsed, dict) and parsed.get("type") and parsed.get("id"):
+            restored_type = str(parsed["type"])
+            restored_id = int(parsed["id"])
+
+    cleared_note = row.override_note
+    row.matched_target_type = restored_type
+    row.matched_target_id = restored_id
+    row.overridden_from = None
+    row.override_note = None
+    row.overridden_at = None
+    row.overridden_by = None
+    session.flush()
+
+    restored_payload = _override_target_payload(
+        session, target_type=restored_type, target_id=restored_id
+    )
+    write_audit(
+        session,
+        _MATCH_OVERRIDE_REVERT_AUDIT_ACTION,
+        actor_id=actor.id,
+        actor_role=actor.global_role,
+        project_id=project_id,
+        target_type="incremental_match_result",
+        target_id=row.id,
+        before_data={"target": before_target},
+        after_data={
+            "analysis_id": analysis.id,
+            "target": restored_payload,
+            "note": cleared_note,
+        },
+        reason="撤销人工改判",
+    )
+    session.commit()
+    return {
+        "reverted": True,
+        "result_id": row.id,
+        "target_type": restored_type,
+        "target_id": restored_id,
+        "target_name": (
+            restored_payload["name"] if restored_payload is not None else None
+        ),
+    }
 
 
 def _draft_description(row: IncrementalMatchResult) -> str | None:

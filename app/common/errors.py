@@ -1182,6 +1182,25 @@ class MatchChapterNotFound(AppError):
     code = "MATCH_CHAPTER_NOT_FOUND"
 
 
+# ------------------------------------- 17 期 T291：人工改判
+#
+# 只加两个**新码**（既有码零改动，AC-496）：400 目标校验失败 / 409 无改判痕迹。
+
+
+class InvalidMatchOverride(AppError):
+    """17 期 AC-495：改判目标非法（类型错 / 不存在 / 跨项目 / 跨版本 / 已归档）。"""
+
+    status_code = 400
+    code = "INVALID_MATCH_OVERRIDE"
+
+
+class MatchOverrideMissing(AppError):
+    """17 期 AC-502：撤销改判时该行没有改判痕迹（不静默成功）。"""
+
+    status_code = 409
+    code = "MATCH_OVERRIDE_MISSING"
+
+
 def install_error_handlers(app: FastAPI) -> None:
     """把 AppError 统一渲染成 {"code","message",**extra}。"""
 
@@ -1256,6 +1275,7 @@ __all__ = [
     "InvalidGlobalRole",
     "InvalidImpactReview",
     "InvalidLabelType",
+    "InvalidMatchOverride",
     "InvalidMigrateTarget",
     "InvalidProjectDescription",
     "InvalidProjectName",
@@ -1282,6 +1302,7 @@ __all__ = [
     "MemberNotFound",
     "MatchChapterNotFound",
     "MatchInputEmpty",
+    "MatchOverrideMissing",
     "ModuleNotEmpty",
     "ModuleNotFound",
     "NewDraftDuplicate",

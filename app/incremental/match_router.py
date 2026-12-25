@@ -14,6 +14,8 @@
 - `GET  /analyses/{analysis_id}/run-logs`    模型运行留痕（`llm_run_logs`，只读）
 - `POST /analyses/{analysis_id}/match-results/apply`  **【应用变更】**（成员可写）
 - `POST /analyses/{analysis_id}/match-results/{result_id}/revoke`  **【撤销】**（成员可写）
+- `POST /analyses/{analysis_id}/match-results/{result_id}/override`  **【人工改判】**（成员可写）
+- `DELETE /analyses/{analysis_id}/match-results/{result_id}/override`  **【撤销改判】**（成员可写）
 
 **既有端点零改动**：本文件是**独立路由文件**，`router.py` 的 10 个端点、
 `impact_router.py` 的 8 个端点、`links_router.py` 的 9 个端点**一个字节都没动**
@@ -52,6 +54,9 @@ from app.incremental.schemas import (
     MatchBatchPageOut,
     MatchEntityDetailOut,
     MatchEntityOut,
+    MatchOverrideIn,
+    MatchOverrideOut,
+    MatchOverrideRevertOut,
     MatchProgressLogOut,
     MatchProgressOut,
     MatchRevokeOut,
@@ -501,6 +506,70 @@ def revoke_match_result(
         actor=user,
     )
     return MatchRevokeOut(**payload)
+
+
+@router.post(
+    "/analyses/{analysis_id}/match-results/{result_id}/override",
+    response_model=MatchOverrideOut,
+)
+def override_match_result(
+    project_id: int,
+    analysis_id: int,
+    result_id: int,
+    payload: MatchOverrideIn,
+    session: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> MatchOverrideOut:
+    """【人工改判】把一条匹配结果的指向改成人工指定的基线实体（17 期 T291）。
+
+    **成员可写、访客 403**（与【撤销】/【应用变更】口径一致）。
+
+    **只改结论行**：原值写 `overridden_from`，`category` 不改，**已固化标签不动**
+    （D8）；与【撤销】（标签失效 + 行归档）严格区分。
+
+    **目标校验（D10）**：同项目基线 + 本次分析锚定版本内（跨项目 / 跨版本 → 400）。
+    **幂等**：已改判且目标没变 → 200（不重写 `overridden_from`、不重复写审计）。
+    """
+    result = service.override_match_result(
+        session,
+        project_id=project_id,
+        analysis_id=analysis_id,
+        result_id=result_id,
+        target_type=payload.target_type,
+        target_id=payload.target_id,
+        note=payload.note,
+        actor=user,
+    )
+    return MatchOverrideOut(**result)
+
+
+@router.delete(
+    "/analyses/{analysis_id}/match-results/{result_id}/override",
+    response_model=MatchOverrideRevertOut,
+)
+def revert_match_override(
+    project_id: int,
+    analysis_id: int,
+    result_id: int,
+    session: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> MatchOverrideRevertOut:
+    """【撤销改判】还原 `matched_target_*` + 清空 4 个留痕列（17 期 T291 · AC-502）。
+
+    **成员可写、访客 403**；**无改判痕迹 → 409 `MATCH_OVERRIDE_MISSING`**
+    （不静默成功；再撤一次同样 409）。
+
+    **只还原目标、不改标签**（D8 同口径）；`category` 不动。
+    审计 `incremental.match.override.revert`（before / after 对称）。
+    """
+    result = service.revert_match_override(
+        session,
+        project_id=project_id,
+        analysis_id=analysis_id,
+        result_id=result_id,
+        actor=user,
+    )
+    return MatchOverrideRevertOut(**result)
 
 
 @router.get(
