@@ -105,6 +105,12 @@ class CandidateNode:
     # 17 期：字段分工两列（功能描述 / 接口信息）。
     function_desc: str | None = None
     api_info: str | None = None
+    # 17 期 T287（D7）：跨模块迁移的**原模块标识**（候选树内留痕）。
+    # 引擎只有模块名、没有 DB id，这里记原模块名。
+    # ⚠️ 候选表 `baseline_derive_candidates` 没有该列（0043 未加、R32 禁加列）→
+    # 目前只在内存候选树留痕、单测可断言；采纳时写入
+    # `baseline_functions.moved_from_module_id` 的 DB 落库不在 T287，另登 18 期评估。
+    moved_from_module_id: str | None = None
     confidence: Decimal | None = None
     rationale: str | None = None
     source_chapter_id: int | None = None
@@ -477,6 +483,244 @@ def _fill_missing(node: CandidateNode, raw: dict) -> None:
         node.rationale = raw["rationale"]
 
 
+# ---------------------------------------------------------------- 17 期 T287：同域归并（兜底）
+
+
+# 17 期 17-12：同域映射表（**有限枚举，不泛化**）。
+#
+# **定位是兜底**：推导模板 V4 的规则 13（模型侧「接口不独立成功能」）才是主路径；
+# 下面的映射表 + 归并纯函数只在模型没归对时兜底（零额外模型调用）。
+# 18 期将用真实文档重跑，再评估这套兜底是否需要缩窄。
+DOMAIN_ALIAS: dict[str, str] = {
+    "login": "登录",
+    "qrlogin": "二维码登录",
+    "file/upload": "上传",
+    "file/download": "下载",
+    "file/newDir": "新建文件夹",
+    "file/movefile": "移动文件",
+    "file/delfile": "删除文件",
+    "file/search": "搜索文件",
+}
+
+_DOMAIN_BUSINESS_NAMES = frozenset(DOMAIN_ALIAS.values())
+
+
+def _path_key(name: str) -> str:
+    """接口路径名 → 映射表键（去首尾 `/`、去 query / fragment）。"""
+    path = (name or "").strip().split("?")[0].split("#")[0].rstrip("/")
+    return path.lstrip("/")
+
+
+def _path_first_segment(name: str) -> str:
+    key = _path_key(name)
+    return key.split("/")[0] if key else ""
+
+
+def _looks_like_api_path(name: str) -> bool:
+    """功能名是不是「接口路径形态」（以 `/` 开头、非空、不含空格）。"""
+    text = (name or "").strip()
+    return text.startswith("/") and len(text) > 1 and " " not in text
+
+
+def is_interface_function(node: CandidateNode) -> bool:
+    """步骤 1：识别「接口型功能」（spec §3.3）。
+
+    四个条件全部满足才算：
+    1. 功能名是接口路径形态（`/xxx/yyy`）；
+    2. `api_info` 非空；
+    3. 有功能点（接口章抽出的接口通常带一个功能点）；
+    4. 其核心名**不在**同域映射表的「业务功能」侧。
+    """
+    if node.entity_type != "function":
+        return False
+    if not _looks_like_api_path(node.name):
+        return False
+    if not (node.api_info or "").strip():
+        return False
+    if not node.children:
+        return False
+    if normalize_name(node.name) in _DOMAIN_BUSINESS_NAMES:
+        return False
+    return True
+
+
+def _merge_api_info(existing: str | None, incoming: str | None) -> str | None:
+    """接口信息并入：多接口时**多组四段、组间用换行分隔**（spec §3.3，按 S-1 口径）。"""
+    existing_text = (existing or "").strip()
+    incoming_text = (incoming or "").strip()
+    if not incoming_text:
+        return existing
+    if not existing_text:
+        return incoming_text
+    if incoming_text in existing_text:
+        return existing_text
+    return f"{existing_text}\n{incoming_text}"
+
+
+def _find_business_function(
+    interface_module: CandidateNode,
+    interface_fn: CandidateNode,
+    modules: list[CandidateNode],
+) -> tuple[CandidateNode, CandidateNode] | None:
+    """步骤 2：按判据 ① → ② → ③ 的顺序找业务功能候选（spec §3.3）。"""
+    first_segment = _path_first_segment(interface_fn.name)
+
+    # 判据 ①（最严 · 同模块内）：接口路径首段与业务功能核心名字面相同
+    for candidate in interface_module.children:
+        if candidate is interface_fn or is_interface_function(candidate):
+            continue
+        if normalize_name(candidate.name) == first_segment:
+            return interface_module, candidate
+
+    # 判据 ②（为主 · 显式有限枚举映射；可跨模块 → 先走 D7）
+    mapped = DOMAIN_ALIAS.get(_path_key(interface_fn.name))
+    if mapped:
+        ordered_modules = [interface_module] + [
+            module for module in modules if module is not interface_module
+        ]
+        for module in ordered_modules:
+            for candidate in module.children:
+                if candidate is interface_fn or is_interface_function(candidate):
+                    continue
+                if mapped in normalize_name(candidate.name):
+                    return module, candidate
+
+    # 判据 ③（为辅 · **同模块内才判**）：功能点里的业务词与业务功能核心名双向包含
+    for candidate in interface_module.children:
+        if candidate is interface_fn or is_interface_function(candidate):
+            continue
+        candidate_core = normalize_name(candidate.name)
+        if not candidate_core:
+            continue
+        for point in interface_fn.children:
+            point_name = (point.name or "").strip()
+            if not point_name:
+                continue
+            if point_name in candidate_core or candidate_core in point_name:
+                return interface_module, candidate
+
+    return None
+
+
+def _point_parents(modules: list[CandidateNode]) -> tuple[int, dict[int, CandidateNode]]:
+    """当前树的功能点总数 + 每个功能点的父功能（按对象身份）。"""
+    total = 0
+    parents: dict[int, CandidateNode] = {}
+    for module in modules:
+        for function in module.children:
+            for point in function.children:
+                total += 1
+                parents[id(point)] = function
+    return total, parents
+
+
+def merge_same_domain_functions(
+    modules: list[CandidateNode],
+) -> list[CandidateNode]:
+    """17 期 T287（17-12）：同域归并后处理（**兜底**，纯函数，零模型调用）。
+
+    对每个「接口型功能」按 spec §3.3 的步骤 1 ~ 5 处理：
+
+    - 步骤 1：识别接口型功能（`is_interface_function`）；
+    - 步骤 2：按判据 ① → ② → ③ 找业务功能；全不命中 → 不归并；
+    - 步骤 3：不同模块 → **先按 D7 跨模块迁移**（接口型功能 + 其功能点整体迁到业务功能所在模块）；
+    - 步骤 4：同模块内归并——业务功能名不变；接口型功能的 `api_info` 并入
+      （多组四段用换行分隔）；功能点挂到业务功能下；从候选树移除接口型功能节点；
+      走过步骤 3 的，在业务功能上记 `moved_from_module_id`（原模块名，仅内存留痕）；
+    - 步骤 5：落地前保险——归并后功能点总数变化 / 功能点父功能改变（除父功能改名外）
+      → **整对回滚，不归并**。
+
+    **只走「接口型 → 业务型」单向**：业务功能永不被迁走。
+    归并**不换挂功能点**（迁移是功能整体位移，功能点始终与父功能同模块 → 16 期 R13 仍成立）。
+    """
+    interface_pairs = [
+        (module, function)
+        for module in modules
+        for function in list(module.children)
+        if is_interface_function(function)
+    ]
+
+    for source_module, interface_fn in interface_pairs:
+        # 已被前面的归并处理掉（防御）
+        if not any(
+            child is interface_fn
+            for module in modules
+            for child in module.children
+        ):
+            continue
+
+        target = _find_business_function(source_module, interface_fn, modules)
+        if target is None:
+            continue
+        target_module, business_fn = target
+
+        # 步骤 5 保险的「归并前」快照
+        before_total, before_parents = _point_parents(modules)
+
+        # 保存回滚现场
+        original_source_children = list(source_module.children)
+        old_business_api = business_fn.api_info
+        old_business_children = list(business_fn.children)
+        old_business_moved = business_fn.moved_from_module_id
+        migrated = target_module is not source_module
+
+        # 步骤 3：D7 跨模块迁移（功能整体位移：接口型功能 + 其功能点一起走）
+        if migrated:
+            source_module.children = [
+                child for child in source_module.children if child is not interface_fn
+            ]
+            target_module.children.append(interface_fn)
+
+        # 步骤 4：同模块内归并
+        business_fn.api_info = _merge_api_info(
+            business_fn.api_info, interface_fn.api_info
+        )
+        existing_point_names = {point.name for point in business_fn.children}
+        for point in interface_fn.children:
+            if point.name in existing_point_names:
+                continue
+            business_fn.children.append(point)
+            existing_point_names.add(point.name)
+        # 从候选树移除接口型功能节点（「归并成一条」）
+        current_module = target_module if migrated else source_module
+        current_module.children = [
+            child for child in current_module.children if child is not interface_fn
+        ]
+        if migrated and business_fn.moved_from_module_id is None:
+            # 仅候选树内存留痕（原模块名）；DB 落库不在 T287（见 CandidateNode 注释）
+            business_fn.moved_from_module_id = source_module.name
+
+        # 步骤 5：落地前最后一道保险
+        after_total, after_parents = _point_parents(modules)
+        ok = after_total == before_total
+        if ok:
+            for point_id, parent_before in before_parents.items():
+                parent_after = after_parents.get(point_id)
+                if parent_after is None:
+                    ok = False
+                    break
+                if parent_after is parent_before:
+                    continue
+                # 允许：接口型功能的功能点挂到被归并的业务功能下（接口型功能被并入 / 改名）
+                if parent_before is interface_fn and parent_after is business_fn:
+                    continue
+                ok = False
+                break
+
+        if not ok:
+            # 整对回滚，不归并
+            if migrated:
+                target_module.children = [
+                    child for child in target_module.children if child is not interface_fn
+                ]
+            source_module.children = original_source_children
+            business_fn.api_info = old_business_api
+            business_fn.children = old_business_children
+            business_fn.moved_from_module_id = old_business_moved
+
+    return modules
+
+
 def _notify(
     on_chapter: Callable[[ChapterProgress], None] | None,
     progress: ChapterProgress,
@@ -614,19 +858,23 @@ def run_derive(
         chapter_count=len(flat),
         processed_count=processed,
         skipped_chapters=skipped,
-        modules=tree.to_list(),
+        # 17 期 T287：跨章节合并后做同域归并（兜底）；模板规则 13 仍是主路径。
+        modules=merge_same_domain_functions(tree.to_list()),
     )
 
 
 __all__ = [
     "CandidateNode",
     "ChapterProgress",
+    "DOMAIN_ALIAS",
     "DeriveResult",
     "EMPTY_CHAPTER_REASON",
     "NO_STRUCTURE_REASON",
     "TYPE_SUFFIXES",
     "build_user_prompt",
     "flatten_chapters",
+    "is_interface_function",
+    "merge_same_domain_functions",
     "normalize_name",
     "parse_modules",
     "render_existing_brief",
