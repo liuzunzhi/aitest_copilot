@@ -32,6 +32,7 @@ from app.incremental.match_context import (
     classify_noise,
     extract_entities,
 )
+from app.incremental.match_semantic import FALLBACK_DESCRIPTION
 from app.models.baseline_new_drafts import BaselineNewDraft
 from app.models.incremental import IncrementalMatchResult
 from tests.incremental import helpers as H
@@ -386,8 +387,10 @@ def test_ac_424_new_row_writes_context_envelope(client: TestClient, db: Session)
             "ai_model",
         }
         assert payload["raw_context"]
-        assert payload["ai_status"] == "skipped"
-        assert payload["ai_description"] == ""
+        # 17 期 T290 / AC-493：新增类实体全量进补全清单（不再只认接口路径 / 表格行）；
+        # Mock 默认返回 `[]` → 尝试过但补不出来 → unavailable + 固定兜底文案。
+        assert payload["ai_status"] == "unavailable"
+        assert payload["ai_description"] == FALLBACK_DESCRIPTION
         assert payload["ai_model"] is None
         assert payload["context_lines"]["start"] >= 1
         assert payload["context_lines"]["end"] >= payload["context_lines"]["start"]
@@ -470,8 +473,10 @@ def test_ac_424_detail_endpoint_returns_context_fields(
     assert response.status_code == 200, response.text
     payload = response.json()
     assert payload["raw_context"]
-    assert payload["ai_description"] == ""
-    assert payload["ai_status"] == "skipped"
+    # 17 期 T290 / AC-493：普通中文新增类实体也进补全清单；
+    # Mock 默认返回 `[]` → 尝试过但补不出来 → unavailable + 固定兜底文案。
+    assert payload["ai_description"] == FALLBACK_DESCRIPTION
+    assert payload["ai_status"] == "unavailable"
 
 
 def test_ac_424_detail_endpoint_tolerates_broken_envelope(

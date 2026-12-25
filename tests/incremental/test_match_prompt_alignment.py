@@ -105,8 +105,14 @@ def migration_0037():
 
 @pytest.fixture(scope="module")
 def migration_0042():
-    """迁移 `0042` 的模块（取 V3 正文的权威来源——当前库的正文由它承载）。"""
+    """迁移 `0042` 的模块（取 V3 正文的权威来源——历史快照/降级护栏用）。"""
     return _load_migration("m0042", "0042_match_template_v3.py")
+
+
+@pytest.fixture(scope="module")
+def migration_0044():
+    """迁移 `0044` 的模块（取 V4 正文的权威来源——**当前库的正文由它承载**，17 期 T284）。"""
+    return _load_migration("m0044", "0044_templates_v4_field_split.py")
 
 
 def _template(db: Session) -> PromptTemplate:
@@ -201,10 +207,10 @@ def test_ac_429_migration_is_at_least_0040(db: Session):
 
 
 def test_ac_429_template_version_is_3(db: Session):
-    """AC-471：升版后 `version_no` = **3**（`0042` 把 2 升到 3）。"""
+    """匹配模板版本：**不低于 4**（`0042` 升到 3；17 期 `0044` 再把 3 升到 **4**）。"""
     template = _template(db)
 
-    assert template.version_no == 3
+    assert template.version_no >= 4
 
 
 def test_ac_429_prompt_contains_extract_rules_section(db: Session):
@@ -240,15 +246,15 @@ def test_ac_429_v2_is_v1_plus_section(db: Session, migration_0040):
     assert migration_0040.EXTRACT_RULES_SECTION in v2
 
 
-def test_ac_471_db_prompt_matches_v3_constant(db: Session, migration_0042):
-    """库里的正文 = 迁移 `0042` 的 V3 常量（升版真的落地了）。
+def test_ac_471_db_prompt_matches_v3_constant(db: Session, migration_0044):
+    """库里的正文 = 迁移 `0044` 的 V4 常量（17 期 T284：V3 → V4 正文真的落地了）。
 
-    **指向 `0042` 而不是 `0040`**：正文升到 V3 后，`0040` 的 V2 常量已不是当前正文
-    （`0040` 是历史快照，**零改动**——它降级时还原的正是那个 V2）。
+    **指向 `0044` 而不是 `0042`**：正文已升到 V4，`0042` 的 V3 常量是历史快照
+    （`0042` 零改动——它降级时还原的正是那个 V3）。
     """
     template = _template(db)
 
-    assert template.system_prompt == migration_0042.MATCH_SYSTEM_PROMPT_V3
+    assert template.system_prompt == migration_0044.MATCH_SYSTEM_PROMPT_V4
 
 
 # ---------------------------------------------------------------- 迁移护栏（纯函数）
@@ -335,7 +341,9 @@ def test_0040_downgrade_still_works_after_0042_downgrade(migration_0040, migrati
 # ---------------------------------------------------------------- 迁移往返（真跑）
 
 
-def test_ac_480_downgrade_upgrade_round_trip(migration_0040, migration_0042):
+def test_ac_480_downgrade_upgrade_round_trip(
+    migration_0040, migration_0042, migration_0044
+):
     """`downgrade 0042 → 0041` → `upgrade head` 往返后，模板**回到 V3 / version_no=3**。
 
     **真跑迁移**：用**子进程**跑 `alembic`（父进程里跑会污染全局 logging）。
@@ -417,5 +425,6 @@ def test_ac_480_downgrade_upgrade_round_trip(migration_0040, migration_0042):
             {"name": MATCH_TEMPLATE_NAME},
         ).first()
     assert row is not None
-    assert int(row[0]) == 3
-    assert str(row[1]) == migration_0042.MATCH_SYSTEM_PROMPT_V3
+    # 17 期 T284：`upgrade head` 走到 `0044` → 模板回到 **V4 / version_no=4**
+    assert int(row[0]) == 4
+    assert str(row[1]) == migration_0044.MATCH_SYSTEM_PROMPT_V4

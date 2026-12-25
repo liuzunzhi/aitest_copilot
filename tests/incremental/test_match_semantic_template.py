@@ -430,9 +430,20 @@ def _drafts(db: Session, analysis_id: int) -> list[BaselineNewDraft]:
 
 
 def test_ac_450_draft_gets_ai_suggested_module_name(client: TestClient, db: Session):
-    """AC-450：模型给了模块名 → 草稿 `parent_module_name` 预填 + `module_name_source='ai_suggested'`。"""
+    """AC-450：模型给了模块名 → 草稿 `parent_module_name` 预填 + `module_name_source='ai_suggested'`。
+
+    17 期 T290 / AC-494 新增「原文校验 + 基线已有模块名复用」：
+    这里先建一个同名基线模块「分享模块」，让模型给的模块名走**复用已有模块名**通路。
+    """
     chain, analysis_id = _interface_path_chain(client, db)
     _baseline_function(db, chain)
+    H.make_function(
+        db,
+        chain["project"],
+        chain["admin"],
+        module_name="分享模块",
+        function_name="分享",
+    )
 
     _run(db, chain, analysis_id, queue=_match_queue("分享模块"))
 
@@ -523,6 +534,14 @@ def test_ac_450_semantic_module_name_wins_over_target_module_name(
     """
     chain, analysis_id = _interface_path_chain(client, db)
     _baseline_function(db, chain)
+    # 17 期 T290 / AC-494：语义侧模块名需通过原文校验（或是既有基线模块名）
+    H.make_function(
+        db,
+        chain["project"],
+        chain["admin"],
+        module_name="语义补全侧模块",
+        function_name="语义补全侧",
+    )
 
     match_payload = {
         "match": "null",
