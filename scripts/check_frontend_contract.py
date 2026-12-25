@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # ---- 期望数量锚点（§3.7 铁律二）----
 # 解析数少于这个值说明解析器瞎了，而不是「恰好都对」。
 # **本期新增端点 / 类型时必须同步改这两个常量。**
-EXPECTED_ENDPOINTS = 20  # 13 期 T197~T199：impact / review / changed-entities
+EXPECTED_ENDPOINTS = 21  # 13 期 T197~T199：impact / review / changed-entities
 #                        / new-drafts / patch / adopt / skip / settle
 #                        + 14 期 T227 补引用边：PATCH links/{id}、GET links/{id}/history
 #                        + 15 期 T243 补新链路 5 个：scope-run / scope-progress
@@ -37,7 +37,10 @@ EXPECTED_ENDPOINTS = 20  # 13 期 T197~T199：impact / review / changed-entities
 #                        + 15.6 期 T266 补【撤销】：POST match-results/{id}/revoke
 #                        （**前端开始调它的那一刻才改**——契约脚本核对的是
 #                        「**前端调用的**端点」，前端不调就数不到）
-EXPECTED_PAIRS = 36  # + **17 期 T285b 补 4 对基线实体**：ModuleOut ↔ BaselineModule /
+#                        + 17 期 T291 补【人工改判】：POST match-results/{id}/override
+#                        （【撤销改判】是同路径的 DELETE——`frontend_calls` 只抓
+#                        `client.get/post/patch`，DELETE 不计入本常量，仍是「同一资源」）
+EXPECTED_PAIRS = 37  # + **17 期 T285b 补 4 对基线实体**：ModuleOut ↔ BaselineModule /
 #                      FunctionOut ↔ BaselineFunction / FeaturePointOut ↔ BaselineFeaturePoint /
 #                      DeriveCandidateOut ↔ BaselineDeriveCandidate（评审 M-2）
 #                      —— 原 32 对：
@@ -437,6 +440,17 @@ PAIRS = [
         "function_desc",
         "api_info",
     ),
+    # 17 期 T291：人工改判端点的响应（`POST/DELETE .../match-results/{id}/override`）。
+    # 前后端同名（spec §5.2 的 `MatchOverrideIn/Out`）——前端字段名写错立刻报红。
+    (
+        "MatchOverrideOut",
+        "MatchOverrideOut",
+        "overridden",
+        "result_id",
+        "target_type",
+        "target_id",
+        "target_name",
+    ),
 ]
 
 # 分页信封的字段（前后端各一份，但字段名固定）
@@ -644,7 +658,8 @@ _CHAPTER_LINK_HISTORY = re.compile(
 _MATCH_ANALYSIS_PATH = re.compile(
     r"^/api/projects/\{X\}/incremental/analyses/\{X\}/"
     r"(scope-run|scope-progress|scope-tree|run-logs|match-results"
-    r"|match-results/\{X\}/revoke|match-results/\{X\}|match-results/apply)$"
+    r"|match-results/\{X\}/revoke|match-results/\{X\}/override"
+    r"|match-results/\{X\}|match-results/apply)$"
 )
 # 15.5 期 T248/T249/T251：批次 / 累加 / 已分析章节——**挂在 `/incremental/` 下，
 # 不在 `/incremental/analyses/` 下**（它们是**项目级**的，不是某一次分析的）。

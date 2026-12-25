@@ -2195,6 +2195,10 @@ export interface MatchEntity {
   guard_note: string | null
   /** 低于后端下发的阈值 → 待人工确认。 */
   low_confidence: boolean
+  /** 17 期 T291：是否被人工改判过（有改判痕迹 → 操作列显示【撤销改判】）。 */
+  overridden: boolean
+  /** 17 期 T291：护栏提示是否已处理（改判后为 true，护栏 Tag 不再显示）。 */
+  guard_handled: boolean
   created_at: string
 }
 
@@ -2737,6 +2741,79 @@ export async function revokeMatchResult(
 ): Promise<MatchRevokeResult> {
   const { data } = await client.post<MatchRevokeResult>(
     `${MATCH_ANALYSES(projectId)}/${analysisId}/match-results/${resultId}/revoke`,
+  )
+  return data
+}
+
+/**
+ * 【人工改判】入参（17 期 T291 · AC-495）。
+ *
+ * `target_type` 只允许基线功能 / 功能点；`note` 可选（≤500 字）。
+ */
+export interface MatchOverrideIn {
+  target_type: 'function' | 'feature_point'
+  target_id: number
+  note?: string | null
+}
+
+/**
+ * 【人工改判】结果（17 期 T291 · AC-495）。
+ *
+ * **只回结果**：改判后该行自动勾选是前端行为（D11）；后端不做勾选状态持久化。
+ */
+export interface MatchOverrideOut {
+  overridden: boolean
+  result_id: number
+  target_type: 'function' | 'feature_point'
+  target_id: number
+  target_name: string
+}
+
+/**
+ * 【撤销改判】结果（17 期 T291 · AC-502）。
+ *
+ * 还原后的目标原样回给前端（原目标为空时三字段为 `null`）。
+ */
+export interface MatchOverrideRevertOut {
+  reverted: boolean
+  result_id: number
+  target_type: 'function' | 'feature_point' | null
+  target_id: number | null
+  target_name: string | null
+}
+
+/**
+ * 【人工改判】把一条匹配结果的指向改成人工指定的基线实体（17 期 T291）。
+ *
+ * **只改结论行**：原值留痕（`overridden_from`）、`category` 不改、
+ * **已固化标签不动**；目标必须同项目基线 + 同版本（跨项目 / 跨版本 → 400
+ * `INVALID_MATCH_OVERRIDE`）。
+ */
+export async function overrideMatchResult(
+  projectId: number,
+  analysisId: number,
+  resultId: number,
+  payload: MatchOverrideIn,
+): Promise<MatchOverrideOut> {
+  const { data } = await client.post<MatchOverrideOut>(
+    `${MATCH_ANALYSES(projectId)}/${analysisId}/match-results/${resultId}/override`,
+    payload,
+  )
+  return data
+}
+
+/**
+ * 【撤销改判】还原 `matched_target_*` + 清空 4 个留痕列（17 期 T291 · AC-502）。
+ *
+ * **不幂等**：没有改判痕迹时 → 409 `MATCH_OVERRIDE_MISSING`。
+ */
+export async function revertMatchOverride(
+  projectId: number,
+  analysisId: number,
+  resultId: number,
+): Promise<MatchOverrideRevertOut> {
+  const { data } = await client.delete<MatchOverrideRevertOut>(
+    `${MATCH_ANALYSES(projectId)}/${analysisId}/match-results/${resultId}/override`,
   )
   return data
 }

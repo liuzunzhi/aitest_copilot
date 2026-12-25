@@ -458,6 +458,10 @@ export interface MatchTableRow {
   graph_path: number[] | null
   guard_note: string | null
   low_confidence: boolean
+  /** 17 期 T291：是否被人工改判过（有改判痕迹 → 操作列显示【撤销改判】）。 */
+  overridden: boolean
+  /** 17 期 T291：护栏提示是否已处理（改判后为 true，护栏 Tag 不再显示）。 */
+  guard_handled: boolean
   created_at: string
   /** 【来源批次】列的值（`B{n}`）；批次视图里恒为 `null`（不显示该列）。 */
   source_batch_label: string | null
@@ -487,6 +491,9 @@ export function toTableRow(row: MatchEntity): MatchTableRow {
     graph_path: row.graph_path,
     guard_note: row.guard_note,
     low_confidence: row.low_confidence,
+    // 17 期 T291：人工改判标识由 `MatchEntityOut` 下发，**原样透传**
+    overridden: row.overridden,
+    guard_handled: row.guard_handled,
     created_at: row.created_at,
     source_batch_label: null,
     source_version_label: null,
@@ -524,6 +531,10 @@ export function toAggregateTableRow(row: MatchAggregateRow): MatchTableRow {
     graph_path: row.graph_path,
     guard_note: row.guard_note,
     low_confidence: row.low_confidence,
+    // 17 期 T291：累加接口（`MatchAggregateRowOut`）**暂不下发**改判标识 →
+    // 累加视图恒为 false（T292 若要在累加视图做改判，需先给聚合接口补字段）
+    overridden: false,
+    guard_handled: false,
     created_at: latest?.created_at ?? '',
     source_batch_label: latest ? `B${latest.batch_no}` : null,
     source_version_label: row.source_document_version_label,

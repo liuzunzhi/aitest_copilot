@@ -3837,6 +3837,10 @@ def _match_result_item(
         # 低置信标记**由阈值现算**（阈值从 `matcher.LOW_CONFIDENCE_THRESHOLD` 取），
         # 不读 `guard_note` 的字符串——那是给人看的痕迹，不是数据。
         "low_confidence": confidence < float(matcher.LOW_CONFIDENCE_THRESHOLD),
+        # 17 期 T291：人工改判标识（`overridden_at` 非空即有改判痕迹）。
+        "overridden": row.overridden_at is not None,
+        # 改判即视为护栏提示已处理（D5）——**存储值 `guard_note` 不动**（原码留库）
+        "guard_handled": row.overridden_at is not None,
         "created_at": row.created_at,
     }
 

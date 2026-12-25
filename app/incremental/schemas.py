@@ -777,6 +777,10 @@ class MatchEntityOut(BaseModel):
     graph_path: list[int] | None = None
     guard_note: str | None = None
     low_confidence: bool = False
+    # 17 期 T291：人工改判标识（`overridden_at` 非空即有改判痕迹）。
+    # 前端据此显示【撤销改判】并收起护栏 Tag；`guard_note` 原码仍留库（R19）。
+    overridden: bool = False
+    guard_handled: bool = False
     created_at: datetime
 
 
