@@ -3,7 +3,7 @@
 覆盖：
 
 - **AC-478**：默认只列**实体丢弃**（真失败，13 条）；候选剔除（122 次）折叠成一条汇总；
-- **AC-465**：丢弃码显示**中文**，悬浮可见**原码**；
+- **AC-465**：丢弃码显示**中文**，悬浮可见**中文说明**（17 期 T293 / 17-9 起**不露原码**）；
 - **AC-466**：「判定结果」列显示可读实体名（查不到显示「—」）；
 - **AC-467**：分页，每页 20 条（25 条 → 2 页）；
 - **AC-468**：「原因」列单行省略、悬浮看全文、表格宽度不被撑开；
@@ -333,11 +333,15 @@ def test_t279_ac_465_ac_466_chinese_code_and_target_name(
     expect(code_0).to_contain_text("目标不在候选清单")
     expect(code_0).not_to_contain_text("MATCH_")
     code_0.hover()
+    # 17 期 T293 / 17-9：Tooltip 只显中文说明，**不露原码**（原码留库）
     expect(
         wide_admin_page.locator(".ant-tooltip:visible").filter(
-            has_text="MATCH_TARGET_OUT_OF_CANDIDATES"
+            has_text="候选清单以外"
         )
     ).to_have_count(1)
+    expect(
+        wide_admin_page.locator(".ant-tooltip:visible").filter(has_text="MATCH_")
+    ).to_have_count(0)
     # 悬浮层截图用当前视口（整页截图会触发滚动，tooltip 会被收起）
     shot(wide_admin_page, "ac-465-code-tooltip", full_page=False)
 
@@ -346,9 +350,12 @@ def test_t279_ac_465_ac_466_chinese_code_and_target_name(
     code_1.hover()
     expect(
         wide_admin_page.locator(".ant-tooltip:visible").filter(
-            has_text="MATCH_NO_REASON"
+            has_text="没有给出判定理由"
         )
     ).to_have_count(1)
+    expect(
+        wide_admin_page.locator(".ant-tooltip:visible").filter(has_text="MATCH_")
+    ).to_have_count(0)
     expect(wide_admin_page.get_by_test_id("match-discarded-code-2")).to_contain_text(
         "判定自相矛盾"
     )
@@ -368,7 +375,7 @@ def test_t279_ac_465_ac_466_chinese_code_and_target_name(
         "本轮丢弃 3 条"
     )
     shot(wide_admin_page, "ac-466-target-name")
-    print("[断言] AC-465 / AC-466：中文码 + 悬浮原码；判定结果显示实体名 / 「—」")
+    print("[断言] AC-465 / AC-466：中文码 + 悬浮中文说明（不露原码）；判定结果显示实体名 / 「—」")
 
 
 # ---------------------------------------------------------------- AC-468
@@ -469,3 +476,234 @@ def test_t279_ac_476_truncated_hint_matches_table_rows(
     expect(table.locator("tbody tr.ant-table-row")).to_have_count(20)
     shot(wide_admin_page, "ac-476-truncated")
     print("[断言] AC-476：提示条写「本轮丢弃 268 条（仅展示前 200 条）」，表格共 200 条（10 页）")
+
+
+# ---------------------------------------------------------------- AC-498（17 期 T293）
+
+
+@pytest.mark.task("T293")
+def test_t293_ac_498_zero_discard_explains_normal_filter_ui(
+    wide_admin_page: Page, api, make_user, shot
+) -> None:
+    """AC-498：**零判定失败 + 有正常过滤**时，界面把「正常过滤」与口径讲清楚。
+
+    对应用户问题 4.1：空表 + 下方「本轮过滤候选 250 次」→ 用户以为自相矛盾。
+    """
+    ctx = _prepare_project(api, make_user, prefix="t293-empty-discard")
+    function_id = int(ctx["function"]["id"])
+    filtered_items = [_filtered_item(i, function_id) for i in range(13)]
+    _seed_stats(
+        ctx["analysis_id"],
+        {
+            "match_discarded": [],
+            "match_discarded_count": 0,
+            "match_discarded_truncated": False,
+            "match_filtered": filtered_items,
+            "match_filtered_count": len(filtered_items),
+            "match_filtered_truncated": False,
+        },
+    )
+    print(
+        f"[造数登记] 项目 id={ctx['project']['id']} · 分析 id={ctx['analysis_id']}"
+        " · 0 条判定失败 + 13 条候选剔除 —— 这几条是我造的，请勿同时操作"
+    )
+
+    _open_discarded_tab(wide_admin_page, ctx["project"]["name"])
+
+    summary = wide_admin_page.get_by_test_id("match-discarded-summary")
+    expect(summary).to_contain_text("本轮丢弃 0 条（本轮无判定失败）")
+    expect(summary).to_contain_text("本轮过滤候选 13 次（正常过滤")
+    expect(summary).to_contain_text("实体数 × 每实体被剔候选数")
+    # 空态文案：区分「无判定失败」与「过滤候选已折叠」
+    table = wide_admin_page.get_by_test_id("match-discarded-table")
+    expect(table).to_contain_text("本轮没有判定失败的条目")
+    expect(table).to_contain_text("本轮过滤候选 13 次属正常过滤，已折叠在下方")
+    # 折叠条说明（子串兼容既有 T279 断言）
+    expect(
+        wide_admin_page.get_by_test_id("match-discarded-filtered-summary")
+    ).to_contain_text("本轮过滤候选 13 次（正常过滤，不影响结论）")
+    shot(wide_admin_page, "ac-498-zero-discard")
+    print("[断言] AC-498：0 条判定失败 → 解释句含「正常过滤」+ M = 实体数 × 每实体被剔候选数 + 空态区分")
+
+
+@pytest.mark.task("T293")
+def test_t293_ac_498_zero_filtered_hides_filter_sentence_ui(
+    wide_admin_page: Page, api, make_user, shot
+) -> None:
+    """AC-498 边界：`filteredCount === 0` 时**不显示**「过滤候选 0 次」第二句。"""
+    ctx = _prepare_project(api, make_user, prefix="t293-zero-filtered")
+    function_id = int(ctx["function"]["id"])
+    items = [_entity_item(i, function_id=function_id) for i in range(2)]
+    _seed_stats(
+        ctx["analysis_id"],
+        {
+            "match_discarded": items,
+            "match_discarded_count": len(items),
+            "match_discarded_truncated": False,
+        },
+    )
+    print(
+        f"[造数登记] 项目 id={ctx['project']['id']} · 分析 id={ctx['analysis_id']}"
+        " · 2 条判定失败 + 0 条候选剔除 —— 这几条是我造的，请勿同时操作"
+    )
+
+    _open_discarded_tab(wide_admin_page, ctx["project"]["name"])
+
+    summary = wide_admin_page.get_by_test_id("match-discarded-summary")
+    expect(summary).to_contain_text("本轮丢弃 2 条（判定失败，详见下表）")
+    expect(summary).not_to_contain_text("本轮过滤候选")
+    expect(summary).not_to_contain_text("每实体被剔候选数")
+    expect(summary).not_to_contain_text("本轮无判定失败")
+    # 无过滤 → 无折叠条
+    expect(
+        wide_admin_page.get_by_test_id("match-discarded-filtered-summary")
+    ).to_have_count(0)
+    shot(wide_admin_page, "ac-498-zero-filtered")
+    print("[断言] AC-498 边界：filteredCount=0 不显示过滤解释句、无折叠条")
+
+
+@pytest.mark.task("T293")
+def test_t293_ac_498_empty_and_zero_filtered_text_ui(
+    wide_admin_page: Page, api, make_user, shot
+) -> None:
+    """AC-498 空态（无判定失败且无过滤）：不挂「已折叠」尾巴。"""
+    ctx = _prepare_project(api, make_user, prefix="t293-empty-all")
+    _seed_stats(
+        ctx["analysis_id"],
+        {
+            "match_discarded": [],
+            "match_discarded_count": 0,
+            "match_discarded_truncated": False,
+        },
+    )
+    print(
+        f"[造数登记] 项目 id={ctx['project']['id']} · 分析 id={ctx['analysis_id']}"
+        " · 0 条丢弃 + 0 条过滤 —— 这几条是我造的，请勿同时操作"
+    )
+
+    _open_discarded_tab(wide_admin_page, ctx["project"]["name"])
+    # 空态下断言的文案在 loading 期间就已成立 —— 等表格 loading 收起再断言/截图
+    wide_admin_page.wait_for_timeout(200)
+    expect(
+        wide_admin_page.locator(
+            "[data-testid='match-discarded-panel'] .ant-spin-spinning"
+        )
+    ).to_have_count(0, timeout=30_000)
+
+    summary = wide_admin_page.get_by_test_id("match-discarded-summary")
+    expect(summary).to_contain_text("本轮丢弃 0 条（本轮无判定失败）")
+    expect(summary).not_to_contain_text("本轮过滤候选")
+    table = wide_admin_page.get_by_test_id("match-discarded-table")
+    expect(table).to_contain_text("本轮没有判定失败的条目")
+    expect(table).not_to_contain_text("已折叠在下方")
+    shot(wide_admin_page, "ac-498-empty-all")
+    print("[断言] AC-498 空态：无判定失败且无过滤 → 空态文案不带折叠尾巴")
+
+
+# ---------------------------------------------------------------- AC-499（17 期 T293）
+
+
+@pytest.mark.parametrize("viewport_width", [1680, 1280, 1024])
+@pytest.mark.task("T293")
+def test_t293_ac_499_target_name_column_no_overlap_ui(
+    browser,
+    base_url: str,
+    admin_storage_state: dict,
+    api,
+    make_user,
+    shot,
+    viewport_width: int,
+) -> None:
+    """AC-499：目标名列**显式 width** + 窄视口下两列文字**不重叠**（视口参数化）。
+
+    旧实现：目标名列不设 width + 单元格 `inline-block maxWidth:220` →
+    窄视口下列宽 < 220 但内容仍按 220 渲染 → 压到「判定结果」列上。
+    """
+    ctx = _prepare_project(api, make_user, prefix=f"t293-colw-{viewport_width}")
+    function_id = int(ctx["function"]["id"])
+    long_name = "超长的需求侧实体名称用于验证目标名列省略与不重叠行为"
+    items = [
+        {
+            "code": "MATCH_TARGET_OUT_OF_CANDIDATES",
+            "entity_type": "function",
+            "entity_name": long_name,
+            "target_type": "function",
+            "target_id": function_id,
+            "reason": "匹配到的基线不在本轮候选清单内",
+        },
+        _entity_item(1, function_id=function_id),
+    ]
+    _seed_stats(
+        ctx["analysis_id"],
+        {
+            "match_discarded": items,
+            "match_discarded_count": len(items),
+            "match_discarded_truncated": False,
+        },
+    )
+    print(
+        f"[造数登记] 项目 id={ctx['project']['id']} · 分析 id={ctx['analysis_id']}"
+        f" · 视口宽 {viewport_width} —— 这几条是我造的，请勿同时操作"
+    )
+
+    context = browser.new_context(
+        base_url=base_url,
+        storage_state=admin_storage_state,
+        viewport={"width": viewport_width, "height": 950},
+    )
+    page = context.new_page()
+    page.goto("/projects")
+    try:
+        _open_discarded_tab(page, ctx["project"]["name"])
+
+        table = page.get_by_test_id("match-discarded-table")
+        headers = table.locator("thead th")
+        # 列序：丢弃原因(0) / 目标名(1) / 判定结果(2) / 原因(3)
+        target_header = headers.nth(1)
+        expect(target_header).to_contain_text("目标名")
+        header_box = target_header.bounding_box()
+        assert header_box is not None, "目标名列表头应可见"
+
+        # ① 目标名列**显式 width** → 列宽受控（去掉 width 它会吸收剩余宽度 → 远超 300，M16 红）
+        assert 200 <= header_box["width"] <= 300, (
+            f"视口 {viewport_width}：目标名列宽应受控在 ~240（实测 {header_box['width']:.0f}px）"
+        )
+        col_width = (
+            table.locator("colgroup col").nth(1).evaluate("el => el.style.width")
+        )
+        assert col_width == "240px", (
+            f"目标名列 col 显式 width 应为 240px，实测 {col_width!r}"
+        )
+
+        # ② 两列文字不重叠（几何断言：目标名单元格右边界 ≤ 判定结果单元格左边界）
+        rows = table.locator("tbody tr.ant-table-row")
+        name_cell = rows.nth(0).locator("td").nth(1)
+        result_cell = rows.nth(0).locator("td").nth(2)
+        name_box = name_cell.bounding_box()
+        result_box = result_cell.bounding_box()
+        assert name_box is not None and result_box is not None
+        assert name_box["x"] + name_box["width"] <= result_box["x"] + 1, (
+            f"视口 {viewport_width}：目标名单元格压到判定结果列：{name_box} vs {result_box}"
+        )
+
+        # ③ 超长目标名在**自己单元格内**省略（不溢出到下一列）
+        name_text = page.get_by_test_id("match-discarded-name-0")
+        expect(name_text).to_be_visible()
+        metrics = name_text.evaluate(
+            "el => ({scrollWidth: el.scrollWidth, clientWidth: el.clientWidth, "
+            "right: el.getBoundingClientRect().right})"
+        )
+        assert metrics["scrollWidth"] > metrics["clientWidth"], (
+            f"视口 {viewport_width}：超长目标名应被截断（{metrics}）"
+        )
+        assert metrics["right"] <= result_box["x"] + 1, (
+            f"视口 {viewport_width}：目标名文本溢出到判定结果列（right={metrics['right']:.0f} > {result_box['x']:.0f}）"
+        )
+        print(
+            f"[测量] 视口 {viewport_width}：目标名列宽={header_box['width']:.0f}px · "
+            f"目标名 cell 右={name_box['x'] + name_box['width']:.0f} · "
+            f"判定结果 cell 左={result_box['x']:.0f}"
+        )
+        shot(page, f"ac-499-w{viewport_width}")
+    finally:
+        context.close()

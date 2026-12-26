@@ -47,13 +47,40 @@ interface MatchDiscardedStats {
 const PAGE_SIZE = 20
 /** 后端明细封顶值（`matcher.MAX_DISCARDED_DETAILS`）。 */
 const DETAIL_CAP = 200
+/** 「丢弃原因」列固定宽。 */
+const CODE_COLUMN_WIDTH = 220
+/** 「判定结果」列固定宽。 */
+const TARGET_RESULT_COLUMN_WIDTH = 200
 /** 「原因」列固定宽（AC-468：单行省略，不把表格撑开）。 */
 const REASON_COLUMN_WIDTH = 320
+/**
+ * 「目标名」列**显式宽**（17 期 T293 · AC-499）。
+ *
+ * 旧实现不设 width（留给它吸收剩余宽度）+ 单元格 `inline-block maxWidth:220`
+ * → 窄视口下实际列宽 < 220，但 `inline-block` 仍按 220 渲染 → **压到「判定结果」列上**。
+ * 现在列宽固定 240、单元格按列宽做 `block + ellipsis`，两列不再重叠。
+ */
+const TARGET_NAME_COLUMN_WIDTH = 240
+/**
+ * 表格总宽（= 四列显式宽之和）。
+ *
+ * **必须配 `maxWidth` + `overflowX:auto` 一起用**（17 期 T293 · AC-499 实测）：
+ * 四列都显式设宽后，若表格仍按 `width:100%` 铺满宽屏容器，多出来的宽度会**按比例
+ * 摊给每一列**（实测 1680 视口下「原因」列从 320 涨到 396 → 既有 AC-468 断言红）。
+ * 给表格 `maxWidth` = 总宽 + `overflowX:auto`：宽屏保持各列恰好固定宽，窄屏在
+ * 表格自身内部横向滚动（不把右卡片撑宽、不撑破页面、两列不重叠）。
+ */
+const DISCARDED_TABLE_MAX_WIDTH =
+  CODE_COLUMN_WIDTH +
+  TARGET_NAME_COLUMN_WIDTH +
+  TARGET_RESULT_COLUMN_WIDTH +
+  REASON_COLUMN_WIDTH
 
 /**
  * 丢弃码 → 中文（16 期 T279 · AC-465）。
  *
- * 原码不丢：悬浮 Tooltip 里可见。未知码**原样显示**（不吞信息）。
+ * 原码不丢：留库不动；**界面只显示中文**（17 期 T293 · 17-9 / R19）——
+ * 未知码给中文兜底，不把 `MATCH_*` 内部码直接摆上界面。
  */
 const CODE_LABELS: Record<string, string> = {
   MATCH_TARGET_OUT_OF_CANDIDATES: '目标不在候选清单',
@@ -65,6 +92,27 @@ const CODE_LABELS: Record<string, string> = {
   MATCH_CANDIDATE_ENTRY: '入口/页面类候选降权',
 }
 
+/**
+ * 丢弃码 → Tooltip 中文说明（17 期 T293 · 17-9）。
+ *
+ * **不挂原码**：旧实现 Tooltip 直接 `title={value}`（显示 `MATCH_*`）。
+ */
+const CODE_TOOLTIPS: Record<string, string> = {
+  MATCH_TARGET_OUT_OF_CANDIDATES:
+    '模型指到了本轮候选清单以外的基线实体，已丢弃（建议人工核对指向）',
+  MATCH_CONTRADICTORY: '模型给出的类别与目标自相矛盾，已丢弃',
+  MATCH_NO_REASON: '模型没有给出判定理由，已丢弃',
+  MATCH_LOW_CONFIDENCE: '置信度低于阈值，已丢弃（交人工确认）',
+  MATCH_BAD_OUTPUT: '模型输出结构不合法，已丢弃',
+  MATCH_CANDIDATE_OPS_SIDE:
+    '候选命中运维侧词（同名不同域），属正常过滤，不影响结论',
+  MATCH_CANDIDATE_ENTRY: '入口 / 页面类候选降权，属正常过滤，不影响结论',
+}
+
+/** 未知丢弃码的中文兜底（R19：不把原码摆上界面）。 */
+const UNKNOWN_CODE_LABEL = '其他原因（未识别）'
+const UNKNOWN_CODE_TOOLTIP = '未识别的内部原因码，原码已保留在分析记录中'
+
 /** 目标类型 → 中文（「判定结果」列）。 */
 const TARGET_TYPE_LABELS: Record<string, string> = {
   function: '功能',
@@ -72,7 +120,11 @@ const TARGET_TYPE_LABELS: Record<string, string> = {
 }
 
 function codeLabel(code: string): string {
-  return CODE_LABELS[code] ?? code
+  return CODE_LABELS[code] ?? UNKNOWN_CODE_LABEL
+}
+
+function codeTooltip(code: string): string {
+  return CODE_TOOLTIPS[code] ?? UNKNOWN_CODE_TOOLTIP
 }
 
 /**
@@ -92,10 +144,10 @@ function buildColumns(tidPrefix: string): ColumnsType<MatchDiscardedItem> {
     {
       title: '丢弃原因',
       dataIndex: 'code',
-      width: 220,
+      width: CODE_COLUMN_WIDTH,
       render: (value: string, _row, index) => (
-        // 中文 + 悬浮看原码（AC-465）
-        <Tooltip title={value}>
+        // 中文 + 悬浮中文说明（17 期 T293 / 17-9：不挂原码）
+        <Tooltip title={codeTooltip(value)}>
           <Tag color="volcano" data-testid={`${tidPrefix}-code-${index}`}>
             {codeLabel(value)}
           </Tag>
@@ -103,21 +155,31 @@ function buildColumns(tidPrefix: string): ColumnsType<MatchDiscardedItem> {
       ),
     },
     {
-      // 不设 width：tableLayout=fixed 下由这一列吸收剩余宽度，其余列宽保持稳定
+      // 17 期 T293 · AC-499：**显式 width** + 单元格按列宽做 block 省略
+      // （去掉旧实现的 inline-block + maxWidth:220 冲突）
       title: '目标名',
       dataIndex: 'entity_name',
-      render: (value: string) => (
+      width: TARGET_NAME_COLUMN_WIDTH,
+      render: (value: string, _row, index) => (
         <Tooltip title={value}>
-          <Typography.Text ellipsis style={{ maxWidth: 220, display: 'inline-block' }}>
+          <span
+            data-testid={`${tidPrefix}-name-${index}`}
+            style={{
+              display: 'block',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+          >
             {value}
-          </Typography.Text>
+          </span>
         </Tooltip>
       ),
     },
     {
       title: '判定结果',
       key: 'target',
-      width: 200,
+      width: TARGET_RESULT_COLUMN_WIDTH,
       render: (_: unknown, row) => (
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
           {targetLabel(row)}
@@ -159,10 +221,18 @@ function buildColumns(tidPrefix: string): ColumnsType<MatchDiscardedItem> {
  * **16 期 T279 的四件事**：
  * - **两类分离**（AC-478）：默认只列**实体丢弃**（真失败）；候选剔除（正常过滤）
  *   折叠成一条汇总「本轮过滤候选 N 次」；
- * - **丢弃码中文化**（AC-465）：中文 + 悬浮看原码；
+ * - **丢弃码中文化**（AC-465）：中文 + 悬浮中文说明（17-9 起不露原码）；
  * - **判定结果可读**（AC-466）：读侧补的实体名，查不到显示「—」；
  * - **分页 + 原因列单行省略**（AC-467 / AC-468 / AC-476）：每页 20 条，
  *   截断时提示条写「仅展示前 200 条」（与表格总条数一致）。
+ *
+ * **17 期 T293（17-17）**：
+ * - **文案解释**（AC-498）：顶部 Alert 补「本轮无判定失败 / 判定失败」+
+ *   「正常过滤」口径句（`filteredCount === 0` 时不显示过滤句）；空态文案区分
+ *   「无判定失败」与「过滤候选已折叠」；
+ * - **列宽**（AC-499）：「目标名」列显式 240 + 单元格 block 省略，窄视口不与
+ *   「判定结果」列重叠；
+ * - **17-9**：丢弃码 Tooltip 改挂中文说明（不露原码，原码留库）。
  */
 export default function MatchDiscardedPanel({ projectId, analysisId }: Props) {
   const [stats, setStats] = useState<MatchDiscardedStats | null>(null)
@@ -207,6 +277,22 @@ export default function MatchDiscardedPanel({ projectId, analysisId }: Props) {
   const columns = buildColumns('match-discarded')
   const filteredColumns = buildColumns('match-filtered')
 
+  // ---- 17 期 T293 · AC-498：解释「丢弃」与「正常过滤」不是同一回事 ----
+  // 旧文案只写数字：表格空 + 下方折叠写「本轮过滤候选 250 次」→ 用户以为
+  // 「明明有数据怎么说没丢弃」。口径说明必须常驻。
+  // **边界**：`filteredCount === 0` 时不渲染第二句（「0 次 = …」读起来怪）。
+  const summaryMessage = `本轮丢弃 ${count} 条${
+    truncated ? `（仅展示前 ${DETAIL_CAP} 条）` : ''
+  }${count === 0 ? '（本轮无判定失败）' : '（判定失败，详见下表）'}`
+  const filteredExplain =
+    filteredCount > 0
+      ? `本轮过滤候选 ${filteredCount} 次（正常过滤：候选未进入给模型看的清单，不影响结论；${filteredCount} = 实体数 × 每实体被剔候选数）`
+      : null
+  const emptyText =
+    filteredCount > 0
+      ? `本轮没有判定失败的条目（本轮过滤候选 ${filteredCount} 次属正常过滤，已折叠在下方）`
+      : '本轮没有判定失败的条目'
+
   return (
     <div data-testid="match-discarded-panel">
       <Space direction="vertical" size={8} style={{ width: '100%' }}>
@@ -217,9 +303,8 @@ export default function MatchDiscardedPanel({ projectId, analysisId }: Props) {
             type="info"
             showIcon
             data-testid="match-discarded-summary"
-            message={`本轮丢弃 ${count} 条${
-              truncated ? `（仅展示前 ${DETAIL_CAP} 条）` : ''
-            }`}
+            message={summaryMessage}
+            description={filteredExplain}
           />
         )}
         <Table<MatchDiscardedItem>
@@ -229,8 +314,12 @@ export default function MatchDiscardedPanel({ projectId, analysisId }: Props) {
           loading={loading}
           pagination={pagination}
           tableLayout="fixed"
+          style={{
+            maxWidth: DISCARDED_TABLE_MAX_WIDTH,
+            overflowX: 'auto',
+          }}
           size="small"
-          locale={{ emptyText: '本轮没有被丢弃的条目' }}
+          locale={{ emptyText }}
           data-testid="match-discarded-table"
         />
         {filteredCount > 0 ? (
@@ -241,7 +330,7 @@ export default function MatchDiscardedPanel({ projectId, analysisId }: Props) {
                 key: 'filtered',
                 label: (
                   <span data-testid="match-discarded-filtered-summary">
-                    本轮过滤候选 {filteredCount} 次
+                    本轮过滤候选 {filteredCount} 次（正常过滤，不影响结论）
                     {filteredTruncated ? `（仅展示前 ${DETAIL_CAP} 条）` : ''}
                   </span>
                 ),
@@ -252,6 +341,10 @@ export default function MatchDiscardedPanel({ projectId, analysisId }: Props) {
                     dataSource={filteredItems}
                     pagination={pagination}
                     tableLayout="fixed"
+                    style={{
+                      maxWidth: DISCARDED_TABLE_MAX_WIDTH,
+                      overflowX: 'auto',
+                    }}
                     size="small"
                     locale={{ emptyText: '本轮没有被过滤的候选' }}
                     data-testid="match-filtered-table"
