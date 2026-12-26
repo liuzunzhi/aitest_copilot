@@ -272,10 +272,49 @@ export function guardNoteSource(
 }
 
 /**
+ * 来源列 Tag 文案（17 期 T292 · D8 ③ / 17-8）。
+ *
+ * **护栏提示「建议人工确认」与低置信「置信度偏低」必须区分**：
+ * 前者是「实体含规则类信号」，后者是「模型自己没把握」——成因不同，
+ * 合并会丢信息。
+ *
+ * `handled`：人工改判后护栏提示**已处理** → Tag 换成「已人工改判」
+ * （原 `guard_note` 原码**留库不动**，只是不再上界面）。
+ */
+export const MATCH_GUARD_TAG: Record<
+  MatchGuardSource | 'handled',
+  { label: string; color: string }
+> = {
+  forced: { label: '护栏改判', color: 'purple' },
+  hint: { label: '建议人工确认', color: 'orange' },
+  lowconf: { label: '置信度偏低', color: 'warning' },
+  none: { label: '模型判定', color: 'default' },
+  handled: { label: '已人工改判', color: 'blue' },
+}
+
+/** 未知留痕码的**中文兜底**（17-8：不把原码直接摆上界面）。 */
+export const MATCH_GUARD_UNKNOWN_LABEL = '系统提示留痕'
+
+/**
+ * Tooltip 用的纯中文说明（17 期 T292 · 17-8）。
+ *
+ * **不露原码**：把 `guard_note` 逐条翻成 `MATCH_GUARD_NOTE_LABEL`，
+ * 多条用「；」拼接；无留痕返回 `undefined`（不挂 Tooltip）。
+ * 原码仍留库，排障查详情抽屉 / 数据库。
+ */
+export function guardNoteTooltip(
+  note: string | null | undefined,
+): string | undefined {
+  const labels = splitGuardNotes(note).map((item) => item.label)
+  return labels.length ? labels.join('；') : undefined
+}
+
+/**
  * 把 `guard_note` 拆成逐条留痕。
  *
- * **原样保留未知码**：将来后端加新码时，前端显示裸码也比「什么都不显示」好
- * ——静默丢弃留痕等于把「为什么被改判」的证据抹掉。
+ * **未知码给中文兜底、不显示裸码**（17 期 T292 · R19）：留痕条目不丢
+ * （仍占一条），只是展示文案不把 `MATCH_*` 之类的内部码摆上界面；
+ * 排障仍可用 `code` 定位（`match-trace-guard-{code}` testid 不变）。
  */
 export function splitGuardNotes(
   note: string | null | undefined,
@@ -285,7 +324,10 @@ export function splitGuardNotes(
     .split(';')
     .map((item) => item.trim())
     .filter(Boolean)
-    .map((code) => ({ code, label: MATCH_GUARD_NOTE_LABEL[code] ?? code }))
+    .map((code) => ({
+      code,
+      label: MATCH_GUARD_NOTE_LABEL[code] ?? MATCH_GUARD_UNKNOWN_LABEL,
+    }))
 }
 
 /**
@@ -531,8 +573,9 @@ export function toAggregateTableRow(row: MatchAggregateRow): MatchTableRow {
     graph_path: row.graph_path,
     guard_note: row.guard_note,
     low_confidence: row.low_confidence,
-    // 17 期 T291：累加接口（`MatchAggregateRowOut`）**暂不下发**改判标识 →
-    // 累加视图恒为 false（T292 若要在累加视图做改判，需先给聚合接口补字段）
+    // 17 期 T292：**已知限制**——累加接口（`MatchAggregateRowOut`）不下发改判标识，
+    // 累加视图恒为 false；**改判只在批次视图可用**（另登 18 期评估：需给聚合
+    // 接口补字段 + 契约 37→38，且聚合行改判语义有歧义）。
     overridden: false,
     guard_handled: false,
     created_at: latest?.created_at ?? '',

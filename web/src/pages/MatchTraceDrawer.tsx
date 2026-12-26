@@ -577,14 +577,6 @@ export default function MatchTraceDrawer({
                   >
                     <Tag color="purple">留痕</Tag>
                     {note.label}
-                    {note.label === note.code ? null : (
-                      <Typography.Text
-                        type="secondary"
-                        style={{ marginLeft: 6, fontSize: 12 }}
-                      >
-                        {`（${note.code}）`}
-                      </Typography.Text>
-                    )}
                   </Typography.Paragraph>
                 ))
               ) : (

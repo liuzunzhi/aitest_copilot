@@ -3,6 +3,8 @@ import {
   Alert,
   Button,
   Card,
+  Input,
+  Modal,
   Progress,
   Segmented,
   Select,
@@ -19,16 +21,21 @@ import {
   applyMatchResults,
   createMatchAnalysis,
   fetchAnalyzedChapters,
+  fetchBaselineRevision,
   fetchMatchAggregate,
   fetchMatchBatches,
   fetchMatchResults,
   fetchScopeProgress,
   fetchScopeTree,
   listAppliedLabels,
+  listBaselineFeaturePoints,
+  listBaselineFunctions,
   listBaselineRevisions,
   listChapters,
   listDocuments,
+  overrideMatchResult,
   revokeMatchResult,
+  revertMatchOverride,
   runScopeMatch,
 } from '../api'
 import type {
@@ -130,6 +137,81 @@ function resolvePollTimeout(): number {
   return parsed
 }
 
+/** 改判弹窗下拉的一个选项（基线功能 / 功能点）。 */
+interface OverrideOption {
+  key: string
+  targetType: 'function' | 'feature_point'
+  targetId: number
+  label: string
+}
+
+/**
+ * 取改判目标下拉（17 期 T292 · D10 前端过滤）。
+ *
+ * **第一优先**：`fetchBaselineRevision(projectId, baseline_revision_id)` 的
+ * 冻结 `structure` —— 只列**本项目 + 本版本**的基线实体（D10 前端过滤）。
+ * **降级**：存量 revision 没冻结结构（`structure` 为空）→ 列出本项目
+ * active 功能 + 功能点（与后端 D10 的降级口径一致）；后端仍会 400 兜底。
+ */
+async function loadOverrideOptions(
+  projectId: number,
+  revisionId: number | null,
+): Promise<{ options: OverrideOption[]; frozen: boolean }> {
+  const options: OverrideOption[] = []
+  if (revisionId != null) {
+    try {
+      const revision = await fetchBaselineRevision(projectId, revisionId)
+      if (revision.structure?.length) {
+        for (const module of revision.structure) {
+          for (const fn of module.functions) {
+            options.push({
+              key: `function:${fn.id}`,
+              targetType: 'function',
+              targetId: fn.id,
+              label: `功能 · ${module.name} / ${fn.name}`,
+            })
+            for (const point of fn.feature_points) {
+              options.push({
+                key: `feature_point:${point.id}`,
+                targetType: 'feature_point',
+                targetId: point.id,
+                label: `功能点 · ${module.name} / ${fn.name} / ${point.name}`,
+              })
+            }
+          }
+        }
+      }
+    } catch {
+      // 冻结结构取不到 → 走下面的降级分支
+    }
+  }
+  if (options.length) return { options, frozen: true }
+
+  const page = await listBaselineFunctions(projectId, { page_size: 200 })
+  const pointLists = await Promise.all(
+    page.items.map((fn) =>
+      listBaselineFeaturePoints(projectId, fn.id).catch(() => []),
+    ),
+  )
+  page.items.forEach((fn, index) => {
+    options.push({
+      key: `function:${fn.id}`,
+      targetType: 'function',
+      targetId: fn.id,
+      label: `功能 · ${fn.module_name} / ${fn.name}`,
+    })
+    for (const point of pointLists[index]) {
+      options.push({
+        key: `feature_point:${point.id}`,
+        targetType: 'feature_point',
+        targetId: point.id,
+        label: `功能点 · ${fn.module_name} / ${fn.name} / ${point.name}`,
+      })
+    }
+  })
+  return { options, frozen: false }
+}
+
 /**
  * 新链路页面骨架：顶部按钮链 + 左树 + 右主表（15 期 T239）。
  *
@@ -228,6 +310,23 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
    * 归一化后的形状，两者字段兼容（`MatchTableRow` 是 `MatchEntity` 的超集）。
    */
   const [traceRow, setTraceRow] = useState<MatchTableRow | null>(null)
+  // ---- 17 期 T292 · 人工改判弹窗（D11：勾选态由本面板管理）----
+  /** 改判弹窗当前操作的行（`null` = 弹窗关闭）。 */
+  const [overrideRow, setOverrideRow] = useState<MatchTableRow | null>(null)
+  /** 改判目标下拉（只列本项目 / 本版本；见 `loadOverrideOptions`）。 */
+  const [overrideOptions, setOverrideOptions] = useState<OverrideOption[]>([])
+  /** 下拉数据源是否是**冻结结构**（`false` = 走了本项目降级分支）。 */
+  const [overrideFrozen, setOverrideFrozen] = useState(true)
+  const [overrideOptionsLoading, setOverrideOptionsLoading] = useState(false)
+  /** 选中的目标（`targetType:targetId`）。 */
+  const [overrideTargetKey, setOverrideTargetKey] = useState<string | null>(null)
+  const [overrideNote, setOverrideNote] = useState('')
+  const [overrideSubmitting, setOverrideSubmitting] = useState(false)
+  /**
+   * 改判前该行的勾选态（17 期 T292 · D11）：撤销改判时**恢复原勾选态**。
+   * **仅内存**——后端只返回结果、不持久化勾选态；刷新页面后清空属正常。
+   */
+  const selectionBeforeOverrideRef = useRef<Map<number, boolean>>(new Map())
   /** 运行留痕抽屉是否打开（查 `llm_run_logs`——模型调用留痕）。 */
   const [runLogOpen, setRunLogOpen] = useState(false)
   /** 最近一次进度快照（`null` = 还没开始轮询）。 */
@@ -1046,6 +1145,133 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
     [loadAnalysis, loadAppliedLabels, message, modal, projectId],
   )
 
+  /**
+   * 打开【改判】弹窗（17 期 T292 · AC-495 / D10 / D11）。
+   *
+   * 下拉数据源：锚定基线版本的冻结结构（只列本项目 / 本版本）；
+   * 无冻结结构时降级为本项目 active 实体（与后端口径一致）。
+   */
+  const openOverrideModal = useCallback(
+    async (row: MatchTableRow) => {
+      setOverrideRow(row)
+      setOverrideTargetKey(null)
+      setOverrideNote('')
+      setOverrideOptions([])
+      setOverrideFrozen(true)
+      setOverrideOptionsLoading(true)
+      try {
+        const { options, frozen } = await loadOverrideOptions(
+          projectId,
+          tree?.baseline_revision_id ?? null,
+        )
+        setOverrideOptions(options)
+        setOverrideFrozen(frozen)
+      } catch (error) {
+        message.error(errorMessage(error))
+      } finally {
+        setOverrideOptionsLoading(false)
+      }
+    },
+    [message, projectId, tree],
+  )
+
+  /** 提交改判：成功后**自动勾选该行**（D11）；并刷新主表与已评审展示。 */
+  const submitOverride = useCallback(async () => {
+    if (!overrideRow || !overrideTargetKey) return
+    const option = overrideOptions.find((item) => item.key === overrideTargetKey)
+    if (!option) return
+    // **改判前记录原勾选态**（D11：撤销改判时恢复）
+    selectionBeforeOverrideRef.current.set(
+      overrideRow.id,
+      selectedRowIds.includes(overrideRow.id),
+    )
+    setOverrideSubmitting(true)
+    try {
+      await overrideMatchResult(
+        projectId,
+        overrideRow.analysis_id,
+        overrideRow.id,
+        {
+          target_type: option.targetType,
+          target_id: option.targetId,
+          note: overrideNote.trim() ? overrideNote.trim() : null,
+        },
+      )
+      message.success('已改判')
+      // **D11**：改判成功 → 该行自动勾选（用户改判就是想固化到新目标）
+      setSelectedRowIds((prev) =>
+        prev.includes(overrideRow.id) ? prev : [...prev, overrideRow.id],
+      )
+      setOverrideRow(null)
+      // **刷新主表**：目标名 / `overridden` / `guard_handled` 都要立刻反映
+      await loadAnalysis(overrideRow.analysis_id)
+      await loadAppliedLabels(overrideRow.analysis_id)
+    } catch (error) {
+      message.error(errorMessage(error))
+    } finally {
+      setOverrideSubmitting(false)
+    }
+  }, [
+    loadAnalysis,
+    loadAppliedLabels,
+    message,
+    overrideNote,
+    overrideOptions,
+    overrideRow,
+    overrideTargetKey,
+    projectId,
+    selectedRowIds,
+  ])
+
+  /**
+   * 【撤销改判】恢复改判前的目标（17 期 T292 · AC-502 / D11）。
+   *
+   * **与【撤销】严格区分**：撤销改判只还原 `matched_target_*` + 清留痕，
+   * **不动已固化标签**；撤销 = 标签失效 + 行归档（不可逆）。
+   * 成功后按 `selectionBeforeOverrideRef` **恢复原勾选态**。
+   */
+  const confirmRevertOverride = useCallback(
+    (row: MatchTableRow) => {
+      modal.confirm({
+        title: `撤销对「${row.entity_name}」的改判？`,
+        content: (
+          <div data-testid="match-override-revert-confirm-body">
+            <p>撤销改判后：</p>
+            <ul>
+              <li>匹配到的基线**恢复为改判前的目标**；</li>
+              <li>
+                已固化的标签**不受影响**（不失效、不归档）——与【撤销】不同。
+              </li>
+            </ul>
+          </div>
+        ),
+        okText: '撤销改判',
+        cancelText: '取消',
+        onOk: async () => {
+          try {
+            await revertMatchOverride(projectId, row.analysis_id, row.id)
+            message.success('已撤销改判')
+            const wasSelected = selectionBeforeOverrideRef.current.get(row.id)
+            if (wasSelected !== undefined) {
+              setSelectedRowIds((prev) => {
+                const has = prev.includes(row.id)
+                if (wasSelected && !has) return [...prev, row.id]
+                if (!wasSelected && has) return prev.filter((id) => id !== row.id)
+                return prev
+              })
+              selectionBeforeOverrideRef.current.delete(row.id)
+            }
+            await loadAnalysis(row.analysis_id)
+          } catch (error) {
+            message.error(errorMessage(error))
+            throw error
+          }
+        },
+      })
+    },
+    [loadAnalysis, message, modal, projectId],
+  )
+
   function exportCsv() {
     if (!tree) return
     // **导出的是「当前视图」的行**：累加视图下导出的是聚合结果。
@@ -1373,6 +1599,20 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
                         />
                       </Space>
                     ) : null}
+                    {/*
+                      **累加视图已知限制**（17 期 T292）：聚合接口
+                      `MatchAggregateRowOut` 不下发改判标识（≠ 批次视图的
+                      `MatchEntityOut`），累加行上的改判标识恒为 false →
+                      **改判只在批次视图可用**（另登 18 期评估）。
+                    */}
+                    {viewMode === 'aggregate' ? (
+                      <Alert
+                        type="info"
+                        showIcon
+                        message="改判只在批次视图可用：累加视图是跨批次聚合，不支持改判 / 撤销改判"
+                        data-testid="match-aggregate-override-tip"
+                      />
+                    ) : null}
                     <MatchEntityTable
                       rows={tableRows}
                       loading={viewMode === 'aggregate' ? aggregateLoading : loading}
@@ -1381,6 +1621,8 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
                       onSelectedChange={setSelectedRowIds}
                       onOpenDetail={setTraceRow}
                       onRevoke={confirmRevoke}
+                      onOverride={(row) => void openOverrideModal(row)}
+                      onRevertOverride={confirmRevertOverride}
                       reviewedKeys={reviewedKeys}
                       readOnly={viewMode === 'aggregate'}
                       onGoToBatch={viewMode === 'aggregate' ? (id) => void goToBatch(id) : undefined}
@@ -1479,6 +1721,74 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
           />
         </Card>
       </Space>
+
+      {/* 17 期 T292 · 改判弹窗（AC-495 / D10 / D11） */}
+      <Modal
+        open={overrideRow !== null}
+        title={overrideRow ? `改判「${overrideRow.entity_name}」的目标` : '改判'}
+        okText="确认改判"
+        cancelText="取消"
+        confirmLoading={overrideSubmitting}
+        okButtonProps={{ disabled: !overrideTargetKey }}
+        onOk={() => void submitOverride()}
+        onCancel={() => setOverrideRow(null)}
+        destroyOnHidden
+      >
+        <div data-testid="match-override-modal-body">
+          <Space direction="vertical" size={12} style={{ width: '100%' }}>
+            <Typography.Text type="secondary">
+              {overrideFrozen
+                ? '只列出本次分析锚定基线版本（本项目）的基线实体'
+                : '该基线版本未冻结结构，已列出本项目全部基线实体'}
+            </Typography.Text>
+            {overrideRow ? (
+              <div>
+                <Typography.Text type="secondary">
+                  改判前匹配到的基线：
+                </Typography.Text>{' '}
+                <Typography.Text data-testid="match-override-current-target">
+                  {matchedTargetLabel(
+                    overrideRow.matched_target_type,
+                    overrideRow.matched_target_id,
+                    overrideRow.matched_target_name,
+                  )}
+                </Typography.Text>
+              </div>
+            ) : null}
+            <div data-testid="match-override-target-select">
+              <Select
+                showSearch
+                optionFilterProp="label"
+                style={{ width: '100%' }}
+                placeholder="选择改判到的基线功能 / 功能点"
+                loading={overrideOptionsLoading}
+                value={overrideTargetKey ?? undefined}
+                onChange={(value: string) => setOverrideTargetKey(value)}
+                options={overrideOptions.map((item) => ({
+                  value: item.key,
+                  label: item.label,
+                }))}
+                notFoundContent={
+                  overrideOptionsLoading
+                    ? '加载中…'
+                    : '本版本没有可选基线实体'
+                }
+              />
+            </div>
+            <Input.TextArea
+              data-testid="match-override-note"
+              placeholder="改判说明（可选，最多 500 字）"
+              maxLength={500}
+              rows={2}
+              value={overrideNote}
+              onChange={(event) => setOverrideNote(event.target.value)}
+            />
+            <Typography.Text type="secondary">
+              改判只改匹配结论的指向，不影响已固化标签；撤销改判可恢复原目标。
+            </Typography.Text>
+          </Space>
+        </div>
+      </Modal>
 
       {/*
         换行即重挂载：抽屉内部状态不跨行复用（也避免在 effect 里重置 state）。

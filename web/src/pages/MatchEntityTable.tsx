@@ -5,11 +5,13 @@ import type { TableRowSelection } from 'antd/es/table/interface'
 import {
   MATCH_CATEGORY_META,
   MATCH_ENTITY_TYPE_LABEL,
+  MATCH_GUARD_TAG,
   MATCH_IMPACT_META,
   MATCH_IMPACT_ORDER,
   batchTraceLabel,
   collapseReason,
   guardNoteSource,
+  guardNoteTooltip,
   matchedTargetLabel,
   reviewedTargetKey,
 } from './matchMeta'
@@ -39,6 +41,20 @@ interface Props {
    * 批次 → 没有「这一批的映射行」可撤（撤销的语义是「撤掉这一轮产出」）。
    */
   onRevoke?: (row: MatchTableRow) => void
+  /**
+   * 点【改判】→ 打开改判弹窗（17 期 T292 · AC-495）。
+   *
+   * **只在批次视图渲染**（`readOnly` 下不渲染）：累加视图跨批次无单一归属，
+   * 且聚合接口不下发改判标识——**改判只在批次视图可用**（已知限制，18 期评估）。
+   */
+  onOverride?: (row: MatchTableRow) => void
+  /**
+   * 点【撤销改判】→ 恢复改判前的目标（17 期 T292 · AC-502）。
+   *
+   * **仅 `row.overridden === true` 时渲染**，与【撤销】（结论作废 + 标签失效）
+   * 严格区分：撤销改判**不动已固化标签**。
+   */
+  onRevertOverride?: (row: MatchTableRow) => void
   /**
    * **已固化目标键集合**（15.6 期 T267 · AC-448）：
    * `reviewedTargetKey(target_type, target_id)` 的集合，来自本批
@@ -95,16 +111,18 @@ const SOURCE_BATCH_COLUMN_WIDTH = 100
 const SOURCE_VERSION_COLUMN_WIDTH = 90
 
 /**
- * 【操作】列宽（15.6 期 T266）。
+ * 【操作】列宽（15.6 期 T266 → 17 期 T292）。
  *
- * **从 90px 加宽到 150px**：操作列现在有**两个**按钮（【详情】【撤销】），
- * 90px 放不下 → 表头「操作」两字折成两行 / 按钮挤在一起（15 期 T239 实测
- * 踩过：操作列变宽会压折表头）。
+ * 15.6 期：两个按钮（【详情】【撤销】）→ 150px；
+ * **17 期 T292 加【改判】【撤销改判】** → 最多**四个**按钮同列：
+ * `详情`（约 52）+ `改判`（约 52）+ `撤销改判`（约 76）+ `撤销`（约 52）
+ * + 间距 4×3=12 + 单元格左右内边距 16 ≈ 260px。
  *
- * **150px 的算法**：两个 `size="small"` 按钮（各约 52px）+ 间距 8px +
- * 单元格左右内边距（各 8px）≈ 128px，留 20px 余量。
+ * **列宽必须放得下表头「操作」二字 + 一行按钮**：窄了表头会折成两行、
+ * 行高失控（15 期 T239 实测踩过）。**总宽同步进 `TABLE_TOTAL_WIDTH`**
+ * ——窄视口下由表格自身横向滚动吸收，不许撑破页面。
  */
-const ACTION_COLUMN_WIDTH = 150
+const ACTION_COLUMN_WIDTH = 260
 
 /**
  * 表格总宽（各列宽之和 + 行首复选框列）。
@@ -196,6 +214,8 @@ export default function MatchEntityTable({
   onSelectedChange,
   onOpenDetail,
   onRevoke,
+  onOverride,
+  onRevertOverride,
   reviewedKeys,
   readOnly = false,
   onGoToBatch,
@@ -323,33 +343,37 @@ export default function MatchEntityTable({
       title: '来源',
       key: 'source',
       width: 100,
-      // **四种来源要分开说**（15.5 hotfix）：
+      // **四种来源要分开说**（15.5 hotfix → 17 期 T292 · D8 ③ / 17-8）：
       // 留痕**不等于**改判——把「提示 / 低置信」也标成「护栏改判」，
       // 用户会以为模型判的结论被程序动过。
+      // **17 期 T292**：Tag 文案改中文语义（「建议人工确认」/「置信度偏低」），
+      // Tooltip 只挂中文说明（**不露原码**，原码仍留库）；
+      // 人工改判后（`guard_handled`）护栏提示已处理 → 显示「已人工改判」。
       render: (_: unknown, row) => {
+        if (row.guard_handled) {
+          return (
+            <Tooltip title="已人工改判：护栏提示已处理">
+              <Tag
+                color={MATCH_GUARD_TAG.handled.color}
+                data-testid={`match-entity-overridden-${row.id}`}
+              >
+                {MATCH_GUARD_TAG.handled.label}
+              </Tag>
+            </Tooltip>
+          )
+        }
         const source = guardNoteSource(row.guard_note)
-        if (source === 'forced') {
+        if (source === 'none') {
           return (
-            <Tooltip title={row.guard_note}>
-              <Tag color="purple">护栏改判</Tag>
-            </Tooltip>
+            <Tag color={MATCH_GUARD_TAG.none.color}>
+              {MATCH_GUARD_TAG.none.label}
+            </Tag>
           )
         }
-        if (source === 'hint') {
-          return (
-            <Tooltip title={row.guard_note}>
-              <Tag color="orange">护栏提示</Tag>
-            </Tooltip>
-          )
-        }
-        if (source === 'lowconf') {
-          return (
-            <Tooltip title={row.guard_note}>
-              <Tag color="warning">待人工确认</Tag>
-            </Tooltip>
-          )
-        }
-        return <Tag color="default">模型判定</Tag>
+        const meta = MATCH_GUARD_TAG[source]
+        const tip = guardNoteTooltip(row.guard_note)
+        const tag = <Tag color={meta.color}>{meta.label}</Tag>
+        return tip ? <Tooltip title={tip}>{tag}</Tooltip> : tag
       },
     },
     // ---- 累加视图专属两列（批次视图不渲染）----
@@ -408,6 +432,31 @@ export default function MatchEntityTable({
           >
             详情
           </Button>
+          {/*
+            **【改判】【撤销改判】**（17 期 T292 · AC-495 / AC-502）：
+            - 【改判】：始终可点（已改判行也可再改判 / 同目标幂等）；
+            - 【撤销改判】：**仅 `row.overridden` 时渲染**，非 danger 色
+              ——它只恢复目标、**不动已固化标签**，与【撤销】不是同一件事；
+            - 累加视图（`readOnly`）下两个都不渲染（已知限制：改判只在批次视图）。
+          */}
+          {onOverride && !readOnly ? (
+            <Button
+              size="small"
+              data-testid={`match-entity-override-${row.id}`}
+              onClick={() => onOverride(row)}
+            >
+              改判
+            </Button>
+          ) : null}
+          {onRevertOverride && !readOnly && row.overridden ? (
+            <Button
+              size="small"
+              data-testid={`match-entity-override-revert-${row.id}`}
+              onClick={() => onRevertOverride(row)}
+            >
+              撤销改判
+            </Button>
+          ) : null}
           {/*
             **【撤销】与【详情】位置分离、文案不同**（R21）：
             两个按钮挤在一起会让用户误点——【撤销】是**不可逆**的动作
