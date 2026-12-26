@@ -1,0 +1,317 @@
+"""17-10 全界面可读性自查 e2e 断言（AC-500 · 17 期 T294）。
+
+覆盖 **17 期涉及的界面**（增量分析主表 / 详情抽屉 / 改判弹窗 / 丢弃面板 /
+基线树 + 详情面板），断言可见文本里**不出现**：
+
+- 大写枚举 / 下划线机器码（正则 `[A-Z][A-Z0-9]*_[A-Z0-9_]+`，如 `MATCH_*`、
+  `CONSTRAINT_KEYWORD_HINT`、`FEATURE_POINT`）；
+- 已知原码字面量（`constraint_keyword_hint`）；
+- 裸 ID（`#123`）。
+
+> **范围说明**：存量登记项（见 `PROGRESS.md` 17-10 整改清单，如详情抽屉③段候选
+> 清单展开后的 `[function #id]` 标签、各抽屉标题的 `#id` 兜底、详情页顶栏
+> `项目 #id` 的 URL 直开兜底）**不在本断言范围**——它们是 17 期之前既有行为、
+> 按用户 2026-12-26 拍板只登记不顺手修。本用例不展开候选清单，只扫 17 期修复后
+> 的可见界面（主表 / 抽屉 / 改判弹窗 / 丢弃面板 / 基线详情面板）。
+"""
+
+import json
+import re
+
+import pytest
+from playwright.sync_api import Page, expect
+
+from tests.e2e.helpers import baseline_node, unique_name as _name
+from tests.e2e.support import mark_analysis_succeeded, seed_match_results
+from tests.e2e.incremental_helpers import (
+    approve_snapshot as _approve_snapshot,
+)
+from tests.e2e.incremental_helpers import (
+    create_function as _create_function,
+)
+from tests.e2e.incremental_helpers import (
+    create_match_analysis as _create_match_analysis,
+)
+from tests.e2e.incremental_helpers import (
+    create_module as _create_module,
+)
+from tests.e2e.incremental_helpers import (
+    list_chapters as _chapters,
+)
+from tests.e2e.incremental_helpers import (
+    open_match_panel as _open_match_panel,
+)
+from tests.e2e.incremental_helpers import (
+    upload_and_activate as _upload_and_activate,
+)
+from tests.e2e.incremental_helpers import (
+    _headers,
+)
+
+pytestmark = pytest.mark.e2e
+
+VIEWPORT = {"width": 1680, "height": 950}
+
+# 大写枚举 / 下划线机器码（`MATCH_XXX` / `FEATURE_POINT` / `GUEST_NOT_ALLOWED`…）
+MACHINE_CODE_RE = re.compile(r"[A-Z][A-Z0-9]*_[A-Z0-9_]+")
+RAW_ID_RE = re.compile(r"#\d+")
+
+DOC_MD = """# 会员中心需求
+
+## 1 概述
+
+会员中心提供账号密码登录能力。
+
+## 2 登录模块
+
+### 2.1 账号密码登录
+
+用户输入账号与密码完成登录。
+
+### 2.2 登录失败次数限制
+
+连续 5 次输入错误密码后账号被锁定。
+"""
+
+
+@pytest.fixture
+def wide_admin_page(browser, base_url, admin_storage_state):
+    context = browser.new_context(
+        base_url=base_url, storage_state=admin_storage_state, viewport=VIEWPORT
+    )
+    page = context.new_page()
+    page.goto("/projects")
+    yield page
+    context.close()
+
+
+def _seed_stats(analysis_id: int, patch: dict) -> None:
+    """把丢弃明细写进 `incremental_analyses.stats`（Tab ③ 的数据源）。"""
+    from sqlalchemy import text
+
+    from tests.e2e.support import _session
+
+    session = _session()
+    try:
+        row = session.execute(
+            text("SELECT stats FROM incremental_analyses WHERE id = :id"),
+            {"id": analysis_id},
+        ).first()
+        assert row is not None, f"分析记录 {analysis_id} 不存在"
+        raw = row[0]
+        stats = json.loads(raw) if isinstance(raw, str) else dict(raw or {})
+        stats.update(patch)
+        session.execute(
+            text("UPDATE incremental_analyses SET stats = :stats WHERE id = :id"),
+            {"stats": json.dumps(stats, ensure_ascii=False), "id": analysis_id},
+        )
+        session.commit()
+    finally:
+        session.close()
+
+
+def _prepare_match(api, make_user) -> dict:
+    """造一个带基线 / 文档 / 分析 / 2 条结果行 + 丢弃明细的项目。"""
+    project = api.create_project(_name("readability-match"))
+    module = _create_module(api, project["id"], "登录模块")
+    fn_a = _create_function(api, project["id"], module["id"], "账号密码登录")
+    fn_b = _create_function(api, project["id"], module["id"], "登录失败次数限制")
+    uploaded = _upload_and_activate(api, project["id"], DOC_MD, "会员中心需求.md")
+    revision = _approve_snapshot(api, project["id"], make_user)
+    chapters = _chapters(api, project["id"], uploaded)
+    by_title = {str(item["title"]): int(item["id"]) for item in chapters}
+    analysis_id = _create_match_analysis(
+        api,
+        project["id"],
+        int(revision["id"]),
+        [int(item["id"]) for item in chapters],
+    )
+    chapter_login = by_title.get("2.1 账号密码登录") or int(chapters[3]["id"])
+    chapter_limit = by_title.get("2.2 登录失败次数限制") or int(chapters[4]["id"])
+    row_ids = seed_match_results(
+        analysis_id,
+        [
+            {
+                "root_chapter_id": chapter_login,
+                "entity_name": "账号密码登录",
+                "matched_target_type": "function",
+                "matched_target_id": int(fn_a["id"]),
+                "category": "affected",
+                "impact_level": "high",
+                "confidence": 0.92,
+                "reasons": ["与基线功能「账号密码登录」指向同一个业务能力。"],
+            },
+            {
+                "root_chapter_id": chapter_limit,
+                "entity_name": "登录失败次数限制",
+                "matched_target_type": "function",
+                "matched_target_id": int(fn_b["id"]),
+                "category": "affected",
+                "impact_level": "medium",
+                "confidence": 0.85,
+                "guard_note": "constraint_keyword_hint",
+                "reasons": ["含约束词（连续 5 次锁定），可能是已有功能的规则改动。"],
+            },
+        ],
+    )
+    _seed_stats(
+        analysis_id,
+        {
+            "match_discarded": [
+                {
+                    "code": "MATCH_NO_REASON",
+                    "entity_type": "function",
+                    "entity_name": "未匹配实体",
+                    "target_type": "function",
+                    "target_id": int(fn_a["id"]),
+                    "reason": "模型未给出判定理由",
+                }
+            ],
+            "match_discarded_count": 1,
+            "match_discarded_truncated": False,
+            "match_filtered": [
+                {
+                    "code": "MATCH_CANDIDATE_OPS_SIDE",
+                    "entity_type": "function",
+                    "entity_name": "未匹配实体",
+                    "target_type": "function",
+                    "target_id": int(fn_a["id"]),
+                    "reason": "同名不同域：候选命中运维侧词，与业务侧需求无关",
+                }
+            ],
+            "match_filtered_count": 1,
+            "match_filtered_truncated": False,
+        },
+    )
+    mark_analysis_succeeded(analysis_id)
+    print(
+        f"[造数登记] 项目 id={project['id']}（{project['name']}）· 分析 id={analysis_id}"
+        f" · 结果行 id={row_ids} —— 这几条是我造的，请勿同时操作"
+    )
+    return {
+        "project": project,
+        "module": module,
+        "fn_a": fn_a,
+        "fn_b": fn_b,
+        "analysis_id": analysis_id,
+        "row_ids": row_ids,
+    }
+
+
+def _assert_clean_text(page: Page, locator, label: str) -> None:
+    """断言元素可见文本不出现机器码 / 裸 ID（AC-500）。"""
+    text = locator.inner_text()
+    machine = MACHINE_CODE_RE.findall(text)
+    raw_ids = RAW_ID_RE.findall(text)
+    assert not machine, f"{label} 出现大写枚举/下划线机器码：{machine[:5]}"
+    assert not raw_ids, f"{label} 出现裸 ID：{raw_ids[:5]}"
+    assert "constraint_keyword_hint" not in text, f"{label} 出现护栏原码"
+    print(f"[断言] {label}：无机器码 / 无原码 / 无裸 ID（文本长 {len(text)}）")
+
+
+@pytest.mark.task("T294")
+def test_ac_500_match_surfaces_no_machine_code_ui(
+    wide_admin_page: Page, api, make_user, shot
+) -> None:
+    """AC-500：增量分析 4 个界面（主表 / 抽屉 / 改判弹窗 / 丢弃面板）无机器码、无裸 ID。"""
+    ctx = _prepare_match(api, make_user)
+    row_login, row_hint = ctx["row_ids"]
+
+    wide_admin_page.reload()
+    _open_match_panel(wide_admin_page, ctx["project"]["name"])
+    panel = wide_admin_page.get_by_test_id("match-panel")
+    expect(wide_admin_page.get_by_test_id("match-entity-table")).to_be_visible(
+        timeout=60_000
+    )
+    expect(
+        wide_admin_page.locator(
+            "[data-testid='match-entity-table'] tbody tr.ant-table-row"
+        )
+    ).to_have_count(2, timeout=60_000)
+    _assert_clean_text(wide_admin_page, panel, "增量分析主面板")
+
+    # ---- Tooltip（护栏 Tag）不露原码 ----
+    hint_row = wide_admin_page.locator("tbody tr").filter(
+        has=wide_admin_page.get_by_test_id(f"match-entity-name-{row_hint}")
+    ).first
+    hint_row.locator(".ant-tag").filter(has_text="建议人工确认").first.hover()
+    tooltip = wide_admin_page.locator(".ant-tooltip:visible")
+    expect(tooltip).to_contain_text("约束词提示", timeout=30_000)
+    tip_text = tooltip.inner_text()
+    assert not MACHINE_CODE_RE.findall(tip_text), f"Tooltip 出现机器码：{tip_text}"
+    wide_admin_page.mouse.move(5, 5)
+    expect(wide_admin_page.locator(".ant-tooltip:visible")).to_have_count(0)
+    shot(wide_admin_page, "ac-500-match-panel")
+
+    # ---- 详情抽屉（不展开③段候选清单：候选清单 `[function #id]` 为存量登记项）----
+    wide_admin_page.get_by_test_id(f"match-entity-detail-{row_login}").click()
+    drawer = wide_admin_page.get_by_test_id("match-trace-drawer")
+    expect(drawer).to_be_visible(timeout=30_000)
+    wide_admin_page.wait_for_timeout(300)
+    _assert_clean_text(wide_admin_page, drawer, "详情抽屉")
+    shot(wide_admin_page, "ac-500-detail-drawer", full_page=False)
+    wide_admin_page.keyboard.press("Escape")
+    expect(drawer).to_be_hidden(timeout=10_000)
+
+    # ---- 改判弹窗 ----
+    wide_admin_page.get_by_test_id(f"match-entity-override-{row_hint}").click()
+    modal_body = wide_admin_page.get_by_test_id("match-override-modal-body")
+    expect(modal_body).to_be_visible(timeout=30_000)
+    _assert_clean_text(wide_admin_page, modal_body, "改判弹窗")
+    # 等 antd Modal zoom 入场动画结束再截图（否则截到的是 opacity 0 的画面）
+    wide_admin_page.wait_for_timeout(400)
+    shot(wide_admin_page, "ac-500-override-modal", full_page=False)
+    wide_admin_page.locator(".ant-modal").get_by_role(
+        "button", name="取消"
+    ).click()
+    expect(modal_body).to_be_hidden(timeout=10_000)
+
+    # ---- 丢弃面板（Tab ③）----
+    wide_admin_page.get_by_test_id("match-tab-discarded").click()
+    discard_panel = wide_admin_page.get_by_test_id("match-discarded-panel")
+    expect(discard_panel).to_be_visible(timeout=30_000)
+    expect(wide_admin_page.get_by_test_id("match-discarded-summary")).to_contain_text(
+        "本轮丢弃 1 条"
+    )
+    _assert_clean_text(wide_admin_page, discard_panel, "丢弃面板")
+    # 丢弃码 Tooltip 中文、不含原码（17-9 回归）
+    code_tag = wide_admin_page.get_by_test_id("match-discarded-code-0")
+    code_tag.hover()
+    tip = wide_admin_page.locator(".ant-tooltip:visible")
+    expect(tip).to_contain_text("没有给出判定理由", timeout=30_000)
+    assert not MACHINE_CODE_RE.findall(tip.inner_text()), tip.inner_text()
+    wide_admin_page.mouse.move(5, 5)
+    shot(wide_admin_page, "ac-500-discarded-panel")
+    print("[断言] AC-500（增量侧）：主表 / 抽屉 / 改判弹窗 / 丢弃面板 可见文本洁净")
+
+
+@pytest.mark.task("T294")
+def test_ac_500_baseline_detail_no_machine_code_ui(
+    wide_admin_page: Page, api, make_user, shot
+) -> None:
+    """AC-500：基线树 + 详情面板（17-14 改动面）无机器码 / 裸 ID；无 revision 显示「待分配」。"""
+    project = api.create_project(_name("readability-baseline"))
+    module = _create_module(api, project["id"], "账号模块")
+    function = _create_function(api, project["id"], module["id"], "账号密码登录")
+
+    wide_admin_page.goto(f"/projects/{project['id']}")
+    wide_admin_page.get_by_role("tab", name="基线管理").click()
+    expect(wide_admin_page.get_by_test_id("baseline-keyword")).to_be_visible(
+        timeout=60_000
+    )
+    node = baseline_node(wide_admin_page, "function", function["id"])
+    expect(node).to_be_visible(timeout=60_000)
+    node.click()
+    panel = wide_admin_page.get_by_test_id("baseline-detail-panel")
+    expect(panel).to_be_visible()
+    expect(wide_admin_page.get_by_test_id("baseline-detail-title")).to_have_text(
+        "账号密码登录"
+    )
+    # D13：无 approved revision → 「待分配」（不是裸数字/英文）
+    expect(
+        wide_admin_page.get_by_test_id("baseline-detail-revision-version")
+    ).to_contain_text("待分配")
+    wide_admin_page.wait_for_timeout(300)
+    _assert_clean_text(wide_admin_page, panel, "基线详情面板")
+    shot(wide_admin_page, "ac-500-baseline-detail")
+    print("[断言] AC-500（基线侧）：详情面板无机器码 / 无裸 ID；基线版本「待分配」")
