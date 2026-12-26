@@ -327,6 +327,18 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
    * **仅内存**——后端只返回结果、不持久化勾选态；刷新页面后清空属正常。
    */
   const selectionBeforeOverrideRef = useRef<Map<number, boolean>>(new Map())
+  /**
+   * 下拉选项的**稳定引用**（17 期 T292b）：每次渲染新建 `{value,label}[]`
+   * 会反复触发 antd 虚拟列表重算 → 选项元素闪断；`useMemo` 固定引用。
+   */
+  const overrideSelectOptions = useMemo(
+    () =>
+      overrideOptions.map((item) => ({
+        value: item.key,
+        label: item.label,
+      })),
+    [overrideOptions],
+  )
   /** 运行留痕抽屉是否打开（查 `llm_run_logs`——模型调用留痕）。 */
   const [runLogOpen, setRunLogOpen] = useState(false)
   /** 最近一次进度快照（`null` = 还没开始轮询）。 */
@@ -1238,9 +1250,11 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
           <div data-testid="match-override-revert-confirm-body">
             <p>撤销改判后：</p>
             <ul>
-              <li>匹配到的基线**恢复为改判前的目标**；</li>
               <li>
-                已固化的标签**不受影响**（不失效、不归档）——与【撤销】不同。
+                匹配到的基线<strong>恢复为改判前的目标</strong>；
+              </li>
+              <li>
+                已固化的标签<strong>不受影响</strong>（不失效、不归档）——与【撤销】不同。
               </li>
             </ul>
           </div>
@@ -1764,10 +1778,7 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
                 loading={overrideOptionsLoading}
                 value={overrideTargetKey ?? undefined}
                 onChange={(value: string) => setOverrideTargetKey(value)}
-                options={overrideOptions.map((item) => ({
-                  value: item.key,
-                  label: item.label,
-                }))}
+                options={overrideSelectOptions}
                 notFoundContent={
                   overrideOptionsLoading
                     ? '加载中…'
