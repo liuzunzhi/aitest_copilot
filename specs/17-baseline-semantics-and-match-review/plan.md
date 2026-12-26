@@ -1,8 +1,10 @@
 # 17 期 · 基线语义回正与匹配可审（plan）
 
+> **状态**：**2026-12-26 已收官**（全部任务完成；收官总结见 `specs/17-baseline-semantics-and-match-review/收官总结.md`）。
+>
 > **spec**：`specs/17-baseline-semantics-and-match-review/spec.md`
 > **方案稿**：`.trae/documents/17-baseline-semantics-and-match-review.md`（已拍板，REV-1 ~ REV-3）
-> **任务号**：**T283 ~ T294**（**T289 拆 T289a / T289b**、**T285 拆 T285a / T285b** → 14 个 Task）· **AC**：**AC-483 ~ AC-505**（23 条）· **迁移**：**新增 `0043` + `0044`**（head → `0044`）
+> **任务号**：**T283 ~ T294**（**T289 拆 T289a / T289b**、**T285 拆 T285a / T285b**；执行期另拆 T290a/b、T291a/b/c、T292a/b，见 tasks.md §6.1）· **AC**：**AC-483 ~ AC-505**（23 条）· **迁移**：**新增 `0043` + `0044`**（head → `0044`）
 
 ---
 
