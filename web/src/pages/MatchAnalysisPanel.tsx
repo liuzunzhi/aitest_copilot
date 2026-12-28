@@ -137,6 +137,14 @@ function resolvePollTimeout(): number {
   return parsed
 }
 
+/** 从 `scope-tree` 的嵌套章节树里收集分析根章节 id（`is_root` 为真）。 */
+function collectRootChapterIds(nodes: MatchChapterNode[]): number[] {
+  return nodes.flatMap((node) => [
+    ...(node.is_root ? [node.id] : []),
+    ...collectRootChapterIds(node.children),
+  ])
+}
+
 /** 改判弹窗下拉的一个选项（基线功能 / 功能点）。 */
 interface OverrideOption {
   key: string
@@ -375,6 +383,12 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
    * 用 ref 读值不订阅变化，天然避开自激循环。
    */
   const runningAnalysisIdRef = useRef<number | null>(null)
+  /** 轮询请求是否在途（防重叠轮询重复触发终态处理）。 */
+  const pollInFlightRef = useRef(false)
+  /** 本轮分析是否已处理过终态（单次的完成/失败只处理、只刷新一次）。 */
+  const finishHandledRef = useRef(false)
+  /** 批次加载序号：快速切换时丢弃过期响应，避免旧批次覆盖新批次。 */
+  const batchLoadSeqRef = useRef(0)
 
   const stopPolling = useCallback(() => {
     if (pollTimerRef.current !== null) {
@@ -454,12 +468,14 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
 
   /** 载入一次分析的结果（树 + 主表）。 */
   const loadAnalysis = useCallback(
-    async (analysisId: number) => {
+    async (analysisId: number, isStale?: () => boolean) => {
       const scopeTree = await fetchScopeTree(projectId, analysisId)
+      if (isStale?.()) return scopeTree
       setTree(scopeTree)
       const page = await fetchMatchResults(projectId, analysisId, {
         page_size: 200,
       })
+      if (isStale?.()) return scopeTree
       setRows(page.items)
       return scopeTree
     },
@@ -547,6 +563,31 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
       return list.find((item) => item.status === 'succeeded') ?? list[0]
     },
     [],
+  )
+
+  /**
+   * 重拉**批次列表**（18 期 T295 · AC-506）。
+   *
+   * `selectAnalysisId` 非空时选中该批次（本轮刚创建 / 刚跑完的 analysis）。
+   * **失败不打断本轮流程**：批次列表只是切换入口，拿不到时保留旧列表。
+   */
+  const refreshBatches = useCallback(
+    async (selectAnalysisId?: number | null): Promise<MatchBatch[]> => {
+      try {
+        const page = await fetchMatchBatches(projectId)
+        setBatches(page.items)
+        if (
+          selectAnalysisId != null &&
+          page.items.some((item) => item.analysis_id === selectAnalysisId)
+        ) {
+          setSelectedBatchId(selectAnalysisId)
+        }
+        return page.items
+      } catch {
+        return []
+      }
+    },
+    [projectId],
   )
 
   /**
@@ -650,6 +691,14 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
           analysisId,
           expectedEntityCount,
         )
+        // **重拉批次列表并选本轮 analysis**（18 期 T295 · AC-506）：
+        // 历史上只在挂载拉一次，分析结束后下拉还是旧的（新建项目 0 批次时
+        // 下拉永久禁用、跑完第二轮也看不到 B1）。这里在终态刷新一次入口。
+        await refreshBatches(analysisId)
+        // 本轮结束后，上一批的勾选行 / 详情抽屉 / 改判弹窗不应残留（R38）。
+        setSelectedRowIds([])
+        setTraceRow(null)
+        setOverrideRow(null)
         message.success(`分析完成，产出 ${scopeTree.stats.entity_count} 个实体`)
         // **刷新已分析角标**（15.5 期 T252 · AC-418）：
         // 这一轮跑完了 → 左树角标要从「已分析 ×1」变成「×2」。
@@ -662,7 +711,7 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
         setLoading(false)
       }
     },
-    [loadAnalysisWithRetry, message, loadAnalyzedChapters],
+    [loadAnalysisWithRetry, refreshBatches, message, loadAnalyzedChapters],
   )
 
   /**
@@ -710,42 +759,57 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
    */
   const pollOnce = useCallback(
     async (analysisId: number, taskId: string) => {
-      if (Date.now() > pollDeadlineRef.current) {
-        stopPolling()
-        setProgressUnavailable(true)
-        setRefreshAvailable(true)
-        setRunning(false)
-        setLoading(false)
-        return
-      }
+      // **在途保护 + 单次完成**（18 期 T295 · AC-506 / R38）：
+      // 轮询间隔可能短于一次请求耗时；没有在途保护时多个请求会同时
+      // 读到终态 → finishRun 重复执行 → 批次列表重复刷新。
+      if (pollInFlightRef.current || finishHandledRef.current) return
+      pollInFlightRef.current = true
       try {
-        const snapshot = await fetchScopeProgress(projectId, analysisId, taskId)
-        setProgress(snapshot)
-        setProgressInitializing(false)
-        setProgressUnavailable(false)
-        pollFailureRef.current = 0
-        if (snapshot.status === 'running') return
-        stopPolling()
-        await finishRun(
-          analysisId,
-          snapshot.status,
-          snapshot.error_message,
-          snapshot.total,
-        )
-      } catch (error) {
-        // **404 = 任务还没初始化** → 静默「正在初始化」，**继续轮询**。
-        if (errorCode(error) === 'INCREMENTAL_ANALYSIS_NOT_FOUND') {
-          setProgressInitializing(true)
+        if (Date.now() > pollDeadlineRef.current) {
+          stopPolling()
+          finishHandledRef.current = true
+          setProgressUnavailable(true)
+          setRefreshAvailable(true)
+          setRunning(false)
+          setLoading(false)
           return
         }
-        pollFailureRef.current += 1
-        if (pollFailureRef.current < MAX_POLL_FAILURES) return
-        stopPolling()
-        setProgressUnavailable(true)
-        setRefreshAvailable(true)
-        setRunning(false)
-        setLoading(false)
-        // **不重载结果**（AC-401）：【刷新结果】按钮由用户点。
+        try {
+          const snapshot = await fetchScopeProgress(projectId, analysisId, taskId)
+          if (finishHandledRef.current) return
+          setProgress(snapshot)
+          setProgressInitializing(false)
+          setProgressUnavailable(false)
+          pollFailureRef.current = 0
+          if (snapshot.status === 'running') return
+          stopPolling()
+          if (finishHandledRef.current) return
+          finishHandledRef.current = true
+          await finishRun(
+            analysisId,
+            snapshot.status,
+            snapshot.error_message,
+            snapshot.total,
+          )
+        } catch (error) {
+          if (finishHandledRef.current) return
+          // **404 = 任务还没初始化** → 静默「正在初始化」，**继续轮询**。
+          if (errorCode(error) === 'INCREMENTAL_ANALYSIS_NOT_FOUND') {
+            setProgressInitializing(true)
+            return
+          }
+          pollFailureRef.current += 1
+          if (pollFailureRef.current < MAX_POLL_FAILURES) return
+          stopPolling()
+          finishHandledRef.current = true
+          setProgressUnavailable(true)
+          setRefreshAvailable(true)
+          setRunning(false)
+          setLoading(false)
+          // **不重载结果**（AC-401）：【刷新结果】按钮由用户点。
+        }
+      } finally {
+        pollInFlightRef.current = false
       }
     },
     [projectId, stopPolling, finishRun],
@@ -755,6 +819,8 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
   const beginPolling = useCallback(
     (analysisId: number, taskId: string) => {
       stopPolling()
+      pollInFlightRef.current = false
+      finishHandledRef.current = false
       pollDeadlineRef.current = Date.now() + resolvePollTimeout()
       pollTimerRef.current = window.setInterval(() => {
         void pollOnce(analysisId, taskId)
@@ -793,12 +859,7 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
         setVersionId(scopeTree.document_version_id)
         // **必须递归**：`scope-tree` 的 `chapters` 是嵌套结构，只筛顶层会把
         // 子章节全部漏掉（顶层通常只有文档标题那一章，正文全在子章节里）。
-        const collectRoots = (nodes: MatchChapterNode[]): number[] =>
-          nodes.flatMap((node) => [
-            ...(node.is_root ? [node.id] : []),
-            ...collectRoots(node.children),
-          ])
-        setCheckedChapterIds(collectRoots(scopeTree.chapters))
+        setCheckedChapterIds(collectRootChapterIds(scopeTree.chapters))
         // **已分析角标**（15.5 期 T252）：按当前批次的文档版本拉。
         // **放在最后**：它只是提示，取不到也不该影响前面的结果展示。
         void loadAnalyzedChapters(scopeTree.document_version_id)
@@ -865,17 +926,34 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
    */
   const selectBatch = useCallback(
     async (analysisId: number) => {
+      const seq = batchLoadSeqRef.current + 1
+      batchLoadSeqRef.current = seq
       setSelectedBatchId(analysisId)
       setLoading(true)
+      // **切批次必须重置属于上一批的状态**（18 期 T295 · AC-506 / R38）：
+      // 勾选行 / 详情抽屉 / 改判弹窗 / 已评审标签都随批次重载，
+      // 只改下拉值会把上一批的勾选与已评审残留到新批次。
+      setSelectedRowIds([])
+      setTraceRow(null)
+      setOverrideRow(null)
+      setAppliedLabels([])
       try {
-        const scopeTree = await loadAnalysis(analysisId)
+        const scopeTree = await loadAnalysis(
+          analysisId,
+          () => batchLoadSeqRef.current !== seq,
+        )
+        if (batchLoadSeqRef.current !== seq) return
+        setRevisionId(scopeTree.baseline_revision_id)
+        setVersionId(scopeTree.document_version_id)
+        // 章节勾选按新批次的分析根恢复（不是沿用上一批的勾选）。
+        setCheckedChapterIds(collectRootChapterIds(scopeTree.chapters))
         // **批次切换后刷新角标**（15.5 期 T252）：不同批次可能锚在
         // **不同的文档版本**上——换了版本，「已分析」的章节集合也不同。
         void loadAnalyzedChapters(scopeTree.document_version_id)
       } catch (error) {
-        message.error(errorMessage(error))
+        if (batchLoadSeqRef.current === seq) message.error(errorMessage(error))
       } finally {
-        setLoading(false)
+        if (batchLoadSeqRef.current === seq) setLoading(false)
       }
     },
     [loadAnalysis, message, loadAnalyzedChapters],
@@ -1027,6 +1105,10 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
         chapter_ids: checkedChapterIds,
       })
       runningAnalysisIdRef.current = created.analysis_id
+      // **创建后立刻重拉批次列表并选中本轮 analysis**（T295 · AC-506）：
+      // 新建项目 0 批次时，下拉曾因只在挂载拉一次而永久禁用；创建后
+      // 列表里马上出现当前批次，下拉即可用（跑完终态再刷一次状态）。
+      void refreshBatches(created.analysis_id)
 
       // 异步跑匹配：立即返回，进度靠轮询；轮询结束再拉结果。
       const taskId = `match-${created.analysis_id}-${Date.now()}`

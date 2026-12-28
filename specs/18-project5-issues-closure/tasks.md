@@ -1,0 +1,206 @@
+# 18 期 · 项目 5 暴露 10 条问题闭环（tasks）
+
+> **状态**：**执行中**（2026-12-28 开工；**T295 ✅**，其余 `⬜ 待办`）；2026-12-28 按评审意见修订。
+> **spec**：`specs/18-project5-issues-closure/spec.md`
+> **plan**：`specs/18-project5-issues-closure/plan.md`
+> **方案稿**：`.trae/documents/18-project5-issues-closure.md`
+> **全局规则**：`specs/验证约定.md §8`（模型 vs 代码职责分工，全期生效）
+
+---
+
+## 0. 前置条件与基线
+
+| 项 | 值 |
+|---|---|
+| **任务号区间** | **T295 ~ T305**（**T299 拆 T299a 后端 / T299b 前端；T303 拆 T303a / T303c / T303b**）；17 期收官 T294 |
+| **AC 区间** | **AC-506 ~ AC-519**（14 条，连续无缺号；17 期收官 AC-505） |
+| **迁移 head（开工前）** | `0044` |
+| **迁移 head（目标）** | `0045`（唯一迁移：零 DDL、只改推导模板正文 V4→V5、降级逐字还原 V4；不改 `0044`） |
+| **迁移不可动文件** | `0044` 及更早历史迁移零改动（R22）；`0045` 独立提交 |
+| **契约基线** | 开工 **21 端点 / 37 对**；T303c 端点仍 21、**PAIRS 37→38**（新增 1 对 `ImpactReviewOut ↔ ImpactReviewResult` 的 4 个 `writeback_*` 顶层扁平字段）+ 变异（R25）；旧 `/analyses/{id}/apply` 与 `ApplyResultOut` 零改动 |
+| **后端/e2e 基线** | **开工前实跑记录**（不沿用旧期数字；记录命令与结果，存量红不新增；执行期新增红必须归因） |
+| **前端基线** | `npm run build` 0 报错；`npm run lint` 0 errors、warnings 不新增 |
+| **既有测试偏差** | `tests/incremental/test_match_semantic.py`（`test_ac_494...`、Prompt 断言）；e2e `test_match_override_ui.py` / `test_match_analysis_ui.py` / `test_readability_audit_ui.py` / 草稿 e2e；**改断言不删用例、登记偏差** |
+| **裁决状态** | D1=B / D2=B / B1=C / B2~B4 / M1~M6 / 模型 vs 代码分工（方案稿 §0.1 · **验证约定 §8 全局规则**）/ 第二阶段前置（方案稿 §16 / spec §11）已全部拍板 |
+| **第一阶段边界** | 修完 10 条断点后**「换文档能用」仍未达成**；第二阶段 P2-1 ~ P2-3 完成后才可宣称可复用 |
+
+### 0.1 红线（每个 Task 都要守；完整定义见 spec §12）
+
+- 沿用：R19（界面无机器码/裸 ID；T299b `llm_output_invalid` 映射中文）、R20（零物理删除/存量不回填）、R22（历史迁移零改动）、R24（语义补全 1 次/批）、R25（契约锚点+变异：**PAIRS 37→38**）、R28（推导 N 章=N 次，T299a 重试豁免）、R29（testid 零改名/改断言不删用例）、R30（单任务代码+测试 ≤5 文件；T299a/b、T303a/c/b 各 ≤5）、R33（契约键两处相等）。
+- 新增：R35（0045 单一职责/V4 逐字）、R36（T299a 重试边界/部分失败；T299b 中文映射防 R19）、R37（T301 双校验/模型为主；**仅原文出现子串 `name in document_text`；不沿用 `DOMAIN_ALIAS`、不新建白名单/枚举**；Prompt 保留清单段改标题措辞）、R38（T295 切批次恢复/重置/竞态）、R39（T296 候选清单保留/未知类型本地兜底/展开验证；**不改全局 `matchedTargetLabel`**）、R40（T303 D1=B+B1=C 四口径/新 revision/**`structure_json` 留空 approve 冻结**/双审计/非 commit helper/成员可写）、R41（T304 D2=B 行粒度/复用 `reviewedTargetKey`/**分母 `snapshot.total`**）、R42（B1=C 抽取 ≤1 次/apply/R24-R28 豁免/失败不写）、R43（T300 代码兜底/模板规则 10 主判/拆句/**候选树同模块全部候选功能**/模块级保留）、R44（模型 vs 代码分工定位：**验证约定 §8 全局规则**/方案稿 §0.1/spec §3.5；17 期映射表兜底注释/第二阶段缩窄）。
+
+### 0.2 执行约定
+
+1. **引用** `specs/验证约定.md`（铁律），不复制；**全局规则 §8 模型 vs 代码职责分工**全期生效。
+2. 每个 Task 一个提交；实现 + 回填 tasks.md 可同一提交（按项目惯例）；单任务代码+测试 ≤5 文件。
+3. 执行顺序：T295 ∥ T296 ∥ T297 → T298 ∥ T299a → T299b ∥ T301 → T300（依赖 T299a）∥ T302 ∥ T304 → T303a → T303c → T303b → T305。
+4. **不写代码前先跑基线**：后端定向/全量、e2e 定向、build/lint、契约；记录数字。
+5. **既有测试只改断言不删用例**；偏差登记到 §5。
+6. **模型 vs 代码分工**（验证约定 §8 / 方案稿 §0.1 / spec §3.5）：模型负责语义判断与内容生成（字段填充/归属判断/用词/归并）；代码负责①界面呈现②人工操作③边界校验与兜底④事务与可追溯；代码不做语义主判（映射表/白名单/正则只兜底、标注定位、定期评估缩窄）；**T300/T301 定位均为「模型主判断 + 代码兜底」**（T300 模板规则 10 主判、T300 兜底；T301 模型判断归属为主、validate_module_name 仅原文子串兜底）；T303a 模型抽取+代码校验；T299a/T299b 模型稳定性+代码重试/中文映射；换文档可复用性优先。
+
+---
+
+## 1. 任务总表
+
+| Task | 候选/问题 | 优先级 | AC | 核心交付 | 依赖 | 状态 |
+|---|---|---|---|---|---|---|
+| **T295** | 18-B1 / 3.3 | P1（排最前） | AC-506 | 批次下拉刷新 + 切 B1 恢复 12 行/15 草稿 + 防竞态/重置/往返/刷新 | 无 | ✅ |
+| **T296** | 18-D1 / 2.2 | **P0** | AC-507 | 候选清单裸 ID 中文化（复用 `matchMeta` 词典；**本地兜底「其他 · 未知实体」，不改全局 `matchedTargetLabel`**）；展开 e2e | 无 | ⬜ |
+| **T297** | 18-A1 / 1.2 | **P0** | AC-508 / AC-509 | 迁移 `0045`（V5 示例补两键，零 DDL，降级逐字 V4）；V4 规则 1~13 保留 | 无 | ⬜ |
+| **T298** | 18-D2 / 2.1 | P1 | AC-510 | 来源列「模型判定/已人工改判」+ 独立提示列；去「不改判」；1024 视口/tooltip 扫描 | 无 | ⬜ |
+| **T299a** | 18-A2 / 1.1 | P1 | AC-511 / AC-512 | 后端单章坏 JSON 重试 1 次/跳过继续；`skipped_chapters` reason + `DeriveStats` 部分失败字段 | 无 | ⬜ |
+| **T299b** | 18-A2 / 1.1 | P1 | AC-512 | 前端 `aiProgress.ts` 中文映射 `llm_output_invalid: '模型输出非法'`（R19）+ `BaselineDeriveStats` 类型同步 | T299a | ⬜ |
+| **T301** | 18-C1 / 3.1 | P1 | AC-514 | 模型主判断 + 代码兜底（模型判断归属为主、`validate_module_name` 仅原文子串兜底）；不沿用 `DOMAIN_ALIAS`/不新建白名单；Prompt 保留清单段改标题措辞；改既有测试 | 无 | ⬜ |
+| **T300** | 18-A3 / 1.3 | P1 | AC-513 | 模型主判断 + 代码兜底（模板规则 10 主判、T300 兜底下沉）；**落点 `derive.py` 后处理、目标同模块全部候选功能**；拆句/模块级保留/负例 | **T299a** | ⬜ |
+| **T302** | 18-B2 / 3.2 | P1 | AC-515 | Tab② 采纳后可见性/回执；复用 `status`；后端零改 | 无 | ⬜ |
+| **T304** | 18-B4 / 2.4 | P1 | AC-517 | 进度条行粒度（复用 `reviewedTargetKey`；**分母 `snapshot.total`**；12/12、10/10；撤销回落） | 无 | ⬜ |
+| **T303a** | 18-B3 / 2.3 | P1 | AC-516 | 后端字段级回写（`match-results/apply` + `ImpactReviewIn/Out`）+ B1=C 抽取 + 冲突/审计 + 非 commit helper + 新 revision（`structure_json` 留空）/双审计/成员可写 | 无（排批次 3 末尾/3-4 间） | ⬜ |
+| **T303c** | 18-B3 / 2.3 | P1 | AC-516 | `match-results/apply` 契约（`ImpactReviewIn` confirm + `ImpactReviewOut` 4 顶层扁平字段 + 409）+ 前端类型 + **PAIRS 37→38** + 集成 e2e | T303a | ⬜ |
+| **T303b** | 18-B3 / 2.3 | P1 | AC-516 | 前端回写提示（消费扁平字段）+ 409/needs_confirm 二次确认 + `client.ts` 两码中文 + 基线详情可见 | T303c | ⬜ |
+| **T305** | 收尾 | — | AC-518 / AC-519 | 真实模型 Matrix 复跑 + 全量回归 + 契约 + 0045 往返 + 红线自检 + 文档回填 | T295~T304 + T299a/b + T303a/c/b | ⬜ |
+
+---
+
+## 2. 逐 Task 执行卡
+
+### T295 · 18-B1 / 3.3（AC-506）
+- **文件（≤5）**：`web/src/pages/MatchAnalysisPanel.tsx`；新增 `tests/e2e/test_match_batches_refresh_ui.py`。
+- **实现**：`startAnalysis`/`finishRun` 后重拉 `fetchMatchBatches`；选中当前 analysis；修复 `batches.length===0` 永久禁用；防轮询竞态（单次完成只刷新一次/在途保护）；切批次重载 tree/rows/已评审/章节勾选/选中行；B1→B2→B1 + 刷新持久化。
+- **验证**：`npm run build`、`npm run lint`；`python scripts/run_e2e.py -- -k "match_batches_refresh" -q --no-header -s`；截图（切 B1 主表 12 行 + Tab② 15 草稿；B1→B2→B1；刷新）。
+- **红线**：R38/R29/R30。
+- **执行记录（2026-12-28 · ✅）**：
+  - **文件清单（2 文件，≤5）**：`web/src/pages/MatchAnalysisPanel.tsx`（改：`refreshBatches` 重拉并选中当前 analysis、`startAnalysis` 创建后 / `finishRun` 成功后刷新、轮询在途保护 `pollInFlightRef` + 单次完成 `finishHandledRef`、`selectBatch` 重载并重置选中行/详情/改判/已评审/章节勾选 + 批次加载序号丢弃过期响应、`collectRootChapterIds` 复用）；**新建** `tests/e2e/test_match_batches_refresh_ui.py`（3 用例）。文档回填不计。
+  - **命令与结果**：`npm run build` ✓（3236 modules，4.37s）；`npm run lint` **33 warnings / 0 errors**（改动文件 0 warning，与基线一致）；`python scripts/run_e2e.py -- -k "match_batches_refresh" -q --no-header -s` → **3 passed / 0 failed**；相关既有回归 `test_ac_402/ac_430/ac_399/ac_400/ac_401` + poll timeout → **8 passed / 0 failed**。
+  - **AC-506 逐条证据**：① 0 批次→分析 1 成功：下拉从 `ant-select-disabled` 变可选、选中「B1 · 已完成 · 4 个」；② 分析 2 后下拉两项 `['B2 · 已完成 · 4 个', 'B1 · 已完成 · 4 个']`；③ 切 B1 主表 **12 行** + Tab② **15 条草稿**（`B1草稿-01..15`）；④ B1→B2→B1 往返分别 12/2/12 行、15/0/15 草稿；reload 后默认 B2、仍可切回 B1（12 行 + 15 草稿）；⑤ 切批次重置：章节勾选按新批次分析根恢复（B1 `{章节2.1}` / B2 `{章节2.2}`）、已评审 1 条→0 条→1 条、选中行 `应用变更 (1)`→`应用变更 (0)` 且禁用；⑥ 防轮询竞态：慢进度响应（2.5s > 1s 轮询间隔）下 `scope-progress ×1`、`match-batches ×2`（创建后/完成后各 1 次）。
+  - **截图核对**（`.screenshots/T295/` 7 张）：`ac506-after-analysis-1/2`（B1/B2 下拉、进度完成 4/4）、`ac506-switch-b1-12-rows`（12 行 + 已评审 1/12 + 章节勾选 2.1）、`ac506-switch-b1-15-drafts`（Tab② 15 行）、`ac506-roundtrip-b1` / `ac506-after-reload-b1`（往返与刷新后 15 行草稿）、`ac506-poll-race-single-refresh`——逐张核对无折行/错位/空白。
+
+### T296 · 18-D1 / 2.2（AC-507，M6）
+- **文件（≤5）**：`web/src/pages/MatchTraceDrawer.tsx`；`tests/e2e/test_readability_audit_ui.py`。
+- **实现**：③段候选清单 Tag 中文可读名；复用 `matchMeta` 类型词典；**未知类型兜底只在本组件候选清单 Tag 本地做：「其他 · 未知实体」；不改全局 `matchMeta.matchedTargetLabel`（仍 `?? targetType`，其余 5 处调用不受影响）**；候选区块/数量/高亮保留；`match-trace-candidate-{type}-{id}` 零改名。
+- **验证**：build/lint；定向 e2e 只展开候选清单断言无 `#\d+`、无英文枚举、中文名/未知类型「其他 · 未知实体」；截图。
+- **红线**：R19/R39/R29/R30。
+
+### T297 · 18-A1 / 1.2（AC-508 / AC-509）
+- **文件（≤5）**：`migrations/versions/0045_*.py`；`tests/migrations/test_0045_*.py`；（如需）`tests/baselines/test_derive_fields.py`。
+- **实现**：`down_revision="0044"`；零 DDL；复制 V4 正文并只改输出 JSON 示例补 `function_desc`/`api_info`；V4 规则 1~13 逐字保留；按模板名定位；`downgrade` 逐字还原 V4；不改 `0044`。
+- **验证**：`pytest tests/migrations -q`（up→down 0044→up；V4 逐字）；`0044` 零 diff；V5 含两键；`pytest tests/baselines/test_derive_fields.py -q`（如涉及）。
+- **红线**：R22/R35/R30。
+
+### T298 · 18-D2 / 2.1（AC-510）
+- **文件（≤5）**：`web/src/pages/MatchEntityTable.tsx`、`web/src/pages/matchMeta.ts`、`tests/e2e/test_match_override_ui.py`（如需 readability e2e）。
+- **实现**：来源列=模型判定/已人工改判；独立提示列（建议人工确认/置信度偏低/已人工改判）；删除「（不改判）」；`guard_note` 原码留库；新增 `match-entity-hint-{id}`（既有 testid 零改名）；1024 视口不压列/表头。
+- **验证**：build/lint；定向 e2e + tooltip 全文扫描无「不改判」与原码；截图。
+- **红线**：R19/R29/R30。
+
+### T299a · 18-A2 / 1.1 后端（AC-511 / AC-512，M4 拆分）
+- **文件（≤5）**：`app/baselines/derive.py`、`app/baselines/service.py`、`app/baselines/schemas.py`（`DeriveStats` 加 `failed_chapters`/`partial_failure`）、`tests/baselines/test_derive.py`（或新增 `test_derive_retry.py`）。
+- **实现**：仅捕获 `parse_modules` JSON/根结构错误（`LLMOutputInvalid`）→ 单章重试 1 次；provider 超时/鉴权/限流不重试；仍失败记 `skipped_chapters` `{chapter_id, reason:'llm_output_invalid'}` 并继续；stats 加 `failed_chapters` + `partial_failure`；总调用=章数+重试章数；日志不记原响应。
+- **验证**：`pytest tests/baselines -q` 定向：重试成功/连续坏跳过/全坏失败/调用次数/provider 不重试；R36 登记。
+- **红线**：R28/R36/R30。
+
+### T299b · 18-A2 / 1.1 前端（AC-512 / R19，M4 拆分）
+- **文件（≤5）**：`web/src/pages/aiProgress.ts`（`SKIP_REASON_LABEL` 补 `llm_output_invalid: '模型输出非法'`）、`web/src/api/index.ts`（`BaselineDeriveStats` 补 `failed_chapters`/`partial_failure` 可选字段）。
+- **实现**：进度/结果区展示中文原因与部分失败，不露 `llm_output_invalid` 原码；类型与后端 `DeriveStats` 同步。
+- **验证**：前端中文映射/类型断言；`npm run build`、`npm run lint`；R19 扫描无原码。
+- **红线**：R19/R29/R30。
+
+### T301 · 18-C1 / 3.1（AC-514，**模型主判断 + 代码兜底**；B3/L2/L3）
+- **文件（≤5）**：`app/incremental/match_semantic.py`、`tests/incremental/test_match_semantic.py`（+`test_match_prompt.py` 如需）。
+- **实现**：**定位=模型主判断 + 代码兜底**（模型判断归属是主）；**Prompt 保留「基线已有模块名」清单段、只改标题与措辞**（如 `## 基线已有模块名（仅供参考，不强制复用）`，不再出现「优先复用」；不整段删）；按业务域判断归属（不确定/新域留空或新建）；`validate_module_name` 代码校验兜底——不再因已有模块名自动放行；**复用仅凭原文出现（子串匹配 `name in document_text`，沿用现口径不改词边界）；不沿用 17 期 `DOMAIN_ALIAS`、不新建第二套枚举/白名单**；否则丢弃；每批 1 次调用；契约键不变。
+- **既有测试**：更新 `test_ac_494_validate_module_name_reuse_existing_or_in_document`、`test_ac_494_prompt_contains_baseline_module_names_and_wording`、`test_ac_494_complete_details_passes_module_names_and_calls_once`；新增负例/对例：分享类不挂「文件传输列表」、文件分享原词可用、文件共享丢弃；**删除 `/logout→登录` 对例**；登记 §5 偏差。
+- **验证**：`pytest tests/incremental/test_match_semantic.py -q`；调用数/契约键断言。
+- **红线**：R24/R33/R37/R44/R30。
+
+### T300 · 18-A3 / 1.3（AC-513；依赖 T299a，**模型主判断 + 代码兜底**；B2）
+- **文件（≤5）**：`app/baselines/derive.py`；新增 `tests/baselines/test_derive_jump_expectations.py`。
+- **实现**：**定位=模型主判断 + 代码兜底**（模型按模板规则 10 主判；T300 仅在模型未遵守时兜底）；**落点选 ② `derive.py` 后处理，作用于候选树同模块的「全部候选功能」**（不是已入库基线 active 功能，不引用已入库基线 id）；按 `；`/`;`/换行拆句；跳转句=含「跳转」或「进入/打开…界面/页面」；下沉到本模块全部候选功能 expected_results（换行追加、去重）；非跳转句留模块级；模块级保留不清空（仅剩跳转句则原样保留）；无关模块负例。
+- **验证**：`pytest tests/baselines/test_derive_jump_expectations.py -q`（候选树同模块多候选功能全部追加、非跳转句留模块级、模块级不清空、无关模块负例）；注释/spec 明确「模型主判断 + 代码兜底（规则 10 主判、T300 兜底；候选树落点）」。
+- **红线**：R43/R44/R30。
+
+### T302 · 18-B2 / 3.2（AC-515）
+- **文件（≤5）**：`web/src/pages/MatchNewDraftPanel.tsx`；草稿 e2e（新增/既有）。
+- **实现**：采纳成功后顶部回执 Alert（已采纳 N/失败 M）+ 保留已采纳行（已采纳 Tag/筛选）；复用 `new-drafts?status=`；后端零改。
+- **验证**：build/lint；定向 e2e 全选采纳 15 条→回执 + 不空表 + 刷新可见；截图。
+- **红线**：R29/R30。
+
+### T304 · 18-B4 / 2.4（AC-517；M4）
+- **文件（≤5）**：`web/src/pages/MatchAnalysisPanel.tsx`；`tests/e2e/test_match_analysis_ui.py`（或新测试）。
+- **实现**：复用 `reviewedTargetKey`；分子=rows 中目标命中 active 标签集合的行数（共享目标 affected 行也计入），**分母=`snapshot.total`（changed+affected 总数；不用 `rows.length`——rows 是分页结果）**；更新 `本轮已评审 X 条 / 共 Y 条` + `Progress` percent；撤销同步回落；累加视图不显示。
+- **验证**：build/lint；定向 e2e 13393 12/12、13394 10/10、多行同目标、撤销回落；截图；无契约变更。
+- **红线**：R41/R29/R30。
+
+### T303a · 18-B3 / 2.3 后端（AC-516；B1/B4/M1/L1）
+- **文件（≤5）**：`app/incremental/apply.py`、`app/incremental/impact.py`、`app/incremental/service.py`（如需新 helper 模块）+ 新增 `tests/incremental/test_match_apply_writeback.py`；**不含 router/schema/契约锚点（归 T303c）**。
+- **实现**：端点=`POST /analyses/{analysis_id}/match-results/apply`（+ `ImpactReviewIn`/`ImpactReviewOut`，不碰旧 `/analyses/{id}/apply` 与 `ApplyResultOut`）；apply 时 1 次模型抽取（≤1 次/apply、0 变更 0 次、不重试、失败整批不写）；四字段白名单（`constraints`/`expected_results`/`function_desc`/`api_info`）只写变更涉及字段；归一化文本比较：相同去重、不同→409/needs_confirm；首次 confirm=false 整批不写；confirm=true 后 `function_desc` 覆盖、其余三字段换行追加为主；**抽 `update_function` 的非 commit helper**（function 内容变化 `version_no += 1`；功能点无 version_no；helper 自动写 `baseline.function.update`）；新 revision（submitted，`force_new`，不复用 18652，**`structure_json` 留空；approve 时用回写后的基线内容冻结**）与回写/标签同事务；**两个审计并存**：`baseline.function.update` + `incremental.match.writeback`（before/after+revision_id+model_call_count）；**权限沿用成员可写、访客 403（`ensure_match_member_writable`），不收紧管理员**；`category` 不动；不自动批准。
+- **验证**：`pytest tests/incremental/test_match_apply_writeback.py -q`（四字段/13393 样例 836→22775 constraints、835→6644 constraints/去重/409 无写入/confirm 覆盖追加/新 revision `structure_json` 留空与 approve 冻结/事务回滚/**双审计并存**/幂等/version_no/调用次数 0/1/失败不写/权限成员可写访客 403）。
+- **红线**：R40/R42/R44/R30。
+
+### T303c · 18-B3 / 2.3 契约+e2e（AC-516；依赖 T303a；B1/M2）
+- **文件（≤5）**：`app/incremental/schemas.py`、`app/incremental/match_router.py`、`scripts/check_frontend_contract.py`、`web/src/api/index.ts`、契约/集成 e2e 1 文件。
+- **实现**：`POST /analyses/{analysis_id}/match-results/apply`：`ImpactReviewIn` 增可选 `confirm?: bool`（默认 false）/`confirm_fields?: string[]`（保留 `items[]`）；`ImpactReviewOut` 追加 4 个**顶层扁平字段** `writeback_written_fields: list[str]` / `writeback_conflicts: list[dict]` / `writeback_needs_confirm: list[dict]` / `writeback_model_call_count: int`（保留既有 `reviewed_count`/`skipped_missing`；冲突/待确认对象形如 `{field, existing, incoming, reason}`）；409 `MATCH_WRITEBACK_CONFLICT` / `MATCH_WRITEBACK_CONFIRM_REQUIRED`；`web/src/api/index.ts` 的 `ImpactReviewResult` 同步 4 字段；**不碰旧 `/analyses/{id}/apply` 与 `ApplyResultOut`**；**PAIRS 37→38**（新增 1 对 `ImpactReviewOut ↔ ImpactReviewResult` 的 4 个 `writeback_*` 字段；既有对同步补字段）+ 端点 21 不变；变异：删任一 `writeback_*` 或 `confirm` 锚点→红→还原。
+- **验证**：`python scripts/check_frontend_contract.py`；契约/集成 e2e（首次 409 整批不写→confirm=true 成功；抽取失败整批不写）；变异记录。
+- **红线**：R25/R40/R42/R30。
+
+### T303b · 18-B3 / 2.3 前端（AC-516；依赖 T303c；M3）
+- **文件（≤5）**：`web/src/pages/MatchAnalysisPanel.tsx` / `MatchEntityTable.tsx`（文案/确认）、`web/src/api/client.ts`（`CODE_TEXT` 加 `MATCH_WRITEBACK_CONFLICT`/`MATCH_WRITEBACK_CONFIRM_REQUIRED` 中文）+ e2e（`test_match_analysis_ui.py` / `test_match_override_ui.py`）。
+- **实现**：成功提示「已应用 N 条并回写字段 X/Y…」；消费顶层扁平 `writeback_written_fields`/`writeback_conflicts`/`writeback_needs_confirm`/`writeback_model_call_count`；409/needs_confirm 展示字段/已有值/待写值并二次确认，带 `confirm=true`（可带 `confirm_fields`）重提；基线详情可见回写内容；不自动批准 revision。
+- **验证**：build/lint；定向 e2e 二次确认 + 基线详情可见 + 两 409 码中文文案；截图。
+- **红线**：R29/R40/R30。
+
+### T305 · 收尾（AC-518 / AC-519）
+- **内容**：真实模型在项目 5 / 新建 Matrix 项目复跑推导+增量；全量后端 + 全量 e2e + build/lint + 契约 + `0045` 新库往返 + 红线自检；回填三件套/PROGRESS/验证约定；截图。
+- **范围边界**：**非 Matrix 文档（订单/支付域）泛化测试不纳入第一阶段通过条件**（P2-2 第二阶段前置）；不得宣称「换文档能用」。
+- **验证命令**：后端全量（开工基线同口径）；e2e 全量；`npm run build`/`npm run lint`；`python scripts/check_frontend_contract.py`；迁移往返；红线自检表；真实模型记录。
+- **红线**：全部 R19~R44。
+- **依赖**：T295~T304 + T299a/T299b + T303a/T303c/T303b。
+
+---
+
+## 3. 变异测试清单（关键）
+
+| 变异 | 预期 |
+|---|---|
+| 0045 去掉 `function_desc` 或 `api_info` 示例键 | AC-508 单测红 |
+| 0045 降级不还原 V4 / 改动 V4 原句 | AC-508 单测红 |
+| T299a 对 provider 异常也重试 / 连续坏仍整次抛 | AC-511/512 红 |
+| T299b 不映射 `llm_output_invalid` 中文（露原码） | R19 / AC-512 红 |
+| T300 把非跳转句也下沉 / 清空模块级 / 下沉到同模块外或非候选功能 | AC-513 红 |
+| T301 恢复「已有模块名直接复用」/ 去掉原文校验 / 引入白名单或 `DOMAIN_ALIAS` | AC-514 红 |
+| T295 只改下拉值不重载数据 | AC-506 红 |
+| T296 恢复 `[type #id]` | AC-507 红 |
+| T304 改回标签去重数（7/12） | AC-517 红 |
+| T303a 归一化相同仍重复追加 / 不同值静默覆盖 / 直接调 `update_function` 逐条 commit / 复用 18652 / `structure_json` 非空 / 只写单审计 | AC-516 红 |
+| T303c 删除任一 `writeback_*` 顶层扁平字段或 `confirm` body 锚点 / 改回错误端点 `/analyses/{id}/apply` | 契约脚本 + 变异红 |
+
+---
+
+## 4. 文档回填约定（每个 Task 完成时）
+
+1. 在 tasks.md 本 Task 状态改为 `✅`，补：文件清单、实际命令与结果、AC 验收证据（含截图/库数据）、偏差/新发现。
+2. 同步 spec.md 若有口径变更（需用户同意）；同步方案稿 §若需要；更新 PROGRESS.md 进度（按项目惯例）。
+3. 实现 + 回填可同一提交；如需记录 commit hash，提交后 `git commit --amend` 补入同一提交。
+
+---
+
+## 5. 既有测试偏差登记（执行时填结果）
+
+| # | 文件 | 原断言 | 新口径 | Task | 状态 |
+|---|---|---|---|---|---|
+| D-1 | `tests/incremental/test_match_semantic.py` `test_ac_494_validate_module_name_reuse_existing_or_in_document` | 已有模块名即使不在原文也复用 | 模型主判断 + 代码兜底；**仅原文出现子串匹配（`name in document_text`）**；不沿用 `DOMAIN_ALIAS`、不新建白名单/枚举；否则丢弃 | T301 | ⬜ |
+| D-2 | `tests/incremental/test_match_semantic.py` `test_ac_494_prompt_contains_baseline_module_names_and_wording`、`test_ac_494_complete_details_passes_module_names_and_calls_once` | 含「优先复用基线已有模块名」 | **保留清单段、改标题与措辞**（如 `## 基线已有模块名（仅供参考，不强制复用）`，不再含「优先复用」）；按业务域判断、不确定/新域留空或新建 | T301 | ⬜ |
+| D-3 | `tests/e2e/test_match_override_ui.py` | 来源列显示「建议人工确认」+「（不改判）」 | 来源=模型判定/已人工改判 + 独立提示列；无「不改判」 | T298 | ⬜ |
+| D-4 | `tests/e2e/test_match_analysis_ui.py` | 进度条 7/12 等旧口径 | D2=B 行粒度 12/12、10/10；**分母 `snapshot.total`** | T304 | ⬜ |
+| D-5 | `tests/e2e/test_readability_audit_ui.py` | 未展开候选清单 | 展开后断言中文标签、无裸 ID/英文枚举 | T296 | ⬜ |
+| D-6 | 草稿 e2e | 采纳后空表 | 回执 + 已采纳可见 | T302 | ⬜ |
+
+---
+
+## 6. 第二阶段前置登记（不进入第一阶段）
+
+| # | 前置项 | 内容/验收 | 排期归属 | 状态 |
+|---|---|---|---|---|
+| P2-1 | 跨章上下文给「完整功能列表（模块→功能→功能点）」 | 不只标题；仍不改调用次数（N 章=N 次，R28）；评估 prompt 预算/截断；验收：单测上下文含模块→功能→功能点 + 真实模型复跑验证泛化 | 18 期第二阶段 | ⬜ |
+| P2-2 | T305 真实模型复跑另测一份非 Matrix 文档（订单/支付域） | 验证模型主判（跳转归属/模块归属/字段抽取）泛化，不只看 Matrix 项目 5；验收：非 Matrix 文档真实模型记录 + 人工判定表；不通过不得宣称可复用；第一阶段 T305 仅以 Matrix 项目 5/新建 Matrix 为通过条件 | 18 期第二阶段（可对齐 T305 复跑节点；不阻塞第一阶段收官） | ⬜ |
+| P2-3 | 枚举退化（映射表/白名单/正则缩窄为兜底） | 模型判准后将 17 期同域映射表（8 条）、T300 跳转句正则、T303a 四字段白名单/抽取校验等缩窄为兜底；不扩为主逻辑；**T301 无白名单/枚举可缩窄（仅原文出现子串校验）**；记录命中/兜底比例；保留兜底单测 | 18 期第二阶段 | ⬜ |
+
+> **边界声明**：第一阶段修完 10 条断点后「换文档能用」仍未达成；需 P2-1 ~ P2-3 完成后才可宣称可复用。
