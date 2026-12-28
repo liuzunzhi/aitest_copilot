@@ -49,7 +49,8 @@
 **18 期执行进度（2026-12-28）**：**执行中**（三件套 `specs/18-project5-issues-closure/`）——
 **T295 ✅**（18-B1 / 3.3 批次下拉刷新，AC-506）：`refreshBatches` 在 `startAnalysis` 创建后 / `finishRun` 成功后重拉并选中当前 analysis；切批次重载 tree/rows/已评审/章节勾选/选中行并丢弃过期响应；轮询在途保护 + 单次完成；e2e `tests/e2e/test_match_batches_refresh_ui.py` **3 passed**（切 B1 主表 12 行 + Tab② 15 草稿、B1→B2→B1、刷新后可切回、防竞态 progress×1 / match-batches×2）；`npm run build` ✓ / `npm run lint` 33 warnings 0 errors。
 **T296 ✅**（18-D1 / 2.2 候选清单裸 ID 中文化，AC-507）：`MatchTraceDrawer` 候选清单 Tag 改为「功能/功能点 · 名称」，未知类型组件本地兜底「其他 · 未知实体」（不改全局 `matchedTargetLabel`）；e2e `test_readability_audit_ui.py` 展开折叠区断言（readability 2 + context_drawer 4 = **6 passed**）。
-**T297 ✅**（18-A1 / 1.2 迁移 `0045`，AC-508/AC-509）：推导模板 V4→V5（仅输出 JSON 示例补 `function_desc`/`api_info` 两键，V4 规则 1~13 逐字保留，零 DDL，降级逐字还原 V4）；`pytest tests/migrations` **79 passed**；基线派生/结构 **36 passed**；build ✓ / lint 33 warnings 0 errors；变异 3/3 捕获。下一步：T298 / T299a。
+**T297 ✅**（18-A1 / 1.2 迁移 `0045`，AC-508/AC-509）：推导模板 V4→V5（仅输出 JSON 示例补 `function_desc`/`api_info` 两键，V4 规则 1~13 逐字保留，零 DDL，降级逐字还原 V4）；`pytest tests/migrations` **79 passed**；基线派生/结构 **36 passed**；build ✓ / lint 33 warnings 0 errors；变异 3/3 捕获。
+**T298 ✅**（18-D2 / 2.1 来源列拆分，AC-510）：`MatchEntityTable` 来源列固定「模型判定」/改判「已人工改判」+ 独立【提示】列（`match-entity-hint-{id}`：建议人工确认/置信度偏低/已人工改判）；删「（不改判）」；`matchMeta.MATCH_GUARD_NOTE_LABEL` 改中文说明；1024 视口布局 + Tooltip 扫描 e2e **7 passed**（override 4 + readability 2 + revoke 布局 1）；build ✓ / lint 33 warnings 0 errors。下一步：T299a / T301。
 
 **17 期一句话**：把项目 4 实测的 4 组 13 条问题按「基线结构语义 / 模块名推导闭环 / 呈现可读性」三路收口——
 **17-11** 字段分工两列 `function_desc` / `api_info` + 推导规则 12 / 13 · **17-12** 接口不独立成功能 + 同域归并兜底（有限枚举 + 先迁后合 + 步骤 5 保险）·

@@ -1,19 +1,20 @@
-"""【人工改判】/【撤销改判】/ 护栏文案可读化的前台闭环（17 期 T292b）。
+"""【人工改判】/【撤销改判】/ 护栏文案可读化的前台闭环（17 期 T292b；18 期 T298 扩）。
 
 页面入口：项目详情 →「增量分析」Tab → 主表（批次视图）。
 
-覆盖三件事（AC-495 / AC-497 / AC-502 + D10 / D11）：
+覆盖四件事（AC-495 / AC-497 / AC-502 + D10 / D11；18 期 AC-510）：
 
 1. **改判闭环**（`test_ac_495_497_override_flow_ui`）：
-   - 来源列 Tag 文案：「建议人工确认」（`constraint_keyword_hint`）与「置信度偏低」
-     （`MATCH_LOW_CONFIDENCE`）各自可见且区分，原护栏 Tag「护栏提示」不再出现；
-   - Tooltip 只中文说明、**不露原码**；
+   - **来源列固定「模型判定」**；**独立【提示】列**显示「建议人工确认」
+     （`constraint_keyword_hint`）/「置信度偏低」（`MATCH_LOW_CONFIDENCE`），
+     无提示为 `—`，原护栏 Tag「护栏提示」不再出现；
+   - Tooltip 只中文说明、**不露原码、不含「（不改判）」**；
    - 详情抽屉留痕段落去原码后缀（`match-trace-guard-{code}` testid 不改名）；
    - 改判弹窗下拉**只列本项目 / 本版本冻结结构**的实体（D10 前端过滤：他项目诱饵
      功能 + 冻结后新建的功能都不出现）→ 选目标 + 填说明 → 确认；
-   - 改判后：来源列变「已人工改判」、原护栏 Tag 消失、目标列变新目标名、
-     **该行自动勾选**（D11）、`应用变更 (1)`；API 回查 `overridden / guard_handled /
-     guard_note`（**原码留库**）。
+   - 改判后：来源列变「已人工改判」、提示列变「已人工改判」、原护栏提示消失、
+     目标列变新目标名、**该行自动勾选**（D11）、`应用变更 (1)`；API 回查
+     `overridden / guard_handled / guard_note`（**原码留库**）。
 2. **撤销改判 + 文案区分**（`test_ac_502_override_revert_and_copy_distinct_ui`）：
    - 初始态**确未勾选**（`应用变更 (0)` 禁用）→ UI 改判后自动勾选（D11）→
      【撤销改判】二次确认（含「已固化的标签不受影响」，与【撤销】的「误判 / 标签失效」
@@ -23,6 +24,10 @@
 3. **累加视图只读 + 提示条**（`test_ac_497_aggregate_view_no_override_ui`）：
    - 累加视图显示 `match-aggregate-override-tip`（改判只在批次视图可用）；
    - 无【改判】/【撤销改判】/【撤销】按钮（行仍可见，防空表假绿）。
+4. **来源/提示两列 + 1024 视口布局 + Tooltip 全文扫描**（18 期 T298 · AC-510）：
+   - 来源列恒「模型判定」；提示列 `match-entity-hint-{id}` 文本正确；
+   - 1024 视口表头不折行、列不重叠、行高 ≤ 40px、判定理由列仍 260px；
+   - 可见文本与 Tooltip 全文无「不改判」、无原码。
 
 造数口径：
 - 项目 / 模块 / 功能 / 功能点 / 文档 / 快照 / 分析记录 **全部走真实接口**；
@@ -361,30 +366,57 @@ def test_ac_495_497_override_flow_ui(
         )
     ).to_have_count(3, timeout=60_000)
 
-    # ---- ① 来源列 Tag 文案：三个 Tag 各自可见、互不混 ----
+    # ---- ① 来源列固定「模型判定」；独立【提示】列区分三种状态 ----
+    login_row = _row_of(wide_admin_page, row_login)
     hint_row = _row_of(wide_admin_page, row_hint)
-    expect(hint_row).to_contain_text("建议人工确认")
+    low_row = _row_of(wide_admin_page, row_low)
+    # 来源列：三行都固定「模型判定」
+    expect(login_row).to_contain_text("模型判定")
+    expect(hint_row).to_contain_text("模型判定")
+    expect(low_row).to_contain_text("模型判定")
+    # 提示列：无留痕 = —；护栏提示 = 建议人工确认；低置信 = 置信度偏低
+    expect(
+        wide_admin_page.get_by_test_id(f"match-entity-hint-{row_login}")
+    ).to_have_text("—")
+    expect(
+        wide_admin_page.get_by_test_id(f"match-entity-hint-{row_hint}")
+    ).to_contain_text("建议人工确认")
+    expect(
+        wide_admin_page.get_by_test_id(f"match-entity-hint-{row_low}")
+    ).to_contain_text("置信度偏低")
     expect(hint_row).not_to_contain_text("护栏提示")
     expect(hint_row).not_to_contain_text("constraint_keyword_hint")
-    low_row = _row_of(wide_admin_page, row_low)
-    expect(low_row).to_contain_text("置信度偏低")
-    expect(_row_of(wide_admin_page, row_login)).to_contain_text("模型判定")
-    # 页面文本层不出现原码（R19）
-    expect(wide_admin_page.locator("body")).not_to_contain_text(
-        "constraint_keyword_hint"
-    )
-    print("[断言] 护栏 Tag 文案：建议人工确认 / 置信度偏低 / 模型判定 区分且无原码")
-    shot(wide_admin_page, "guard-tags")
+    # 页面文本层不出现原码与旧措辞（R19）
+    body_text = wide_admin_page.locator("body").inner_text()
+    assert "constraint_keyword_hint" not in body_text
+    assert "不改判" not in body_text, "界面不得再出现「不改判」旧措辞"
+    print("[断言] 来源列固定模型判定；提示列：建议人工确认 / 置信度偏低 / —，无原码")
+    shot(wide_admin_page, "source-hint-columns")
 
-    # ---- ② Tooltip 只中文说明、不露原码 ----
-    hint_row.locator(".ant-tag").filter(has_text="建议人工确认").first.hover()
+    # ---- ② Tooltip 只中文说明、不露原码、不含「（不改判）」 ----
+    wide_admin_page.get_by_test_id(f"match-entity-hint-{row_hint}").locator(
+        ".ant-tag"
+    ).first.hover()
     tooltip = wide_admin_page.locator(".ant-tooltip:visible")
     expect(tooltip).to_contain_text("约束词提示", timeout=30_000)
-    expect(tooltip).not_to_contain_text("constraint_keyword_hint")
+    tooltip_text = tooltip.inner_text()
+    assert "constraint_keyword_hint" not in tooltip_text
+    assert "不改判" not in tooltip_text, f"Tooltip 仍含旧措辞：{tooltip_text}"
     shot(wide_admin_page, "guard-tooltip", full_page=False)
     wide_admin_page.mouse.move(5, 5)
     expect(wide_admin_page.locator(".ant-tooltip:visible")).to_have_count(0)
-    print("[断言] Tooltip 中文说明、不含原码")
+    # 低置信行 Tooltip 也不含旧措辞 / 原码
+    wide_admin_page.get_by_test_id(f"match-entity-hint-{row_low}").locator(
+        ".ant-tag"
+    ).first.hover()
+    low_tip = wide_admin_page.locator(".ant-tooltip:visible")
+    expect(low_tip).to_contain_text("低置信", timeout=30_000)
+    low_tip_text = low_tip.inner_text()
+    assert "MATCH_LOW_CONFIDENCE" not in low_tip_text
+    assert "不改判" not in low_tip_text, f"低置信 Tooltip 仍含旧措辞：{low_tip_text}"
+    wide_admin_page.mouse.move(5, 5)
+    expect(wide_admin_page.locator(".ant-tooltip:visible")).to_have_count(0)
+    print("[断言] Tooltip 中文说明：不含原码 / 不含「不改判」")
 
     # ---- ③ 详情抽屉留痕段落去原码后缀 ----
     wide_admin_page.get_by_test_id(f"match-entity-detail-{row_hint}").click()
@@ -446,6 +478,10 @@ def test_ac_495_497_override_flow_ui(
     )
     expect(overridden_tag).to_be_visible(timeout=60_000)
     expect(overridden_tag).to_have_text("已人工改判")
+    # 提示列也变「已人工改判」，原「建议人工确认」消失
+    expect(
+        wide_admin_page.get_by_test_id(f"match-entity-hint-{row_hint}")
+    ).to_contain_text("已人工改判")
     expect(_row_of(wide_admin_page, row_hint)).not_to_contain_text("建议人工确认")
     expect(
         wide_admin_page.get_by_test_id(f"match-entity-target-{row_hint}")
@@ -585,6 +621,10 @@ def test_ac_502_override_revert_and_copy_distinct_ui(
     expect(
         wide_admin_page.get_by_test_id(f"match-entity-target-{row_hint}")
     ).to_contain_text("登录失败次数限制")
+    # 撤销改判后提示列恢复「建议人工确认」
+    expect(
+        wide_admin_page.get_by_test_id(f"match-entity-hint-{row_hint}")
+    ).to_contain_text("建议人工确认")
     # **D11：恢复改判前原勾选态（未勾选）**
     expect(_row_of(wide_admin_page, row_hint).get_by_role("checkbox")).not_to_be_checked()
     expect(apply_btn).to_contain_text("应用变更 (0)")
@@ -664,3 +704,152 @@ def test_ac_497_aggregate_view_no_override_ui(
     ).to_have_count(0)
     shot(wide_admin_page, "aggregate-readonly")
     print("[断言] 累加视图：提示条可见 + 无改判/撤销改判/撤销按钮 + 行仍可见")
+
+
+# ---------------------------------------------------------------- 用例 4（18 期 T298 · AC-510）
+
+
+@pytest.mark.task("T298")
+def test_ac_510_source_hint_layout_1024_and_tooltip_scan_ui(
+    browser, base_url, admin_storage_state, api, make_user, shot
+) -> None:
+    """AC-510：来源列=模型判定 / 提示列独立；1024 视口不压列/表头；Tooltip 无「不改判」/原码。"""
+    ctx = _prepare(api, make_user)
+    row_login, row_hint, row_low = ctx["row_ids"]
+
+    context = browser.new_context(
+        base_url=base_url,
+        storage_state=admin_storage_state,
+        viewport={"width": 1024, "height": 900},
+    )
+    page = context.new_page()
+    try:
+        page.goto("/projects")
+        _open_match_panel(page, ctx["project"]["name"])
+        expect(page.get_by_test_id("match-entity-table")).to_be_visible(
+            timeout=60_000
+        )
+        expect(
+            page.locator("[data-testid='match-entity-table'] tbody tr.ant-table-row")
+        ).to_have_count(3, timeout=60_000)
+
+        # ---- ① 来源 / 提示两列都在，提示 testid 文本正确 ----
+        header_texts = [
+            text.strip()
+            for text in page.locator(
+                "[data-testid='match-entity-table'] thead th"
+            ).all_inner_texts()
+        ]
+        assert "来源" in header_texts, f"表头缺【来源】列：{header_texts}"
+        assert "提示" in header_texts, f"表头缺【提示】列：{header_texts}"
+        expect(page.get_by_test_id(f"match-entity-hint-{row_login}")).to_have_text("—")
+        expect(
+            page.get_by_test_id(f"match-entity-hint-{row_hint}")
+        ).to_contain_text("建议人工确认")
+        expect(
+            page.get_by_test_id(f"match-entity-hint-{row_low}")
+        ).to_contain_text("置信度偏低")
+
+        # ---- ② 1024 视口：表头不折行 / 列不重叠 / 行高 ≤ 40 / 判定理由列 260 ----
+        metrics = page.evaluate(
+            """() => {
+          const table = document.querySelector('[data-testid="match-entity-table"]');
+          const rows = [...table.querySelectorAll('tbody tr.ant-table-row')];
+          const ths = [...table.querySelectorAll('thead th')];
+          const boxes = ths.map((th) => {
+            const r = th.getBoundingClientRect();
+            return {
+              text: (th.textContent || '').trim(),
+              left: r.left,
+              right: r.right,
+              height: r.height,
+              width: r.width,
+            };
+          });
+          const overlaps = [];
+          for (let i = 0; i < boxes.length - 1; i += 1) {
+            if (boxes[i].right > boxes[i + 1].left + 1) {
+              overlaps.push([boxes[i].text, boxes[i + 1].text]);
+            }
+          }
+          const widthOf = (name) => {
+            const found = boxes.find((b) => b.text === name);
+            return found ? found.width : 0;
+          };
+          return {
+            rowHeights: rows.map((r) => Math.round(r.getBoundingClientRect().height)),
+            headerWrapped: boxes.filter((b) => b.height > 44).map((b) => b.text),
+            overlaps,
+            reasonWidth: widthOf('判定理由'),
+            sourceWidth: widthOf('来源'),
+            hintWidth: widthOf('提示'),
+            scrollWidth: table.querySelector('.ant-table-content')
+              ? table.querySelector('.ant-table-content').scrollWidth
+              : 0,
+            clientWidth: table.querySelector('.ant-table-content')
+              ? table.querySelector('.ant-table-content').clientWidth
+              : 0,
+          };
+        }"""
+        )
+        print(f"[测量] 1024 视口主表布局 = {metrics}")
+        assert metrics["rowHeights"], "没量到数据行——主表是空的？"
+        assert max(metrics["rowHeights"]) <= 40, (
+            f"1024 视口行高 {max(metrics['rowHeights'])} > 40（提示列撑高了行）"
+        )
+        assert not metrics["headerWrapped"], (
+            f"1024 视口表头折行：{metrics['headerWrapped']}"
+        )
+        assert not metrics["overlaps"], (
+            f"1024 视口表头列重叠：{metrics['overlaps']}"
+        )
+        assert metrics["reasonWidth"] >= 259, (
+            f"【判定理由】列被压缩：{metrics['reasonWidth']}"
+        )
+        assert metrics["sourceWidth"] >= 99, (
+            f"【来源】列被压缩：{metrics['sourceWidth']}"
+        )
+        assert metrics["hintWidth"] >= 119, (
+            f"【提示】列被压缩：{metrics['hintWidth']}"
+        )
+
+        # ---- ③ Tooltip 全文扫描：无「不改判」/ 原码 / 裸 ID ----
+        body_text = page.locator("body").inner_text()
+        assert "不改判" not in body_text, "页面可见文本不得含「不改判」"
+        for raw in ("constraint_keyword_hint", "MATCH_LOW_CONFIDENCE"):
+            assert raw not in body_text, f"页面可见文本出现原码 {raw}"
+
+        tip_texts: list[str] = []
+        for row_id in (row_hint, row_low):
+            page.get_by_test_id(f"match-entity-hint-{row_id}").locator(
+                ".ant-tag"
+            ).first.hover()
+            tip = page.locator(".ant-tooltip:visible")
+            expect(tip).to_be_visible(timeout=30_000)
+            tip_text = tip.inner_text()
+            tip_texts.append(tip_text)
+            assert "不改判" not in tip_text, f"Tooltip 含旧措辞：{tip_text}"
+            for raw in ("constraint_keyword_hint", "MATCH_LOW_CONFIDENCE"):
+                assert raw not in tip_text, f"Tooltip 含原码 {raw}：{tip_text}"
+            assert "#" not in tip_text, f"Tooltip 含裸 ID：{tip_text}"
+            page.mouse.move(5, 5)
+            expect(page.locator(".ant-tooltip:visible")).to_have_count(0)
+
+        # 恢复表格滚动到最左，截图核对来源/提示两列布局
+        page.evaluate(
+            """() => {
+          const wrap = document.querySelector(
+            '[data-testid="match-entity-table"] .ant-table-content'
+          );
+          if (wrap) wrap.scrollLeft = 0;
+        }"""
+        )
+        page.wait_for_timeout(200)
+        shot(page, "ac510-1024-source-hint")
+        print(
+            f"[断言] AC-510（1024）：表头单行/不重叠 · 行高 {max(metrics['rowHeights'])}px · "
+            f"判定理由 {round(metrics['reasonWidth'])}px · 来源 {round(metrics['sourceWidth'])}px · "
+            f"提示 {round(metrics['hintWidth'])}px · Tooltip 无「不改判」/原码"
+        )
+    finally:
+        context.close()

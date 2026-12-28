@@ -239,7 +239,7 @@ export const MATCH_DEGRADED_REASON_LABEL: Record<string, string> = {
  */
 export const MATCH_GUARD_NOTE_LABEL: Record<string, string> = {
   constraint_keyword_hint:
-    '约束词提示：含约束词（有效期 / 次数 / 上限…），可能是已有功能的规则改动，建议人工确认（不改判）',
+    '约束词提示：含约束词（有效期 / 次数 / 上限…），可能是已有功能的规则改动，建议人工确认',
   forced_modify_by_constraint_keyword:
     '约束词护栏：参数 / 阈值类实体强制改判为「变更」',
   MATCH_LOW_CONFIDENCE: '低置信：低于阈值，仅标记待人工确认，不自动写入基线',
@@ -272,14 +272,20 @@ export function guardNoteSource(
 }
 
 /**
- * 来源列 Tag 文案（17 期 T292 · D8 ③ / 17-8）。
+ * 来源 / 提示两列的 Tag 文案（17 期 T292 · D8 ③ / 17-8；18 期 T298 拆两列）。
+ *
+ * **18 期 T298 · AC-510**：来源列固定「模型判定」/「已人工改判」；
+ * 提示列单独显示：
+ * - `forced`：「护栏改判」；
+ * - `hint`：「建议人工确认」（实体含规则类信号）；
+ * - `lowconf`：「置信度偏低」（模型自己没把握）；
+ * - `handled`：「已人工改判」（人工改判后护栏提示已处理）。
  *
  * **护栏提示「建议人工确认」与低置信「置信度偏低」必须区分**：
  * 前者是「实体含规则类信号」，后者是「模型自己没把握」——成因不同，
  * 合并会丢信息。
  *
- * `handled`：人工改判后护栏提示**已处理** → Tag 换成「已人工改判」
- * （原 `guard_note` 原码**留库不动**，只是不再上界面）。
+ * 原 `guard_note` 原码**留库不动**，只是不再上界面。
  */
 export const MATCH_GUARD_TAG: Record<
   MatchGuardSource | 'handled',

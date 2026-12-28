@@ -124,6 +124,9 @@ const SOURCE_VERSION_COLUMN_WIDTH = 90
  */
 const ACTION_COLUMN_WIDTH = 260
 
+/** 【提示】列宽（18 期 T298 · AC-510：建议人工确认 / 置信度偏低 / 已人工改判）。 */
+const HINT_COLUMN_WIDTH = 120
+
 /**
  * 表格总宽（各列宽之和 + 行首复选框列）。
  *
@@ -138,6 +141,7 @@ const TABLE_TOTAL_WIDTH =
   220 +
   REASON_COLUMN_WIDTH +
   100 +
+  HINT_COLUMN_WIDTH +
   ACTION_COLUMN_WIDTH +
   60
 
@@ -195,8 +199,9 @@ function ReasonCell({
  * | 4 | 置信度 | 可排序；低于阈值标黄 |
  * | 5 | 匹配到的基线 | 名字优先（裸 id 只作兜底） |
  * | 6 | 判定理由 | **单行截断**，绝不撑行高 |
- * | 7 | 来源 | 命中渠道 |
- * | 8 | 操作 | 【详情】 |
+ * | 7 | 来源 | 判定主体（模型判定 / 已人工改判） |
+ * | 8 | 提示 | 建议人工确认 / 置信度偏低 / 已人工改判 |
+ * | 9 | 操作 | 【详情】 |
  *
  * **类别与影响等级是两套色系**（spec §3.8）：类别用语义色（绿 / 橙 / 蓝），
  * 影响等级用中性灰阶 + high 标红——混用会让「变更-high」与「受影响-high」
@@ -343,12 +348,9 @@ export default function MatchEntityTable({
       title: '来源',
       key: 'source',
       width: 100,
-      // **四种来源要分开说**（15.5 hotfix → 17 期 T292 · D8 ③ / 17-8）：
-      // 留痕**不等于**改判——把「提示 / 低置信」也标成「护栏改判」，
-      // 用户会以为模型判的结论被程序动过。
-      // **17 期 T292**：Tag 文案改中文语义（「建议人工确认」/「置信度偏低」），
-      // Tooltip 只挂中文说明（**不露原码**，原码仍留库）；
-      // 人工改判后（`guard_handled`）护栏提示已处理 → 显示「已人工改判」。
+      // **18 期 T298 · AC-510：来源列固定展示判定主体**——
+      // 模型给出结论 = 「模型判定」；人工改判后（`guard_handled`）= 「已人工改判」。
+      // 护栏提示 / 低置信不再占用来源列，统一挪到独立【提示】列。
       render: (_: unknown, row) => {
         if (row.guard_handled) {
           return (
@@ -362,18 +364,43 @@ export default function MatchEntityTable({
             </Tooltip>
           )
         }
+        return (
+          <Tag color={MATCH_GUARD_TAG.none.color}>
+            {MATCH_GUARD_TAG.none.label}
+          </Tag>
+        )
+      },
+    },
+    {
+      title: '提示',
+      key: 'hint',
+      width: HINT_COLUMN_WIDTH,
+      // **独立【提示】列**（T298）：建议人工确认 / 置信度偏低 / 已人工改判；
+      // 无留痕显示 `—`。Tooltip 只中文说明（不露原码，原码留库）。
+      render: (_: unknown, row) => {
+        if (row.guard_handled) {
+          return (
+            <span data-testid={`match-entity-hint-${row.id}`}>
+              <Tooltip title="已人工改判：护栏提示已处理">
+                <Tag color={MATCH_GUARD_TAG.handled.color}>
+                  {MATCH_GUARD_TAG.handled.label}
+                </Tag>
+              </Tooltip>
+            </span>
+          )
+        }
         const source = guardNoteSource(row.guard_note)
         if (source === 'none') {
-          return (
-            <Tag color={MATCH_GUARD_TAG.none.color}>
-              {MATCH_GUARD_TAG.none.label}
-            </Tag>
-          )
+          return <span data-testid={`match-entity-hint-${row.id}`}>—</span>
         }
         const meta = MATCH_GUARD_TAG[source]
         const tip = guardNoteTooltip(row.guard_note)
         const tag = <Tag color={meta.color}>{meta.label}</Tag>
-        return tip ? <Tooltip title={tip}>{tag}</Tooltip> : tag
+        return (
+          <span data-testid={`match-entity-hint-${row.id}`}>
+            {tip ? <Tooltip title={tip}>{tag}</Tooltip> : tag}
+          </span>
+        )
       },
     },
     // ---- 累加视图专属两列（批次视图不渲染）----

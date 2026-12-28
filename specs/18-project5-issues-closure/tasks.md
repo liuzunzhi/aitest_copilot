@@ -1,6 +1,6 @@
 # 18 期 · 项目 5 暴露 10 条问题闭环（tasks）
 
-> **状态**：**执行中**（2026-12-28 开工；**T295 ✅ / T296 ✅ / T297 ✅**，其余 `⬜ 待办`）；2026-12-28 按评审意见修订。
+> **状态**：**执行中**（2026-12-28 开工；**T295 ✅ / T296 ✅ / T297 ✅ / T298 ✅**，其余 `⬜ 待办`）；2026-12-28 按评审意见修订。
 > **spec**：`specs/18-project5-issues-closure/spec.md`
 > **plan**：`specs/18-project5-issues-closure/plan.md`
 > **方案稿**：`.trae/documents/18-project5-issues-closure.md`
@@ -47,7 +47,7 @@
 | **T295** | 18-B1 / 3.3 | P1（排最前） | AC-506 | 批次下拉刷新 + 切 B1 恢复 12 行/15 草稿 + 防竞态/重置/往返/刷新 | 无 | ✅ |
 | **T296** | 18-D1 / 2.2 | **P0** | AC-507 | 候选清单裸 ID 中文化（复用 `matchMeta` 词典；**本地兜底「其他 · 未知实体」，不改全局 `matchedTargetLabel`**）；展开 e2e | 无 | ✅ |
 | **T297** | 18-A1 / 1.2 | **P0** | AC-508 / AC-509 | 迁移 `0045`（V5 示例补两键，零 DDL，降级逐字 V4）；V4 规则 1~13 保留 | 无 | ✅ |
-| **T298** | 18-D2 / 2.1 | P1 | AC-510 | 来源列「模型判定/已人工改判」+ 独立提示列；去「不改判」；1024 视口/tooltip 扫描 | 无 | ⬜ |
+| **T298** | 18-D2 / 2.1 | P1 | AC-510 | 来源列「模型判定/已人工改判」+ 独立提示列；去「不改判」；1024 视口/tooltip 扫描 | 无 | ✅ |
 | **T299a** | 18-A2 / 1.1 | P1 | AC-511 / AC-512 | 后端单章坏 JSON 重试 1 次/跳过继续；`skipped_chapters` reason + `DeriveStats` 部分失败字段 | 无 | ⬜ |
 | **T299b** | 18-A2 / 1.1 | P1 | AC-512 | 前端 `aiProgress.ts` 中文映射 `llm_output_invalid: '模型输出非法'`（R19）+ `BaselineDeriveStats` 类型同步 | T299a | ⬜ |
 | **T301** | 18-C1 / 3.1 | P1 | AC-514 | 模型主判断 + 代码兜底（模型判断归属为主、`validate_module_name` 仅原文子串兜底）；不沿用 `DOMAIN_ALIAS`/不新建白名单；Prompt 保留清单段改标题措辞；改既有测试 | 无 | ⬜ |
@@ -102,6 +102,11 @@
 - **实现**：来源列=模型判定/已人工改判；独立提示列（建议人工确认/置信度偏低/已人工改判）；删除「（不改判）」；`guard_note` 原码留库；新增 `match-entity-hint-{id}`（既有 testid 零改名）；1024 视口不压列/表头。
 - **验证**：build/lint；定向 e2e + tooltip 全文扫描无「不改判」与原码；截图。
 - **红线**：R19/R29/R30。
+- **执行记录（2026-12-28 · ✅）**：
+  - **文件清单（3 文件，≤5）**：`web/src/pages/MatchEntityTable.tsx`（改：来源列固定「模型判定」/改判后「已人工改判」仍用 `match-entity-overridden-{id}`；新增独立【提示】列 + `match-entity-hint-{id}`，建议人工确认/置信度偏低/已人工改判，无留痕显示 `—`；新增 `HINT_COLUMN_WIDTH=120` 并计入 `TABLE_TOTAL_WIDTH`）；`web/src/pages/matchMeta.ts`（删「（不改判）」后缀 + 注释更新，`guard_note` 原码留库）；`tests/e2e/test_match_override_ui.py`（3 既有用例改断言 + 新增 AC-510 1024 布局/工具提示扫描用例 1 条）。文档回填不计。
+  - **命令与结果**：`npm run build` ✓（3236 modules，4.12s）；`npm run lint` **33 warnings / 0 errors**（零新增）；`python scripts/run_e2e.py -- -k "match_override_ui or readability_audit_ui or test_match_revoke_keeps_row_height_and_no_overflow_ui" -q --no-header -s` → **7 passed / 0 failed**（override 4：改判闭环 / 撤销改判 / 累加只读 / AC-510 新用例；readability 2；revoke 布局红线 1）。
+  - **AC-510 逐条证据**：① hint 行来源「模型判定」+ 提示「建议人工确认」；low 行来源「模型判定」+ 提示「置信度偏低」；无留痕行提示 `—`；② 改判后来源列（`match-entity-overridden-{id}`）与提示列均「已人工改判」，原「建议人工确认」消失；撤销改判后恢复「建议人工确认」；③ Tooltip 全文扫描无「不改判」、无 `constraint_keyword_hint` / `MATCH_LOW_CONFIDENCE`、无裸 ID；页面可见文本无「不改判」与原码；④ `guard_note` 原码 API 回查仍留库（`constraint_keyword_hint`）；⑤ **1024 视口**实测：行高 **33px**、表头折行 0、列重叠 0、判定理由 **264.75px**、来源 **101.81px**、提示 **122.19px**、`scrollWidth=clientWidth=1560`；⑥ 既有 testid 零改名（`match-entity-overridden-{id}` 保留），新增 `match-entity-hint-{id}`；⑦ R19：主表/详情/改判弹窗/丢弃面板 e2e 仍洁净。
+  - **截图核对**（`.screenshots/T292/` 与 `.screenshots/T298/`）：`source-hint-columns`（来源=模型判定、提示=建议人工确认/置信度偏低/—）、`guard-tooltip`（Tooltip 中文且无「（不改判）」）、`override-success`（来源/提示两列均「已人工改判」）、`ac510-1024-source-hint`（1024 视口表头单行不重叠）——逐张核对无折行/错位/空白。
 
 ### T299a · 18-A2 / 1.1 后端（AC-511 / AC-512，M4 拆分）
 - **文件（≤5）**：`app/baselines/derive.py`、`app/baselines/service.py`、`app/baselines/schemas.py`（`DeriveStats` 加 `failed_chapters`/`partial_failure`）、`tests/baselines/test_derive.py`（或新增 `test_derive_retry.py`）。
@@ -199,7 +204,7 @@
 |---|---|---|---|---|---|
 | D-1 | `tests/incremental/test_match_semantic.py` `test_ac_494_validate_module_name_reuse_existing_or_in_document` | 已有模块名即使不在原文也复用 | 模型主判断 + 代码兜底；**仅原文出现子串匹配（`name in document_text`）**；不沿用 `DOMAIN_ALIAS`、不新建白名单/枚举；否则丢弃 | T301 | ⬜ |
 | D-2 | `tests/incremental/test_match_semantic.py` `test_ac_494_prompt_contains_baseline_module_names_and_wording`、`test_ac_494_complete_details_passes_module_names_and_calls_once` | 含「优先复用基线已有模块名」 | **保留清单段、改标题与措辞**（如 `## 基线已有模块名（仅供参考，不强制复用）`，不再含「优先复用」）；按业务域判断、不确定/新域留空或新建 | T301 | ⬜ |
-| D-3 | `tests/e2e/test_match_override_ui.py` | 来源列显示「建议人工确认」+「（不改判）」 | 来源=模型判定/已人工改判 + 独立提示列；无「不改判」 | T298 | ⬜ |
+| D-3 | `tests/e2e/test_match_override_ui.py` | 来源列显示「建议人工确认」+「（不改判）」 | 来源=模型判定/已人工改判 + 独立提示列；无「不改判」 | T298 | ✅ |
 | D-4 | `tests/e2e/test_match_analysis_ui.py` | 进度条 7/12 等旧口径 | D2=B 行粒度 12/12、10/10；**分母 `snapshot.total`** | T304 | ⬜ |
 | D-5 | `tests/e2e/test_readability_audit_ui.py` | 未展开候选清单 | 展开后断言中文标签、无裸 ID/英文枚举 | T296 | ✅ |
 | D-6 | 草稿 e2e | 采纳后空表 | 回执 + 已采纳可见 | T302 | ⬜ |
