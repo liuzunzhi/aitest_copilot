@@ -245,6 +245,21 @@ function RawContextBlock({
   )
 }
 
+/** 候选清单 Tag 的未知类型兜底文案（18 期 T296 · AC-507 / R39）。 */
+const CANDIDATE_UNKNOWN_TARGET_LABEL = '其他 · 未知实体'
+
+/**
+ * 候选清单一行 Tag 的中文可读名（18 期 T296 · AC-507）。
+ *
+ * 复用 `matchMeta.MATCH_ENTITY_TYPE_LABEL` 类型词典；**未知类型兜底只在本组件本地做**
+ * （不改全局 `matchMeta.matchedTargetLabel`），固定显示「其他 · 未知实体」。
+ */
+function candidateTargetLabel(item: MatchCandidateSnapshotItem): string {
+  const typeLabel = MATCH_ENTITY_TYPE_LABEL[item.target_type]
+  if (!typeLabel) return CANDIDATE_UNKNOWN_TARGET_LABEL
+  return `${typeLabel} · ${item.name || '未知实体'}`
+}
+
 /**
  * ③段的「模型这一轮看到的候选清单」（15.6 期 T263 · AC-445）。
  *
@@ -316,9 +331,8 @@ function CandidateSnapshotBlock({
             >
               <Space size={4} wrap>
                 <Tag color="geekblue">
-                  {`[${item.target_type} #${item.target_id}]`}
+                  {candidateTargetLabel(item)}
                 </Tag>
-                <Typography.Text strong>{item.name}</Typography.Text>
                 {item.description ? (
                   <Typography.Text type="secondary">
                     {item.description}

@@ -8,11 +8,13 @@
 - 已知原码字面量（`constraint_keyword_hint`）；
 - 裸 ID（`#123`）。
 
-> **范围说明**：存量登记项（见 `PROGRESS.md` 17-10 整改清单，如详情抽屉③段候选
-> 清单展开后的 `[function #id]` 标签、各抽屉标题的 `#id` 兜底、详情页顶栏
-> `项目 #id` 的 URL 直开兜底）**不在本断言范围**——它们是 17 期之前既有行为、
-> 按用户 2026-12-26 拍板只登记不顺手修。本用例不展开候选清单，只扫 17 期修复后
-> 的可见界面（主表 / 抽屉 / 改判弹窗 / 丢弃面板 / 基线详情面板）。
+> **范围说明**：存量登记项（见 `PROGRESS.md` 17-10 整改清单，如各抽屉标题的
+> `#id` 兜底、详情页顶栏 `项目 #id` 的 URL 直开兜底）**不在本断言范围**——
+> 按用户 2026-12-26 拍板只登记不顺手修。
+>
+> **18 期 T296 · AC-507**：详情抽屉③段候选清单展开后已改为中文可读名
+> （`功能 · 名称` / `功能点 · 名称`，未知类型本地兜底 `其他 · 未知实体`），
+> 本用例追加展开折叠区断言：可见文本无裸 ID、无英文枚举。
 """
 
 import json
@@ -22,7 +24,11 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from tests.e2e.helpers import baseline_node, unique_name as _name
-from tests.e2e.support import mark_analysis_succeeded, seed_match_results
+from tests.e2e.support import (
+    mark_analysis_succeeded,
+    seed_match_candidates,
+    seed_match_results,
+)
 from tests.e2e.incremental_helpers import (
     approve_snapshot as _approve_snapshot,
 )
@@ -183,10 +189,43 @@ def _prepare_match(api, make_user) -> dict:
             "match_filtered_truncated": False,
         },
     )
+    feature_point_id = int(fn_a["id"]) + 5000
+    unknown_type = "external_target"
+    unknown_id = 424242
+    seed_match_candidates(
+        analysis_id,
+        [
+            {
+                "target_type": "function",
+                "target_id": int(fn_a["id"]),
+                "name": "账号密码登录",
+                "description": "用户输入账号与密码完成登录",
+                "function_name": "登录",
+                "module_name": "登录模块",
+                "source_chapter": "2.1 账号密码登录",
+            },
+            {
+                "target_type": "feature_point",
+                "target_id": feature_point_id,
+                "name": "记住密码",
+                "description": "勾选后保持登录状态",
+                "function_name": "账号密码登录",
+                "module_name": "登录模块",
+                "source_chapter": "2.1 账号密码登录",
+            },
+            {
+                "target_type": unknown_type,
+                "target_id": unknown_id,
+                "name": "外部实体",
+                "description": "未知类型兜底验证",
+            },
+        ],
+    )
     mark_analysis_succeeded(analysis_id)
     print(
         f"[造数登记] 项目 id={project['id']}（{project['name']}）· 分析 id={analysis_id}"
-        f" · 结果行 id={row_ids} —— 这几条是我造的，请勿同时操作"
+        f" · 结果行 id={row_ids} · 候选 3 条"
+        " —— 这几条是我造的，请勿同时操作"
     )
     return {
         "project": project,
@@ -195,6 +234,9 @@ def _prepare_match(api, make_user) -> dict:
         "fn_b": fn_b,
         "analysis_id": analysis_id,
         "row_ids": row_ids,
+        "feature_point_id": feature_point_id,
+        "unknown_type": unknown_type,
+        "unknown_id": unknown_id,
     }
 
 
@@ -243,13 +285,57 @@ def test_ac_500_match_surfaces_no_machine_code_ui(
     expect(wide_admin_page.locator(".ant-tooltip:visible")).to_have_count(0)
     shot(wide_admin_page, "ac-500-match-panel")
 
-    # ---- 详情抽屉（不展开③段候选清单：候选清单 `[function #id]` 为存量登记项）----
+    # ---- 详情抽屉 ----
     wide_admin_page.get_by_test_id(f"match-entity-detail-{row_login}").click()
     drawer = wide_admin_page.get_by_test_id("match-trace-drawer")
     expect(drawer).to_be_visible(timeout=30_000)
     wide_admin_page.wait_for_timeout(300)
     _assert_clean_text(wide_admin_page, drawer, "详情抽屉")
     shot(wide_admin_page, "ac-500-detail-drawer", full_page=False)
+
+    # ---- 展开③段候选清单（18 期 T296 · AC-507）----
+    toggle = wide_admin_page.get_by_test_id("match-trace-candidates-toggle")
+    expect(toggle).to_contain_text("模型这一轮看到的候选清单（3 条）")
+    expect(
+        wide_admin_page.get_by_test_id("match-trace-candidates-list")
+    ).to_have_count(0)
+    toggle.click()
+    candidates_list = wide_admin_page.get_by_test_id("match-trace-candidates-list")
+    expect(candidates_list).to_be_visible(timeout=30_000)
+    expect(wide_admin_page.get_by_test_id("match-trace-candidate-count")).to_contain_text(
+        "共 3 条"
+    )
+
+    fn_a_id = int(ctx["fn_a"]["id"])
+    hit_row = wide_admin_page.get_by_test_id(
+        f"match-trace-candidate-function-{fn_a_id}"
+    )
+    expect(hit_row).to_contain_text("功能 · 账号密码登录")
+    expect(hit_row).to_contain_text("命中")
+    fp_row = wide_admin_page.get_by_test_id(
+        f"match-trace-candidate-feature_point-{ctx['feature_point_id']}"
+    )
+    expect(fp_row).to_contain_text("功能点 · 记住密码")
+    unknown_row = wide_admin_page.get_by_test_id(
+        f"match-trace-candidate-{ctx['unknown_type']}-{ctx['unknown_id']}"
+    )
+    expect(unknown_row).to_contain_text("其他 · 未知实体")
+    # 命中高亮保留（且仍只有一条命中）
+    expect(wide_admin_page.get_by_test_id("match-trace-candidate-hit")).to_have_count(1)
+
+    # 可见文本全文断言：无裸 ID、无英文枚举（含未知类型原值也不上屏）
+    _assert_clean_text(wide_admin_page, candidates_list, "详情抽屉候选清单")
+    candidate_text = candidates_list.inner_text()
+    for enum_token in ("function", "feature_point", ctx["unknown_type"]):
+        assert enum_token not in candidate_text, (
+            f"候选清单出现英文枚举 {enum_token!r}：{candidate_text}"
+        )
+    print(
+        "[断言] AC-507：候选清单展开 → 功能 · 账号密码登录 / 功能点 · 记住密码 / "
+        "其他 · 未知实体 · 无英文枚举 / 无裸 ID · 命中高亮保留"
+    )
+    shot(wide_admin_page, "ac-507-candidates-expanded", full_page=False)
+
     wide_admin_page.keyboard.press("Escape")
     expect(drawer).to_be_hidden(timeout=10_000)
 

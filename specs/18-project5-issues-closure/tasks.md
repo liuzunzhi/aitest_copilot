@@ -1,6 +1,6 @@
 # 18 期 · 项目 5 暴露 10 条问题闭环（tasks）
 
-> **状态**：**执行中**（2026-12-28 开工；**T295 ✅**，其余 `⬜ 待办`）；2026-12-28 按评审意见修订。
+> **状态**：**执行中**（2026-12-28 开工；**T295 ✅ / T296 ✅**，其余 `⬜ 待办`）；2026-12-28 按评审意见修订。
 > **spec**：`specs/18-project5-issues-closure/spec.md`
 > **plan**：`specs/18-project5-issues-closure/plan.md`
 > **方案稿**：`.trae/documents/18-project5-issues-closure.md`
@@ -45,7 +45,7 @@
 | Task | 候选/问题 | 优先级 | AC | 核心交付 | 依赖 | 状态 |
 |---|---|---|---|---|---|---|
 | **T295** | 18-B1 / 3.3 | P1（排最前） | AC-506 | 批次下拉刷新 + 切 B1 恢复 12 行/15 草稿 + 防竞态/重置/往返/刷新 | 无 | ✅ |
-| **T296** | 18-D1 / 2.2 | **P0** | AC-507 | 候选清单裸 ID 中文化（复用 `matchMeta` 词典；**本地兜底「其他 · 未知实体」，不改全局 `matchedTargetLabel`**）；展开 e2e | 无 | ⬜ |
+| **T296** | 18-D1 / 2.2 | **P0** | AC-507 | 候选清单裸 ID 中文化（复用 `matchMeta` 词典；**本地兜底「其他 · 未知实体」，不改全局 `matchedTargetLabel`**）；展开 e2e | 无 | ✅ |
 | **T297** | 18-A1 / 1.2 | **P0** | AC-508 / AC-509 | 迁移 `0045`（V5 示例补两键，零 DDL，降级逐字 V4）；V4 规则 1~13 保留 | 无 | ⬜ |
 | **T298** | 18-D2 / 2.1 | P1 | AC-510 | 来源列「模型判定/已人工改判」+ 独立提示列；去「不改判」；1024 视口/tooltip 扫描 | 无 | ⬜ |
 | **T299a** | 18-A2 / 1.1 | P1 | AC-511 / AC-512 | 后端单章坏 JSON 重试 1 次/跳过继续；`skipped_chapters` reason + `DeriveStats` 部分失败字段 | 无 | ⬜ |
@@ -79,6 +79,11 @@
 - **实现**：③段候选清单 Tag 中文可读名；复用 `matchMeta` 类型词典；**未知类型兜底只在本组件候选清单 Tag 本地做：「其他 · 未知实体」；不改全局 `matchMeta.matchedTargetLabel`（仍 `?? targetType`，其余 5 处调用不受影响）**；候选区块/数量/高亮保留；`match-trace-candidate-{type}-{id}` 零改名。
 - **验证**：build/lint；定向 e2e 只展开候选清单断言无 `#\d+`、无英文枚举、中文名/未知类型「其他 · 未知实体」；截图。
 - **红线**：R19/R39/R29/R30。
+- **执行记录（2026-12-28 · ✅）**：
+  - **文件清单（2 文件，≤5）**：`web/src/pages/MatchTraceDrawer.tsx`（改：新增组件本地 `candidateTargetLabel` + `CANDIDATE_UNKNOWN_TARGET_LABEL='其他 · 未知实体'`，Tag 由 `[type #id]` 改为「类型 · 名称」；去掉重复独立名称文本；**未改 `matchMeta.matchedTargetLabel`、未改候选区块/数量/高亮/testid**）；`tests/e2e/test_readability_audit_ui.py`（改断言：补写 3 条候选快照 —— `function` 命中 / `feature_point` / 未知类型 `external_target`，展开折叠区逐条断言）。文档回填不计。
+  - **命令与结果**：`npm run build` ✓（3236 modules，4.17s）；`npm run lint` **33 warnings / 0 errors**（与基线一致、零新增）；`python scripts/run_e2e.py -- -k "readability_audit_ui or match_context_drawer_ui" -q --no-header -s` → **6 passed / 0 failed**（readability 2：T294 既有 + T296 展开断言；context_drawer 4：AC-440×2 / AC-445 折叠展开高亮 / 空态回归）。
+  - **AC-507 逐条证据**：展开③段候选清单可见文本含「功能 · 账号密码登录」「功能点 · 记住密码」；未知类型行显示「其他 · 未知实体」（原类型 `external_target`、实体名「外部实体」均不上屏）；`candidate_text` 不含 `function` / `feature_point` / `external_target`；`_assert_clean_text` 断言无 `#\d+` / 机器码 / 原码；候选区块、`共 3 条`、`match-trace-candidate-hit` 命中高亮（恰 1 条）保留；既有 `match-trace-candidate-{type}-{id}` testid 零改名。
+  - **截图核对**（`.screenshots/T294/...-ac-507-candidates-expanded.png` 1 张 + 既有 T294 截图）：抽屉③段展开后 3 条候选为中文类型·名称，未知类型兜底「其他 · 未知实体」，命中行绿色高亮；无折行/错位/裸 ID/英文枚举。
 
 ### T297 · 18-A1 / 1.2（AC-508 / AC-509）
 - **文件（≤5）**：`migrations/versions/0045_*.py`；`tests/migrations/test_0045_*.py`；（如需）`tests/baselines/test_derive_fields.py`。
