@@ -413,7 +413,13 @@ def test_derive_downgrade_refuses_when_prompt_was_edited(m0044):
 
 
 def test_ac_484_templates_at_head_are_v4(db: Session, m0044):
-    """AC-484：库里两套模板 `version_no == 4` 且正文 == V4 常量。"""
+    """AC-484：匹配模板在 head 仍是 V4；推导模板保留 V4 字段分工段。
+
+    18 期 T297 新增 `0045`（推导模板 V4→V5，只改输出 JSON 示例）后，
+    head 上的推导模板是 V5、版本号 5 —— 本用例改为断言 0044 的成果
+    （匹配模板 V4 + 推导模板仍保留 V4 规则段），精确 V4 逐字由
+    `test_0045` 的 `downgrade 0044` 往返钉住。
+    """
     match = _read_template_from_db(MATCH_TEMPLATE_NAME)
     assert match is not None, f"模板 {MATCH_TEMPLATE_NAME!r} 不存在"
     assert match[0] == 4, f"匹配模板 version_no 应为 4，实际 {match[0]}"
@@ -421,16 +427,16 @@ def test_ac_484_templates_at_head_are_v4(db: Session, m0044):
 
     derive = _read_template_from_db(DERIVE_TEMPLATE_NAME)
     assert derive is not None, f"模板 {DERIVE_TEMPLATE_NAME!r} 不存在"
-    assert derive[0] == 4, f"推导模板 version_no 应为 4，实际 {derive[0]}"
-    assert derive[1] == m0044.DERIVE_SYSTEM_PROMPT_V4
+    assert derive[0] >= 4, f"推导模板 version_no 应 ≥ 4，实际 {derive[0]}"
+    assert m0044.DERIVE_FIELD_SPLIT_SECTION in derive[1]
 
 
 # ---------------------------------------------------------------- AC-504 真跑往返 + 两条独立断言
 
 
-def test_ac_504_round_trip_restores_v3_with_two_independent_assertions(m0042):
+def test_ac_504_round_trip_restores_v3_with_two_independent_assertions(m0042, m0044):
     """真跑 `downgrade 0043` → **两条独立断言**（匹配模板 == V3 / 推导模板 == V3）
-    → `upgrade head` → 两模板回到 V4。"""
+    → `upgrade 0044` → 两模板回到 V4 → `upgrade head` 后匹配模板仍 V4。"""
     try:
         down = _alembic("downgrade", "0043")
         assert down.returncode == 0, f"downgrade 失败：\n{down.stdout}\n{down.stderr}"
@@ -452,14 +458,27 @@ def test_ac_504_round_trip_restores_v3_with_two_independent_assertions(m0042):
         )
         print("[断言] downgrade 0043：两模板各自逐字还原到 0042 的 V3 常量")
 
-        up = _alembic("upgrade", "head")
-        assert up.returncode == 0, f"upgrade 失败：\n{up.stdout}\n{up.stderr}"
+        up = _alembic("upgrade", "0044")
+        assert up.returncode == 0, f"upgrade 0044 失败：\n{up.stdout}\n{up.stderr}"
 
         match = _read_template_from_db(MATCH_TEMPLATE_NAME)
         assert match is not None and match[0] == 4
+        assert match[1] == m0044.MATCH_SYSTEM_PROMPT_V4
         derive = _read_template_from_db(DERIVE_TEMPLATE_NAME)
         assert derive is not None and derive[0] == 4
-        print("[断言] upgrade head：两模板回到 V4（version_no=4）")
+        assert derive[1] == m0044.DERIVE_SYSTEM_PROMPT_V4
+        print("[断言] upgrade 0044：两模板回到 V4（version_no=4）")
+
+        # 后续迁移（18 期 T297 的 0045）不改匹配模板；推导模板升到 V5 仍保留 V4 规则段
+        head = _alembic("upgrade", "head")
+        assert head.returncode == 0, f"upgrade head 失败：\n{head.stdout}\n{head.stderr}"
+        match = _read_template_from_db(MATCH_TEMPLATE_NAME)
+        assert match is not None and match[0] == 4
+        assert match[1] == m0044.MATCH_SYSTEM_PROMPT_V4
+        derive = _read_template_from_db(DERIVE_TEMPLATE_NAME)
+        assert derive is not None and derive[0] >= 4
+        assert m0044.DERIVE_FIELD_SPLIT_SECTION in derive[1]
+        print("[断言] upgrade head：匹配模板保持 V4；推导模板保留 V4 规则段")
     finally:
         # 无论断言成不成都把库拉回 head（中途失败不能让后续用例跑在 0043 上）
         _alembic("upgrade", "head")

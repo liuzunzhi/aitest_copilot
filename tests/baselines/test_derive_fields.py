@@ -364,6 +364,92 @@ def test_adopt_writes_new_fields_to_structure_tables(
     assert point.api_info == "/qrlogin/status"
 
 
+def test_ac_509_adopted_two_fields_returned_by_baseline_list_endpoints(
+    client, db, project, admin, headers, provider
+):
+    """AC-509：模型按 V5 输出两键 → 采纳后基线三层接口返回两字段；补充说明不丢。
+
+    「详情接口」= 基线管理的三层读接口（模块 / 功能 / 功能点列表，详情面板数据源）；
+    「功能描述有值可见 / 空值隐藏、补充说明顺序稳定」由 `BaselineDetailPanel`
+    `commonItems`（结构化字段有值才渲染、全部排在「补充说明」之前）保证。
+    """
+    derive_id = _create_derive(
+        client,
+        db,
+        project,
+        admin,
+        headers,
+        provider,
+        _modules_json(
+            _module_node(
+                "账号模块",
+                _function_node(
+                    "账号密码登录",
+                    _point_node(
+                        "扫码入口", function_desc="扫码登录入口", api_info="/qrlogin/status"
+                    ),
+                    function_desc=FD,
+                    api_info=AI,
+                ),
+                function_desc="模块级功能描述",
+                api_info="模块级接口信息",
+            )
+        ),
+    )
+    rows = list(
+        db.scalars(
+            select(BaselineDeriveCandidate)
+            .where(BaselineDeriveCandidate.derive_id == derive_id)
+            .order_by(BaselineDeriveCandidate.id)
+        ).all()
+    )
+    top = [row for row in rows if row.parent_id is None]
+    response = client.post(
+        BASE.format(project_id=project.id) + f"/derive/{derive_id}/adopt",
+        json={"candidates": [{"candidate_id": row.id, "action": "create"} for row in top]},
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+    db.expire_all()
+    by_type = {row.entity_type: row for row in rows}
+
+    module_items = client.get(
+        BASE.format(project_id=project.id) + "/modules", headers=headers
+    ).json()["items"]
+    module = next(
+        item for item in module_items if item["id"] == by_type["module"].adopted_entity_id
+    )
+    assert module["function_desc"] == "模块级功能描述"
+    assert module["api_info"] == "模块级接口信息"
+    assert module["description"] == "账号模块描述"
+
+    function_items = client.get(
+        BASE.format(project_id=project.id) + "/functions", headers=headers
+    ).json()["items"]
+    function = next(
+        item
+        for item in function_items
+        if item["id"] == by_type["function"].adopted_entity_id
+    )
+    assert function["function_desc"] == FD
+    assert function["api_info"] == AI
+    assert function["description"] == "账号密码登录描述"
+
+    point_items = client.get(
+        BASE.format(project_id=project.id)
+        + f"/functions/{function['id']}/feature-points",
+        headers=headers,
+    ).json()
+    point = next(
+        item
+        for item in point_items
+        if item["id"] == by_type["feature_point"].adopted_entity_id
+    )
+    assert point["function_desc"] == "扫码登录入口"
+    assert point["api_info"] == "/qrlogin/status"
+    assert point["description"] == "扫码入口描述"
+
+
 # ------------------------------------------------------------------ 增量候选清单（context.py）
 
 

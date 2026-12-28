@@ -1,6 +1,6 @@
 # 18 期 · 项目 5 暴露 10 条问题闭环（tasks）
 
-> **状态**：**执行中**（2026-12-28 开工；**T295 ✅ / T296 ✅**，其余 `⬜ 待办`）；2026-12-28 按评审意见修订。
+> **状态**：**执行中**（2026-12-28 开工；**T295 ✅ / T296 ✅ / T297 ✅**，其余 `⬜ 待办`）；2026-12-28 按评审意见修订。
 > **spec**：`specs/18-project5-issues-closure/spec.md`
 > **plan**：`specs/18-project5-issues-closure/plan.md`
 > **方案稿**：`.trae/documents/18-project5-issues-closure.md`
@@ -46,7 +46,7 @@
 |---|---|---|---|---|---|---|
 | **T295** | 18-B1 / 3.3 | P1（排最前） | AC-506 | 批次下拉刷新 + 切 B1 恢复 12 行/15 草稿 + 防竞态/重置/往返/刷新 | 无 | ✅ |
 | **T296** | 18-D1 / 2.2 | **P0** | AC-507 | 候选清单裸 ID 中文化（复用 `matchMeta` 词典；**本地兜底「其他 · 未知实体」，不改全局 `matchedTargetLabel`**）；展开 e2e | 无 | ✅ |
-| **T297** | 18-A1 / 1.2 | **P0** | AC-508 / AC-509 | 迁移 `0045`（V5 示例补两键，零 DDL，降级逐字 V4）；V4 规则 1~13 保留 | 无 | ⬜ |
+| **T297** | 18-A1 / 1.2 | **P0** | AC-508 / AC-509 | 迁移 `0045`（V5 示例补两键，零 DDL，降级逐字 V4）；V4 规则 1~13 保留 | 无 | ✅ |
 | **T298** | 18-D2 / 2.1 | P1 | AC-510 | 来源列「模型判定/已人工改判」+ 独立提示列；去「不改判」；1024 视口/tooltip 扫描 | 无 | ⬜ |
 | **T299a** | 18-A2 / 1.1 | P1 | AC-511 / AC-512 | 后端单章坏 JSON 重试 1 次/跳过继续；`skipped_chapters` reason + `DeriveStats` 部分失败字段 | 无 | ⬜ |
 | **T299b** | 18-A2 / 1.1 | P1 | AC-512 | 前端 `aiProgress.ts` 中文映射 `llm_output_invalid: '模型输出非法'`（R19）+ `BaselineDeriveStats` 类型同步 | T299a | ⬜ |
@@ -90,6 +90,12 @@
 - **实现**：`down_revision="0044"`；零 DDL；复制 V4 正文并只改输出 JSON 示例补 `function_desc`/`api_info`；V4 规则 1~13 逐字保留；按模板名定位；`downgrade` 逐字还原 V4；不改 `0044`。
 - **验证**：`pytest tests/migrations -q`（up→down 0044→up；V4 逐字）；`0044` 零 diff；V5 含两键；`pytest tests/baselines/test_derive_fields.py -q`（如涉及）。
 - **红线**：R22/R35/R30。
+- **执行记录（2026-12-28 · ✅）**：
+  - **文件清单（4 文件，代码+测试 ≤5）**：**新建** `migrations/versions/0045_derive_template_v5_field_examples.py`（`down_revision="0044"`；逐字复制 0044 的推导 V4 常量，只替换输出 JSON 示例补 `function_desc`/`api_info` 两键，三层各一次；按模板名定位；纯函数升/降级 + 幂等/护栏；零 DDL）；**新建** `tests/migrations/test_0045_derive_template_v5_field_examples.py`（15 用例）；`tests/baselines/test_derive_fields.py`（新增 AC-509 列表/详情接口往返用例）；`tests/migrations/test_0044_templates_v4_field_split.py`（改 head 断言适配 0045，不删用例，见 §5 D-7）。文档回填不计。
+  - **命令与结果**：clean 库 `alembic upgrade head`（0044→0045）成功；`pytest tests/migrations -q` → **79 passed / 0 failed**（39.1s）；`pytest tests/baselines/test_derive_fields.py tests/baselines/test_structured_fields.py tests/baselines/test_structured_description.py -q` → **36 passed / 0 failed**（11.5s）；`npm run build` ✓（3236 modules，3.62s）；`npm run lint` **33 warnings / 0 errors**（零新增）。
+  - **AC-508 逐条证据**：① 零 DDL（AST 仅 `op.get_bind`/`op.execute`；无 add/drop/alter/create_table）；② V5 含 `function_desc` / `api_info`（输出 JSON 示例三层各 1 次，实测 count ×3）；③ V4 规则 1~13 逐字保留（V5 替换回 V4 示例 == V4；规则 1~13 完整行逐字在 V5；编号顺序 1→13）；④ 真跑往返 `downgrade 0044` → 推导模板 version_no=4 且正文 == `0044` V4 常量、匹配模板仍 V4 → `upgrade head` → 推导模板 version_no=5 且正文 == V5；⑤ `0044` 文件 `git diff` 零改动（R22）；⑥ 四库（clean / 本地 v2 / e2e / 远端 test）head 均升到 0045，匹配模板保持 V4。
+  - **AC-509 逐条证据**：V5 输出示例指令模型产出 `function_desc`/`api_info` 两键；`test_derive_fields` 覆盖「V5 同构模型输出两键 → `parse_modules` → 候选落库 → 采纳写基线三层逐字一致 → 模块/功能/功能点读接口返回两字段且 `description`（补充说明）不丢」；`BaselineDetailPanel.commonItems` 结构化顺序固定（功能描述→界面元素→约束条件→接口信息→预期结果，空值整行隐藏、奇数补 span 后接「补充说明」）已有 e2e 既有用例约束。
+  - **变异 3/3 被捕获**：M1 删 V5 示例模块层 `api_info` 键 → `test_ac_508_derive_v5_contains_two_keys_in_output_example` **红**（2 != 3）；M2 降级返回 V5 → `test_derive_downgrade_restores_v4` **红**；M3 改 V4 规则 1 一字（只抽→只抽取）→ `test_0045_v4_copy_matches_0044` + `test_ac_508_derive_v5_only_changes_output_example_and_preserves_rules` **2 条红**；均还原后复跑 test_0045 **15 passed**。
 
 ### T298 · 18-D2 / 2.1（AC-510）
 - **文件（≤5）**：`web/src/pages/MatchEntityTable.tsx`、`web/src/pages/matchMeta.ts`、`tests/e2e/test_match_override_ui.py`（如需 readability e2e）。
@@ -195,8 +201,9 @@
 | D-2 | `tests/incremental/test_match_semantic.py` `test_ac_494_prompt_contains_baseline_module_names_and_wording`、`test_ac_494_complete_details_passes_module_names_and_calls_once` | 含「优先复用基线已有模块名」 | **保留清单段、改标题与措辞**（如 `## 基线已有模块名（仅供参考，不强制复用）`，不再含「优先复用」）；按业务域判断、不确定/新域留空或新建 | T301 | ⬜ |
 | D-3 | `tests/e2e/test_match_override_ui.py` | 来源列显示「建议人工确认」+「（不改判）」 | 来源=模型判定/已人工改判 + 独立提示列；无「不改判」 | T298 | ⬜ |
 | D-4 | `tests/e2e/test_match_analysis_ui.py` | 进度条 7/12 等旧口径 | D2=B 行粒度 12/12、10/10；**分母 `snapshot.total`** | T304 | ⬜ |
-| D-5 | `tests/e2e/test_readability_audit_ui.py` | 未展开候选清单 | 展开后断言中文标签、无裸 ID/英文枚举 | T296 | ⬜ |
+| D-5 | `tests/e2e/test_readability_audit_ui.py` | 未展开候选清单 | 展开后断言中文标签、无裸 ID/英文枚举 | T296 | ✅ |
 | D-6 | 草稿 e2e | 采纳后空表 | 回执 + 已采纳可见 | T302 | ⬜ |
+| D-7 | `tests/migrations/test_0044_templates_v4_field_split.py`（`templates_at_head_are_v4` / round-trip 末段） | head 上推导模板必须 == V4 / version 4 | `0045` 后 head 为 V5 / version 5：改为断言匹配模板仍 V4 + 推导模板保留 V4 规则段；精确 V4 由 T297 的 `downgrade 0044` 往返钉住 | T297 | ✅ |
 
 ---
 
