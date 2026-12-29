@@ -366,13 +366,14 @@ def test_ac_506_match_batches_refresh_switch_restores_and_resets(
     _pick_batch(wide_admin_page, "B1")
     _wait_main_table_rows(wide_admin_page, 12)
     assert "B1" in _selected_batch_text(wide_admin_page)
+    # 18 期 T304 / AC-517（D2=B）：B1 的 12 行共享同一目标 → 行粒度 12/12（旧口径 1 条已改）
     expect(
         wide_admin_page.get_by_test_id("match-reviewed-banner")
-    ).to_contain_text("本轮已评审 1 条")
+    ).to_contain_text("本轮已评审 12 条 / 共 12 条")
     assert _checked_tree_ids(wide_admin_page) == {b1_root}, (
         f"切 B1 后章节勾选应恢复为 {b1_root}，实测 {_checked_tree_ids(wide_admin_page)}"
     )
-    print("[断言] 切 B1：主表恢复 12 行 · 章节勾选恢复 · 已评审 1 条")
+    print("[断言] 切 B1：主表恢复 12 行 · 章节勾选恢复 · 已评审 12/12（行粒度）")
     shot(wide_admin_page, "ac506-switch-b1-12-rows")
 
     # 勾选 B1 的一行（随后切批次必须清空）
@@ -421,7 +422,7 @@ def test_ac_506_match_batches_refresh_switch_restores_and_resets(
     _wait_main_table_rows(wide_admin_page, 12)
     expect(
         wide_admin_page.get_by_test_id("match-reviewed-banner")
-    ).to_contain_text("本轮已评审 1 条")
+    ).to_contain_text("本轮已评审 12 条 / 共 12 条")
     wide_admin_page.get_by_test_id("match-tab-drafts").click()
     _wait_draft_table_rows(wide_admin_page, 15)
     wide_admin_page.get_by_test_id("match-tab-entities").click()

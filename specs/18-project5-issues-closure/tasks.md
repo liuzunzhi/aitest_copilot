@@ -1,6 +1,6 @@
 # 18 期 · 项目 5 暴露 10 条问题闭环（tasks）
 
-> **状态**：**执行中**（2026-12-28 开工；**T295 ✅ / T296 ✅ / T297 ✅ / T298 ✅ / T299a ✅ / T299b ✅ / T301 ✅ / T300 ✅ / T302 ✅**，其余 `⬜ 待办`）；2026-12-28 按评审意见修订。
+> **状态**：**执行中**（2026-12-28 开工；**T295 ✅ / T296 ✅ / T297 ✅ / T298 ✅ / T299a ✅ / T299b ✅ / T301 ✅ / T300 ✅ / T302 ✅ / T304 ✅**，其余 `⬜ 待办`）；2026-12-28 按评审意见修订。
 > **spec**：`specs/18-project5-issues-closure/spec.md`
 > **plan**：`specs/18-project5-issues-closure/plan.md`
 > **方案稿**：`.trae/documents/18-project5-issues-closure.md`
@@ -53,7 +53,7 @@
 | **T301** | 18-C1 / 3.1 | P1 | AC-514 | 模型主判断 + 代码兜底（模型判断归属为主、`validate_module_name` 仅原文子串兜底）；不沿用 `DOMAIN_ALIAS`/不新建白名单；Prompt 保留清单段改标题措辞；改既有测试 | 无 | ✅ |
 | **T300** | 18-A3 / 1.3 | P1 | AC-513 | 模型主判断 + 代码兜底（模板规则 10 主判、T300 兜底下沉）；**落点 `derive.py` 后处理、目标同模块全部候选功能**；拆句/模块级保留/负例 | **T299a** | ✅ |
 | **T302** | 18-B2 / 3.2 | P1 | AC-515 | Tab② 采纳后可见性/回执；复用 `status`；后端零改 | 无 | ✅ |
-| **T304** | 18-B4 / 2.4 | P1 | AC-517 | 进度条行粒度（复用 `reviewedTargetKey`；**分母 `snapshot.total`**；12/12、10/10；撤销回落） | 无 | ⬜ |
+| **T304** | 18-B4 / 2.4 | P1 | AC-517 | 进度条行粒度（复用 `reviewedTargetKey`；**分母 `snapshot.total`**；12/12、10/10；撤销回落） | 无 | ✅ |
 | **T303a** | 18-B3 / 2.3 | P1 | AC-516 | 后端字段级回写（`match-results/apply` + `ImpactReviewIn/Out`）+ B1=C 抽取 + 冲突/审计 + 非 commit helper + 新 revision（`structure_json` 留空）/双审计/成员可写 | 无（排批次 3 末尾/3-4 间） | ⬜ |
 | **T303c** | 18-B3 / 2.3 | P1 | AC-516 | `match-results/apply` 契约（`ImpactReviewIn` confirm + `ImpactReviewOut` 4 顶层扁平字段 + 409）+ 前端类型 + **PAIRS 37→38** + 集成 e2e | T303a | ⬜ |
 | **T303b** | 18-B3 / 2.3 | P1 | AC-516 | 前端回写提示（消费扁平字段）+ 409/needs_confirm 二次确认 + `client.ts` 两码中文 + 基线详情可见 | T303c | ⬜ |
@@ -174,6 +174,13 @@
 - **实现**：复用 `reviewedTargetKey`；分子=rows 中目标命中 active 标签集合的行数（共享目标 affected 行也计入），**分母=`snapshot.total`（changed+affected 总数；不用 `rows.length`——rows 是分页结果）**；更新 `本轮已评审 X 条 / 共 Y 条` + `Progress` percent；撤销同步回落；累加视图不显示。
 - **验证**：build/lint；定向 e2e 13393 12/12、13394 10/10、多行同目标、撤销回落；截图；无契约变更。
 - **红线**：R41/R29/R30。
+- **执行记录（2026-12-29 · ✅）**：
+  - **文件清单（3 文件，≤5）**：`web/src/pages/MatchAnalysisPanel.tsx`（新增 `snapshotTotal` state，来自 `fetchMatchResults` 分页信封 `page.total`（changed+affected 总数）；`reviewedRowCount` useMemo 复用 `reviewedTargetKey` 统计 `rows` 中目标命中 `reviewedKeys`（active 标签集合）的行数，共享目标 affected 行全部计入；提示条改为 `本轮已评审 ${reviewedRowCount} 条 / 共 ${snapshotTotal} 条` + `Progress percent` 按二者计算；累加视图仍不显示；未改契约）；`tests/e2e/test_match_analysis_ui.py`（新增 `_prepare_row_granularity_project` 造数 helper + 2 条 AC-517 e2e：12 行/7 共享目标 → 12/12=100%、累加视图不显示、撤销共享目标一行 → 两行同时回落 `10/11` 且剩余共享行【已固化】消失；10 行/2 目标 → 10/10=100%；含 `Progress aria-valuenow=100` + `.ant-progress-track width=100%` 断言）；`tests/e2e/test_match_batches_refresh_ui.py`（T295 fixture B1 12 行共享同一目标 → 旧断言「已评审 1 条」按 D2=B 改「本轮已评审 12 条 / 共 12 条」，D-4 登记）。文档回填不计。
+  - **命令与结果**：`npm run build` ✓（3236 modules，4.07s）；`npm run lint` **33 warnings / 0 errors**（零新增）；`python scripts/run_e2e.py -- -k "test_ac_517" -q --no-header -s` → **2 passed / 0 failed**；既有回归 `-k "test_ac_447 or test_ac_448 or test_ac_506_match_batches_refresh"` → **5 passed / 0 failed**（AC-447/448 的 2/3、1/2、2/2 口径仍成立；T295 3 条含改后 12/12 断言）。
+  - **AC-517 逐条证据**：① 12 行 / 7 个去重目标 → 提示条 `本轮已评审 12 条 / 共 12 条`、进度 `aria-valuenow=100` / track `100%`、12 个行级【已固化】Tag（不是 active 标签去重 7 条）；② 10 行 / 2 个去重目标 → `本轮已评审 10 条 / 共 10 条`、进度 100%（不是 2 条）；③ 多行同目标：row0/row7 共享 targets[0] 同时计入；撤销 row0 → 标签失效、row7 同时失去【已固化】，分子 12→10、分母 page.total 12→11 → `10 条 / 共 11 条`；④ 累加视图 `match-reviewed-banner` 不显示；⑤ 无契约变更（仅前端派生计算，`applied-labels` / `match-results` 零改动）；⑥ 既有 testid 零改名。
+  - **变异捕获**：把 `reviewedRowCount` 改回「按目标去重标签数」→ `test_ac_517` 2 条 **红**（12 行变 `本轮已评审 7 条 / 共 12 条`、10 行变 `2 条 / 共 10 条`）；还原后 2 passed。
+  - **截图核对**（`.screenshots/T304/`）：`ac517-12-of-12`（12 行已固化 + 12/12 满进度条）、`ac517-after-revoke-shared`（10/11 + 共享剩余行 Tag 消失）、`ac517-10-of-10`（10 行已固化 + 10/10 满进度条）——逐张核对无折行/错位/空表/空白。
+  - **红线自检**：R41（复用 `reviewedTargetKey`、分子=命中 active 标签行数、分母=分页信封 `total` 非 `rows.length`、撤销回落、多行同目标同计同落、累加不显示、无契约）✓；R29（既有 testid 零改名；既有 e2e 改断言不删用例，D-4）✓；R30（3 文件）✓。
 
 ### T303a · 18-B3 / 2.3 后端（AC-516；B1/B4/M1/L1）
 - **文件（≤5）**：`app/incremental/apply.py`、`app/incremental/impact.py`、`app/incremental/service.py`（如需新 helper 模块）+ 新增 `tests/incremental/test_match_apply_writeback.py`；**不含 router/schema/契约锚点（归 T303c）**。
@@ -235,7 +242,7 @@
 | D-1 | `tests/incremental/test_match_semantic.py` `test_ac_494_validate_module_name_reuse_existing_or_in_document` | 已有模块名即使不在原文也复用 | 模型主判断 + 代码兜底；**仅原文出现子串匹配（`name in document_text`）**；不沿用 `DOMAIN_ALIAS`、不新建白名单/枚举；否则丢弃（新增分享类不挂「文件传输列表」流程负例） | T301 | ✅ |
 | D-2 | `tests/incremental/test_match_semantic.py` `test_ac_494_prompt_contains_baseline_module_names_and_wording`、`test_ac_494_complete_details_passes_module_names_and_calls_once` | 含「优先复用基线已有模块名」 | **保留清单段、改标题与措辞**（`## 基线已有模块名（仅供参考，不强制复用）`，不再含「优先复用」）；按业务域判断、不确定/新域留空或按原文新建 | T301 | ✅ |
 | D-3 | `tests/e2e/test_match_override_ui.py` | 来源列显示「建议人工确认」+「（不改判）」 | 来源=模型判定/已人工改判 + 独立提示列；无「不改判」 | T298 | ✅ |
-| D-4 | `tests/e2e/test_match_analysis_ui.py` | 进度条 7/12 等旧口径 | D2=B 行粒度 12/12、10/10；**分母 `snapshot.total`** | T304 | ⬜ |
+| D-4 | `tests/e2e/test_match_analysis_ui.py`（新增 AC-517 行粒度断言）、`tests/e2e/test_match_batches_refresh_ui.py`（T295 B1 12 行共享目标用例） | 进度条 7/12 等旧口径；T295 断言「已评审 1 条」 | D2=B 行粒度：新增 12/12、10/10、撤销回落、多行同目标 e2e；T295 断言改「已评审 12 条 / 共 12 条」（改断言不删用例） | T304 | ✅ |
 | D-5 | `tests/e2e/test_readability_audit_ui.py` | 未展开候选清单 | 展开后断言中文标签、无裸 ID/英文枚举 | T296 | ✅ |
 | D-6 | 草稿 e2e | 采纳后空表 | 回执 + 已采纳可见（`test_match_analysis_ui` T241 采纳用例、`test_match_solidify_ui` 采纳用例改为断言回执 + 已采纳行可见 + 操作置灰；不删用例） | T302 | ✅ |
 | D-7 | `tests/migrations/test_0044_templates_v4_field_split.py`（`templates_at_head_are_v4` / round-trip 末段） | head 上推导模板必须 == V4 / version 4 | `0045` 后 head 为 V5 / version 5：改为断言匹配模板仍 V4 + 推导模板保留 V4 规则段；精确 V4 由 T297 的 `downgrade 0044` 往返钉住 | T297 | ✅ |

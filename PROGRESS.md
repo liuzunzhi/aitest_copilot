@@ -55,7 +55,8 @@
 **T299b ✅**（18-A2 / 1.1 前端，AC-512）：`aiProgress.ts` 补 `llm_output_invalid: '模型输出非法'`（进度/结果抽屉共用中文映射，R19）；`BaselineDeriveStats` 补可选 `failed_chapters`/`partial_failure`；build ✓ / lint 33 warnings 0 errors；运行时断言与 `derive_progress_ui` **3 passed**。
 **T301 ✅**（18-C1 / 3.1 模型主判断 + 代码兜底，AC-514）：`match_semantic.py` Prompt 保留清单段、标题/措辞去「优先复用」；`validate_module_name` 仅 `name in document_text` 原文子串校验，不再因已有模块名放行，无 `DOMAIN_ALIAS`/白名单；更新 3 个 `test_ac_494*` + 新增分享类不挂「文件传输列表」负例；`test_match_semantic_template` 数据适配。`pytest tests/incremental` **1459 passed**；定向语义+契约 **91 passed**；变异 3/3 捕获。
 **T300 ✅**（18-A3 / 1.3 模型主判断 + 代码兜底，AC-513）：`derive.py` 后处理 `sink_jump_expectations`——模块级 `expected_results` 按 `；`/`;`/换行拆句，跳转句（含「跳转」或进入/打开…界面/页面）换行追加到同模块全部候选功能并逐行去重，非跳转句留模块级、模块级不清空（仅剩跳转句原样保留），无关模块逐字不变，不引用基线 id、不增模型调用；新增 `test_derive_jump_expectations.py` **9 passed**，`pytest tests/baselines` **327 passed**；变异 3/3 捕获。
-**T302 ✅**（18-B2 / 3.2 采纳后可见性/回执，AC-515）：`MatchNewDraftPanel` 加顶部回执 Alert（已采纳 N 条 / 失败 M 条）+「全部/待处理/已采纳」筛选（复用 `new-drafts?status=pending|adopted` 合并，后端零改）+ 已采纳行保留（置灰 Tag、操作/勾选禁用）；新增 AC-515 e2e 1 passed + 既有草稿回归 13 passed；build ✓ / lint 33 warnings 0 errors。下一步：T304 / T303a。
+**T302 ✅**（18-B2 / 3.2 采纳后可见性/回执，AC-515）：`MatchNewDraftPanel` 加顶部回执 Alert（已采纳 N 条 / 失败 M 条）+「全部/待处理/已采纳」筛选（复用 `new-drafts?status=pending|adopted` 合并，后端零改）+ 已采纳行保留（置灰 Tag、操作/勾选禁用）；新增 AC-515 e2e 1 passed + 既有草稿回归 13 passed；build ✓ / lint 33 warnings 0 errors。
+**T304 ✅**（18-B4 / 2.4 进度条行粒度，AC-517）：`MatchAnalysisPanel` 用 `reviewedTargetKey` 按行计数命中 active 标签的行数（共享目标 affected 行全计入），分母改用 `snapshotTotal`（`match-results` 分页信封 total，非 `rows.length`）；新增 AC-517 e2e 2 passed（12 行/7 目标 12/12、10 行/2 目标 10/10、共享目标撤销同时回落 10/11、累加视图不显示）；既有回归 5 passed（T295 断言按 D2=B 改 12/12）；变异捕获（回退标签去重 7/12 红）；无契约变更。下一步：T303a。
 
 **17 期一句话**：把项目 4 实测的 4 组 13 条问题按「基线结构语义 / 模块名推导闭环 / 呈现可读性」三路收口——
 **17-11** 字段分工两列 `function_desc` / `api_info` + 推导规则 12 / 13 · **17-12** 接口不独立成功能 + 同域归并兜底（有限枚举 + 先迁后合 + 步骤 5 保险）·

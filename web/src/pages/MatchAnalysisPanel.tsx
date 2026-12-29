@@ -251,6 +251,12 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
   const [tree, setTree] = useState<MatchScopeTree | null>(null)
   const [rows, setRows] = useState<MatchEntity[]>([])
   /**
+   * **本轮 changed+affected 总数**（18 期 T304 / AC-517 · D2=B）——来自
+   * `GET /match-results` 分页信封的 `total`，**不是 `rows.length`**（rows 是分页结果）。
+   * 只用于顶部「本轮已评审 X 条 / 共 Y 条」的分母，与主表同源。
+   */
+  const [snapshotTotal, setSnapshotTotal] = useState(0)
+  /**
    * **批次列表**（15.5 期 T248 / T250）。
    *
    * **页面挂载时拉它**，默认选中**最新的 `succeeded` 批次**（AC-430）——
@@ -477,6 +483,7 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
       })
       if (isStale?.()) return scopeTree
       setRows(page.items)
+      setSnapshotTotal(page.total)
       return scopeTree
     },
     [projectId],
@@ -1022,6 +1029,26 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
     }
     return keys
   }, [activeReviewedLabels, viewMode])
+
+  /**
+   * **已评审命中行数**（18 期 T304 / AC-517 · D2=B / M4）。
+   *
+   * 行粒度对齐：分子 = `rows` 中目标命中 active 标签集合的行数——
+   * 共享目标的多条 affected 行**都计入**（不再用 active 标签去重数）；
+   * 累加视图返回 0（该条不显示）。
+   */
+  const reviewedRowCount = useMemo(() => {
+    if (viewMode !== 'batch') return 0
+    let count = 0
+    for (const row of rows) {
+      const key = reviewedTargetKey(
+        row.matched_target_type,
+        row.matched_target_id,
+      )
+      if (key !== null && reviewedKeys.has(key)) count += 1
+    }
+    return count
+  }, [rows, reviewedKeys, viewMode])
 
   /**
    * 把 `listChapters` 的树转成左树节点（**分析前**没有类别聚合与扩散徽标）。
@@ -1666,9 +1693,13 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
                 children: (
                   <Space direction="vertical" size={8} style={{ width: '100%' }}>
                     {/*
-                      **本轮已评审提示条**（15.6 期 T267 · AC-447 / D8）：
-                      N = `applied-labels` 里 `status === 'active'` 的条数，
-                      M = 主表行数（`rows.length`）——**与主表同源**。
+                      **本轮已评审提示条**（15.6 期 T267 · AC-447 / D8；
+                      18 期 T304 / AC-517 改 D2=B 行粒度）：
+                      - N = 主表 `rows` 中目标命中 active 标签集合的行数
+                        （复用 `reviewedTargetKey`；共享目标的 affected 行也计入，
+                        不再用 active 标签去重数）；
+                      - M = `snapshotTotal`（`GET /match-results` 分页信封 `total`，
+                        即 changed+affected 总数；**不用 `rows.length`**——rows 为分页结果）。
                       **只在批次视图显示**：累加视图跨批次，「已评审」没有单一归属。
                       它挂在主表顶部（Tab ① 内），不是第二条统计条。
                     */}
@@ -1679,13 +1710,13 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
                         data-testid="match-reviewed-banner"
                       >
                         <Typography.Text>
-                          {`本轮已评审 ${activeReviewedLabels.length} 条 / 共 ${rows.length} 条`}
+                          {`本轮已评审 ${reviewedRowCount} 条 / 共 ${snapshotTotal} 条`}
                         </Typography.Text>
                         <Progress
                           percent={
-                            rows.length
+                            snapshotTotal
                               ? Math.round(
-                                  (activeReviewedLabels.length / rows.length) * 100,
+                                  (reviewedRowCount / snapshotTotal) * 100,
                                 )
                               : 0
                           }

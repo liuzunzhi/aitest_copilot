@@ -52,6 +52,7 @@ from tests.e2e.incremental_helpers import (
 )
 from tests.e2e.support import admin_user_id as _admin_user_id
 from tests.e2e.support import function_source_method
+from tests.e2e.support import mark_analysis_succeeded
 
 pytestmark = pytest.mark.e2e
 
@@ -1268,3 +1269,178 @@ def test_ac_515_adopt_all_retains_adopted_rows_and_receipt_ui(
     ).to_contain_text("已采纳")
     print("[断言] AC-515：刷新后 15 条已采纳草稿仍可见")
     shot(wide_admin_page, "ac515-adopted-after-reload")
+
+
+# ---------------------------------------------------------------- 18 期 T304：进度条行粒度（AC-517）
+
+
+def _entity_table_rows(page: Page):
+    return page.locator(
+        "[data-testid='match-entity-table'] tbody tr.ant-table-row"
+    )
+
+
+def _progress_snapshot(page: Page) -> tuple[int, str]:
+    """取顶部提示条 Progress 的 aria-valuenow 与轨道宽度（antd 6 为 track）。"""
+    bar = page.locator(
+        "[data-testid='match-reviewed-banner'] [role='progressbar']"
+    )
+    valuenow = int(bar.get_attribute("aria-valuenow") or -1)
+    width = bar.locator(".ant-progress-track").evaluate("el => el.style.width")
+    return valuenow, width
+
+
+def _prepare_row_granularity_project(
+    api, make_user, *, row_count: int, target_count: int, prefix: str
+) -> dict:
+    """造一个带 `row_count` 条 affected 行 / `target_count` 个去重目标的批次，并一次固化全部目标。
+
+    典型的 13393 / 13394 形态：多条 affected 行共享同一个基线目标——
+    旧口径分子按 active 标签去重（7 / 2），D2=B 改成「命中行数」（12 / 10）。
+    """
+    ctx = _prepare_project(api, make_user)
+    project_id = ctx["project"]["id"]
+    module = _create_module(api, project_id, _name(f"{prefix}-目标模块"))
+    functions = [
+        _create_function(api, project_id, int(module["id"]), f"{prefix}-目标功能-{i + 1}")
+        for i in range(target_count)
+    ]
+    login_chapter = ctx["by_title"].get("2.1 账号密码登录") or int(
+        ctx["chapters"][3]["id"]
+    )
+    row_ids = _seed_match_rows(
+        ctx["analysis_id"],
+        [
+            {
+                "root_chapter_id": login_chapter,
+                "entity_name": f"{prefix}-共享行-{index + 1:02d}",
+                "matched_target_type": "function",
+                "matched_target_id": int(functions[index % target_count]["id"]),
+                "category": "affected",
+                "impact_level": "medium",
+                "confidence": 0.86,
+                "reasons": ["同一目标的多条 affected 行（行粒度进度口径）"],
+            }
+            for index in range(row_count)
+        ],
+    )
+    assert len(row_ids) == row_count
+    mark_analysis_succeeded(ctx["analysis_id"])
+    response = api.ctx.post(
+        f"/api/projects/{project_id}/incremental/analyses/{ctx['analysis_id']}"
+        "/match-results/apply",
+        data={
+            "items": [
+                {
+                    "target_type": "function",
+                    "target_id": int(fn["id"]),
+                    "label_type": "affected",
+                }
+                for fn in functions
+            ]
+        },
+        headers=_headers(api),
+    )
+    assert response.status == 200, response.text()
+    print(
+        f"[造数登记] 项目 id={project_id}（{ctx['project']['name']}）· 分析 id={ctx['analysis_id']}"
+        f" · {row_count} 行 / {target_count} 个去重目标 · 结果行 id={row_ids}"
+        " —— 这几条是我造的，请勿同时操作"
+    )
+    return {
+        **ctx,
+        "row_ids": row_ids,
+        "target_functions": functions,
+    }
+
+
+@pytest.mark.task("T304")
+def test_ac_517_row_granularity_12_rows_shared_targets_ui(
+    wide_admin_page: Page, api, make_user, shot
+) -> None:
+    """13393 形态：12 行 / 7 个去重目标 → 全选固化后 12/12=100%；共享目标同时计入/回落。"""
+    ctx = _prepare_row_granularity_project(
+        api, make_user, row_count=12, target_count=7, prefix="行粒度12"
+    )
+    row_ids = ctx["row_ids"]
+
+    wide_admin_page.reload()
+    _open_match_panel(wide_admin_page, ctx["project"]["name"])
+    expect(wide_admin_page.get_by_test_id("match-entity-table")).to_be_visible(
+        timeout=60_000
+    )
+    expect(_entity_table_rows(wide_admin_page)).to_have_count(12, timeout=60_000)
+
+    banner = wide_admin_page.get_by_test_id("match-reviewed-banner")
+    expect(banner).to_be_visible(timeout=30_000)
+    # D2=B 行粒度：12 条共享目标行全部计入（不是 active 标签去重后的 7 条）
+    expect(banner).to_contain_text("本轮已评审 12 条 / 共 12 条")
+    expect(
+        wide_admin_page.locator("[data-testid^='match-entity-reviewed-']")
+    ).to_have_count(12)
+    assert _progress_snapshot(wide_admin_page) == (100, "100%")
+    print("[断言] AC-517：12 行 / 7 目标 → 行粒度 12/12=100%（不是 7/12）")
+    shot(wide_admin_page, "ac517-12-of-12")
+
+    # 累加视图不显示该条（无契约变更：仍用既有 applied-labels / match-results）
+    wide_admin_page.get_by_test_id("match-view-switch").get_by_text("累加视图").click()
+    expect(wide_admin_page.get_by_test_id("match-aggregate-stats")).to_be_visible(
+        timeout=30_000
+    )
+    expect(wide_admin_page.get_by_test_id("match-reviewed-banner")).to_have_count(0)
+    wide_admin_page.get_by_test_id("match-view-switch").get_by_text("批次视图").click()
+    expect(banner).to_contain_text("本轮已评审 12 条 / 共 12 条", timeout=30_000)
+    print("[断言] AC-517：累加视图不显示进度条，切回批次视图仍 12/12")
+
+    # 多行同目标：row_ids[0] 与 row_ids[7] 共享 targets[0]；撤销其中一条 → 另一条同时失去【已固化】
+    shared_a, shared_b = row_ids[0], row_ids[7]
+    expect(
+        wide_admin_page.get_by_test_id(f"match-entity-reviewed-{shared_a}")
+    ).to_be_visible()
+    expect(
+        wide_admin_page.get_by_test_id(f"match-entity-reviewed-{shared_b}")
+    ).to_be_visible()
+
+    wide_admin_page.get_by_test_id(f"match-entity-revoke-{shared_a}").click()
+    confirm = wide_admin_page.locator(".ant-modal-confirm")
+    expect(confirm).to_be_visible(timeout=30_000)
+    confirm.locator(".ant-btn").filter(has_text="撤销").click()
+    expect(wide_admin_page.locator(".ant-message")).to_contain_text(
+        "已撤销 1 条", timeout=60_000
+    )
+    # 共享目标标签失效 → 分子同时回落 2 条：12 → 10；主表 active 行 12 → 11
+    expect(_entity_table_rows(wide_admin_page)).to_have_count(11, timeout=60_000)
+    expect(banner).to_contain_text("本轮已评审 10 条 / 共 11 条", timeout=30_000)
+    expect(
+        wide_admin_page.get_by_test_id(f"match-entity-reviewed-{shared_b}")
+    ).to_have_count(0)
+    expect(confirm).to_be_hidden(timeout=30_000)
+    print("[断言] AC-517：撤销共享目标一行 → 两行同时回落（12/12 → 10/11）")
+    shot(wide_admin_page, "ac517-after-revoke-shared")
+
+
+@pytest.mark.task("T304")
+def test_ac_517_row_granularity_10_rows_two_targets_ui(
+    wide_admin_page: Page, api, make_user, shot
+) -> None:
+    """13394 形态：10 行 / 2 个去重目标 → 10/10=100%（不是 active 标签去重后的 2 条）。"""
+    ctx = _prepare_row_granularity_project(
+        api, make_user, row_count=10, target_count=2, prefix="行粒度10"
+    )
+
+    wide_admin_page.reload()
+    _open_match_panel(wide_admin_page, ctx["project"]["name"])
+    expect(wide_admin_page.get_by_test_id("match-entity-table")).to_be_visible(
+        timeout=60_000
+    )
+    expect(_entity_table_rows(wide_admin_page)).to_have_count(10, timeout=60_000)
+
+    banner = wide_admin_page.get_by_test_id("match-reviewed-banner")
+    expect(banner).to_be_visible(timeout=30_000)
+    expect(banner).to_contain_text("本轮已评审 10 条 / 共 10 条")
+    expect(
+        wide_admin_page.locator("[data-testid^='match-entity-reviewed-']")
+    ).to_have_count(10)
+    assert _progress_snapshot(wide_admin_page) == (100, "100%")
+    print("[断言] AC-517：10 行 / 2 目标 → 行粒度 10/10=100%（不是 2/10）")
+    shot(wide_admin_page, "ac517-10-of-10")
