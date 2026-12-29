@@ -1,6 +1,6 @@
 # 18 期 · 项目 5 暴露 10 条问题闭环（tasks）
 
-> **状态**：**执行中**（2026-12-28 开工；**T295 ✅ / T296 ✅ / T297 ✅ / T298 ✅ / T299a ✅ / T299b ✅**，其余 `⬜ 待办`）；2026-12-28 按评审意见修订。
+> **状态**：**执行中**（2026-12-28 开工；**T295 ✅ / T296 ✅ / T297 ✅ / T298 ✅ / T299a ✅ / T299b ✅ / T301 ✅**，其余 `⬜ 待办`）；2026-12-28 按评审意见修订。
 > **spec**：`specs/18-project5-issues-closure/spec.md`
 > **plan**：`specs/18-project5-issues-closure/plan.md`
 > **方案稿**：`.trae/documents/18-project5-issues-closure.md`
@@ -50,7 +50,7 @@
 | **T298** | 18-D2 / 2.1 | P1 | AC-510 | 来源列「模型判定/已人工改判」+ 独立提示列；去「不改判」；1024 视口/tooltip 扫描 | 无 | ✅ |
 | **T299a** | 18-A2 / 1.1 | P1 | AC-511 / AC-512 | 后端单章坏 JSON 重试 1 次/跳过继续；`skipped_chapters` reason + `DeriveStats` 部分失败字段 | 无 | ✅ |
 | **T299b** | 18-A2 / 1.1 | P1 | AC-512 | 前端 `aiProgress.ts` 中文映射 `llm_output_invalid: '模型输出非法'`（R19）+ `BaselineDeriveStats` 类型同步 | T299a | ✅ |
-| **T301** | 18-C1 / 3.1 | P1 | AC-514 | 模型主判断 + 代码兜底（模型判断归属为主、`validate_module_name` 仅原文子串兜底）；不沿用 `DOMAIN_ALIAS`/不新建白名单；Prompt 保留清单段改标题措辞；改既有测试 | 无 | ⬜ |
+| **T301** | 18-C1 / 3.1 | P1 | AC-514 | 模型主判断 + 代码兜底（模型判断归属为主、`validate_module_name` 仅原文子串兜底）；不沿用 `DOMAIN_ALIAS`/不新建白名单；Prompt 保留清单段改标题措辞；改既有测试 | 无 | ✅ |
 | **T300** | 18-A3 / 1.3 | P1 | AC-513 | 模型主判断 + 代码兜底（模板规则 10 主判、T300 兜底下沉）；**落点 `derive.py` 后处理、目标同模块全部候选功能**；拆句/模块级保留/负例 | **T299a** | ⬜ |
 | **T302** | 18-B2 / 3.2 | P1 | AC-515 | Tab② 采纳后可见性/回执；复用 `status`；后端零改 | 无 | ⬜ |
 | **T304** | 18-B4 / 2.4 | P1 | AC-517 | 进度条行粒度（复用 `reviewedTargetKey`；**分母 `snapshot.total`**；12/12、10/10；撤销回落） | 无 | ⬜ |
@@ -138,6 +138,12 @@
 - **既有测试**：更新 `test_ac_494_validate_module_name_reuse_existing_or_in_document`、`test_ac_494_prompt_contains_baseline_module_names_and_wording`、`test_ac_494_complete_details_passes_module_names_and_calls_once`；新增负例/对例：分享类不挂「文件传输列表」、文件分享原词可用、文件共享丢弃；**删除 `/logout→登录` 对例**；登记 §5 偏差。
 - **验证**：`pytest tests/incremental/test_match_semantic.py -q`；调用数/契约键断言。
 - **红线**：R24/R33/R37/R44/R30。
+- **执行记录（2026-12-29 · ✅）**：
+  - **文件清单（3 文件，≤5）**：`app/incremental/match_semantic.py`（Prompt 标题改 `## 基线已有模块名（仅供参考，不强制复用）`，措辞改按业务域判断归属/不确定留空或按原文新建/不得因名称相近硬挂，全文不再出现「优先复用」；`validate_module_name` 删「已有模块名直接复用」分支，仅 `name in document_text` 子串匹配（不改词边界）；`existing_module_names` 参数仅保留签名兼容不参与判定；未引 `DOMAIN_ALIAS`、未建白名单/新枚举）；`tests/incremental/test_match_semantic.py`（更新 3 个 `test_ac_494*` 断言不删用例；新增 AC-514 负例流程：分享类不挂基线已有「文件传输列表」→ `parent_module_name` 留空）；`tests/incremental/test_match_semantic_template.py`（既有 AC-450/优先级用例数据适配：旧「分享模块 / 语义补全侧模块」靠已有模块名放行，改用章节标题原词「接口变更」通过原文校验；改数据不改用例，登记 D-9）。未新增 `/logout→登录` 对例（仓库原本无该对例；`test_match_context` 的 `/logout` 行抽取用例不属模块归属对例，保持不动）。文档回填不计。
+  - **命令与结果**：`pytest tests/incremental/test_match_semantic.py tests/incremental/test_match_prompt.py -q` → **91 passed / 0 failed**（6.93s；含 `test_two_places_share_the_same_contract_keys` 契约键两处完全相等）；`pytest tests/incremental/test_match_semantic_template.py -q` → **20 passed / 0 failed**；`pytest tests/incremental -q` → **1459 passed / 0 failed**（384.46s，clean 库）。
+  - **AC-514 逐条证据**：Prompt 保留清单段并去「优先复用」（`优先复用 not in prompt`、新标题/按业务域/原文原词/不得硬挂断言）；`登录` 不在原文即使基线已有 → `None`；`文件分享` 原文出现 → 保留；`文件共享` → 丢弃；分享类建议「文件传输列表」即使基线已有 → 草稿 `parent_module_name=None`；非字符串/空 → `None`；调用数：`complete_details` 仍 1 次/批（R24），既有 `test_semantic_completion_is_called_once_per_batch` 通过；契约键 8 个两处相等（R33）。
+  - **变异 3/3 被捕获**：M1 恢复「已有模块名直接复用」→ `test_ac_494_validate_module_name_reuse_existing_or_in_document` + 新流程负例 **红**（返回 `登录`/`文件传输列表`）；M2 去掉原文校验（直接返回 name）→ 原文校验 + 近义流程 **红**；M3 引入白名单 `{文件共享, 登录}` → 原文校验 + 近义流程 **红**；还原后 91 passed。
+  - **红线自检**：R24（补全仍每批 1 次，不新增调用）✓；R33（`EXPECTED_CONTRACT_KEYS` ↔ 模板 V4 两处相等测试通过，未改契约键）✓；R37（模型主判断 + `validate_module_name` 仅原文兜底，模型结果不被代码扩权放行）✓；R44（注释/实现明确模型主判断 + 代码兜底；未把枚举/白名单扩为主逻辑；`NEAR_SYNONYM_HINTS` 仅 Prompt 可读提示保留）✓；R30（3 文件）✓。
 
 ### T300 · 18-A3 / 1.3（AC-513；依赖 T299a，**模型主判断 + 代码兜底**；B2）
 - **文件（≤5）**：`app/baselines/derive.py`；新增 `tests/baselines/test_derive_jump_expectations.py`。
@@ -214,14 +220,15 @@
 
 | # | 文件 | 原断言 | 新口径 | Task | 状态 |
 |---|---|---|---|---|---|
-| D-1 | `tests/incremental/test_match_semantic.py` `test_ac_494_validate_module_name_reuse_existing_or_in_document` | 已有模块名即使不在原文也复用 | 模型主判断 + 代码兜底；**仅原文出现子串匹配（`name in document_text`）**；不沿用 `DOMAIN_ALIAS`、不新建白名单/枚举；否则丢弃 | T301 | ⬜ |
-| D-2 | `tests/incremental/test_match_semantic.py` `test_ac_494_prompt_contains_baseline_module_names_and_wording`、`test_ac_494_complete_details_passes_module_names_and_calls_once` | 含「优先复用基线已有模块名」 | **保留清单段、改标题与措辞**（如 `## 基线已有模块名（仅供参考，不强制复用）`，不再含「优先复用」）；按业务域判断、不确定/新域留空或新建 | T301 | ⬜ |
+| D-1 | `tests/incremental/test_match_semantic.py` `test_ac_494_validate_module_name_reuse_existing_or_in_document` | 已有模块名即使不在原文也复用 | 模型主判断 + 代码兜底；**仅原文出现子串匹配（`name in document_text`）**；不沿用 `DOMAIN_ALIAS`、不新建白名单/枚举；否则丢弃（新增分享类不挂「文件传输列表」流程负例） | T301 | ✅ |
+| D-2 | `tests/incremental/test_match_semantic.py` `test_ac_494_prompt_contains_baseline_module_names_and_wording`、`test_ac_494_complete_details_passes_module_names_and_calls_once` | 含「优先复用基线已有模块名」 | **保留清单段、改标题与措辞**（`## 基线已有模块名（仅供参考，不强制复用）`，不再含「优先复用」）；按业务域判断、不确定/新域留空或按原文新建 | T301 | ✅ |
 | D-3 | `tests/e2e/test_match_override_ui.py` | 来源列显示「建议人工确认」+「（不改判）」 | 来源=模型判定/已人工改判 + 独立提示列；无「不改判」 | T298 | ✅ |
 | D-4 | `tests/e2e/test_match_analysis_ui.py` | 进度条 7/12 等旧口径 | D2=B 行粒度 12/12、10/10；**分母 `snapshot.total`** | T304 | ⬜ |
 | D-5 | `tests/e2e/test_readability_audit_ui.py` | 未展开候选清单 | 展开后断言中文标签、无裸 ID/英文枚举 | T296 | ✅ |
 | D-6 | 草稿 e2e | 采纳后空表 | 回执 + 已采纳可见 | T302 | ⬜ |
 | D-7 | `tests/migrations/test_0044_templates_v4_field_split.py`（`templates_at_head_are_v4` / round-trip 末段） | head 上推导模板必须 == V4 / version 4 | `0045` 后 head 为 V5 / version 5：改为断言匹配模板仍 V4 + 推导模板保留 V4 规则段；精确 V4 由 T297 的 `downgrade 0044` 往返钉住 | T297 | ✅ |
 | D-8 | `tests/baselines/test_derive.py`（坏 JSON 单章用例 / 回调用例）、`tests/baselines/test_progress.py`（stats 键集合） | 单次坏 JSON 即整次失败；失败前不调回调；stats 键集合仅 7 个 | T299a 新口径：坏 JSON 单章重试 1 次，连续两次坏且全无产出才整次失败；失败章回调 `skipped_reason=llm_output_invalid`；stats 增 `failed_chapters`/`partial_failure`（改断言不删用例，坏输入补双坏） | T299a | ✅ |
+| D-9 | `tests/incremental/test_match_semantic_template.py`（AC-450 预填 / 模块名优先级用例） | 示例模块名「分享模块」「语义补全侧模块」靠基线已有模块名自动复用 | 新口径需原文出现：改用章节标题原词「接口变更」通过原文校验（改测试数据不改用例断言） | T301 | ✅ |
 
 ---
 

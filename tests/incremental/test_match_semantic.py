@@ -662,16 +662,20 @@ def test_ac_493_semantic_items_include_all_new_entities():
 
 
 def test_ac_494_prompt_contains_baseline_module_names_and_wording():
-    """补全 Prompt 含基线已有模块名清单 + 用词约束（优先复用 / 原文原词 / 不得近义改写）。"""
+    """补全 Prompt 保留基线已有模块名清单 + 按业务域/原文原词约束（18 期 T301 改口径）。"""
     items = [SemanticItem(index=0, entity_name="/file/share/create", raw_context="接口")]
 
     prompt = build_semantic_prompt(items, existing_module_names=["登录", "上传"])
 
-    assert "## 基线已有模块名（优先复用）" in prompt
+    assert "## 基线已有模块名（仅供参考，不强制复用）" in prompt
     assert "- 登录" in prompt
     assert "- 上传" in prompt
     assert "## 模块名用词约束" in prompt
-    assert "优先复用" in prompt
+    # 18 期 T301 / AC-514：模型主判断 + 代码兜底，不再「优先复用」
+    assert "优先复用" not in prompt
+    assert "按业务域判断归属" in prompt
+    assert "业务归属明确且与基线已有模块同域时才复用" in prompt
+    assert "不得因名称相近硬挂已有模块" in prompt
     assert "必须使用需求文档原文里的原词" in prompt
     assert "不得近义改写" in prompt
     assert "分享≠共享" in prompt  # 来自有限枚举 NEAR_SYNONYM_HINTS（可读提示辅助）
@@ -694,9 +698,10 @@ def test_ac_494_complete_details_passes_module_names_and_calls_once():
 
     assert len(provider.calls) == 1
     prompt = provider.calls[0].user
-    assert "## 基线已有模块名（优先复用）" in prompt
+    assert "## 基线已有模块名（仅供参考，不强制复用）" in prompt
     assert "- 登录" in prompt
     assert "## 模块名用词约束" in prompt
+    assert "优先复用" not in prompt
     assert result[0]["module_name"] == "登录"
 
 
@@ -706,17 +711,17 @@ def test_ac_494_near_synonym_table_is_limited_enum():
 
 
 def test_ac_494_validate_module_name_reuse_existing_or_in_document():
-    """原文校验：基线已有模块名可复用；否则必须在文档全文原文出现。"""
+    """18 期 T301 / AC-514：仅原文出现才保留；基线已有模块名不再自动放行；否则丢弃。"""
     document_text = "3.1 文件分享\n文件分享支持创建链接与访问控制"
 
-    # 基线已有模块名 → 复用（即使不在文档原文里）
+    # 基线已有模块名但不在文档原文里 → 不再自动放行（模型主判断 + 代码兜底）
     assert (
         validate_module_name(
             "登录", document_text=document_text, existing_module_names=["登录"]
         )
-        == "登录"
+        is None
     )
-    # 文档原文出现 → 保留
+    # 文档原文出现（子串匹配，不改词边界）→ 保留（文件分享原词可用）
     assert (
         validate_module_name(
             "文件分享", document_text=document_text, existing_module_names=[]
@@ -727,6 +732,15 @@ def test_ac_494_validate_module_name_reuse_existing_or_in_document():
     assert (
         validate_module_name(
             "文件共享", document_text=document_text, existing_module_names=[]
+        )
+        is None
+    )
+    # 分享类不挂「文件传输列表」：即使它是基线已有模块名，原文不出现也丢弃
+    assert (
+        validate_module_name(
+            "文件传输列表",
+            document_text=document_text,
+            existing_module_names=["文件传输列表"],
         )
         is None
     )
@@ -832,6 +846,51 @@ def test_ac_494_near_synonym_module_name_is_discarded_on_flow(
                     "index": 0,
                     "description": "新建分享链接",
                     "module_name": "文件共享",
+                }
+            ]
+        ),
+    ]
+
+    _run(db, chain, analysis_id, queue=queue)
+
+    drafts = list(
+        db.scalars(
+            select(BaselineNewDraft).where(
+                BaselineNewDraft.analysis_id == analysis_id
+            )
+        ).all()
+    )
+    assert drafts
+    assert drafts[0].parent_module_name is None
+    assert drafts[0].module_name_source is None
+
+
+def test_ac_514_share_entity_not_attached_to_existing_file_transfer_module_on_flow(
+    client: TestClient, db: Session
+):
+    """AC-514 负例：分享类不挂基线已有「文件传输列表」——原文不出现即丢弃（不再因已有放行）。"""
+    chain, analysis_id = _analysis_with_selected_chapters(
+        client,
+        db,
+        chapters=[("3.1 文件分享", "/file/share/create")],
+        selected_indexes=[0],
+    )
+    H.make_function(
+        db,
+        chain["project"],
+        chain["admin"],
+        module_name="文件传输列表",
+        function_name="列表查询",
+    )
+    db.flush()
+    queue = [
+        _match_new_null(),
+        json.dumps(
+            [
+                {
+                    "index": 0,
+                    "description": "新建分享链接",
+                    "module_name": "文件传输列表",
                 }
             ]
         ),

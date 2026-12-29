@@ -114,7 +114,8 @@ CONTEXT_PROMPT_LIMIT = 500
 
 # 17 期（17-15 / AC-494）：**近义词表只做有限枚举**（偏差 4 已拍板）——
 # 仅作 Prompt 里的可读提示辅助，**不做泛化、不作为丢弃判据**。
-# 实际「丢弃」由原文校验 `validate_module_name` 承担（文档原文不出现 → 丢弃）。
+# 实际「丢弃」由原文校验 `validate_module_name` 承担（文档原文不出现 → 丢弃）；
+# 18 期 T301 仍不沿用 `DOMAIN_ALIAS`、不新建第二套枚举/白名单。
 NEAR_SYNONYM_HINTS: tuple[tuple[str, str], ...] = (
     ("分享", "共享"),
     ("登陆", "登录"),
@@ -218,10 +219,11 @@ def build_semantic_prompt(
 ) -> str:
     """装配语义补全的 user prompt（**实体清单 + 输出契约**）。
 
-    17 期 T290（17-15 / AC-494）：当传入 `existing_module_names`（即使为空列表，
-    表示「此轮要按新口径约束」）时，追加两段：
-    - `## 基线已有模块名（优先复用）`
-    - `## 模块名用词约束`（优先复用基线已有模块名 / 必须用需求文档原词 / 不得近义改写）
+    18 期 T301（AC-514）：定位=**模型主判断 + 代码兜底**。当传入
+    `existing_module_names`（即使为空列表，表示「此轮按新口径约束」）时，
+    保留清单段、只改标题与措辞，追加两段：
+    - `## 基线已有模块名（仅供参考，不强制复用）`
+    - `## 模块名用词约束`（按业务域判断归属 / 必须用需求文档原词 / 不得近义改写）
 
     **不传该参数 → 输出与改前逐字节一致**（既有纯函数用例零改动）。
     """
@@ -235,16 +237,20 @@ def build_semantic_prompt(
             lines.append(f"  原文上下文：{context}")
     if existing_module_names is not None:
         names = [name for name in existing_module_names if name]
-        lines.append("## 基线已有模块名（优先复用）")
+        lines.append("## 基线已有模块名（仅供参考，不强制复用）")
         if names:
             lines.extend(f"- {name}" for name in names)
         else:
             lines.append("- （无）")
         hints = "、".join(f"{left}≠{right}" for left, right in NEAR_SYNONYM_HINTS)
         lines.append("## 模块名用词约束")
-        lines.append("- 优先复用上面「基线已有模块名」清单中的名字；")
+        lines.append("- 按业务域判断归属：业务归属明确且与基线已有模块同域时才复用；")
+        lines.append(
+            "- 新业务领域或判断不确定时，module_name 留空或按需求文档原词新建，"
+            "不得因名称相近硬挂已有模块；"
+        )
         lines.append(f"- 必须使用需求文档原文里的原词，不得近义改写（如：{hints}）；")
-        lines.append("- 文档原文与基线里都没有对应模块名时，module_name 留空字符串，不要硬凑。")
+        lines.append("- 文档原文里没有对应模块原词时，module_name 留空字符串，不要硬凑。")
     lines.append(
         '## 输出要求\n只输出 JSON 数组，元素形如 '
         '{"index": 0, "description": "...", "module_name": "..."}；'
@@ -371,12 +377,18 @@ def validate_module_name(
     document_text: str,
     existing_module_names: Sequence[str] = (),
 ) -> str | None:
-    """17 期 T290（AC-494）：模块名**原文校验 + 丢弃**（纯函数）。
+    """18 期 T301（AC-514）：模块名**原文校验 + 丢弃**（纯函数）。
 
-    通过条件（按优先级）：
-    1. 模型给的模块名**是基线已有模块名** → 复用（返回原名）；
-    2. 否则必须**在需求文档全文原文里出现过** → 保留；
-    3. 都不满足 → **丢弃**（返回 `None`，落草稿时 `parent_module_name` 留空，交人工填）。
+    定位：**模型主判断 + 代码兜底**——模型负责按业务域判断归属，
+    这里只做最后一道原文兜底校验。
+
+    通过条件（仅原文出现）：
+    1. 模型给的模块名必须在需求文档全文原文里出现过
+       → 保留（**子串匹配 `name in document_text`**，沿用现口径，不改词边界）；
+    2. **不再因「基线已有模块名」自动放行**——
+       `existing_module_names` 仅为调用签名兼容保留，**不参与判定**；
+    3. **不沿用 17 期 `DOMAIN_ALIAS`、不新建第二套枚举 / 白名单**；
+    4. 否则 → **丢弃**（返回 `None`，落草稿时 `parent_module_name` 留空，交人工填）。
 
     **近义词表不参与判定**（`NEAR_SYNONYM_HINTS` 只做 Prompt 可读提示）：
     「共享」若不在原文（原文写「分享」）→ 由原文校验直接丢弃；
@@ -385,12 +397,7 @@ def validate_module_name(
     name = _normalize_module_name(module_name)
     if name is None:
         return None
-    existing = {
-        item.strip() for item in existing_module_names if item and item.strip()
-    }
-    if name in existing:
-        return name
-    if name and name in (document_text or ""):
+    if name in (document_text or ""):
         return name
     return None
 

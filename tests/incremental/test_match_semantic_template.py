@@ -238,7 +238,7 @@ def test_ac_453_modified_template_takes_effect_without_release(
         _baseline_function(db, chain)
 
         _summary, provider, _analysis, _m = _run(
-            db, chain, analysis_id, queue=_match_queue("分享模块")
+            db, chain, analysis_id, queue=_match_queue("接口变更")
         )
 
         # **模型收到的 system prompt 含管理员改的那个标记**
@@ -404,7 +404,7 @@ def _interface_path_chain(client: TestClient, db: Session):
     )
 
 
-def _match_queue(module_name: str | None = "分享模块") -> list[str]:
+def _match_queue(module_name: str | None = "接口变更") -> list[str]:
     """Mock 队列：匹配那一次 + 补全那一次（**补全顺带返回模块名**）。"""
     match_payload = {
         "match": "null",
@@ -432,8 +432,8 @@ def _drafts(db: Session, analysis_id: int) -> list[BaselineNewDraft]:
 def test_ac_450_draft_gets_ai_suggested_module_name(client: TestClient, db: Session):
     """AC-450：模型给了模块名 → 草稿 `parent_module_name` 预填 + `module_name_source='ai_suggested'`。
 
-    17 期 T290 / AC-494 新增「原文校验 + 基线已有模块名复用」：
-    这里先建一个同名基线模块「分享模块」，让模型给的模块名走**复用已有模块名**通路。
+    18 期 T301 / AC-514：模块名走**原文出现**校验——章节标题含「3.2 接口变更」，
+    模型给的「接口变更」通过子串匹配（不再靠基线已有模块名自动放行）。
     """
     chain, analysis_id = _interface_path_chain(client, db)
     _baseline_function(db, chain)
@@ -441,16 +441,16 @@ def test_ac_450_draft_gets_ai_suggested_module_name(client: TestClient, db: Sess
         db,
         chain["project"],
         chain["admin"],
-        module_name="分享模块",
+        module_name="接口变更",
         function_name="分享",
     )
 
-    _run(db, chain, analysis_id, queue=_match_queue("分享模块"))
+    _run(db, chain, analysis_id, queue=_match_queue("接口变更"))
 
     drafts = _drafts(db, analysis_id)
     assert drafts
     draft = drafts[0]
-    assert draft.parent_module_name == "分享模块"
+    assert draft.parent_module_name == "接口变更"
     assert draft.module_name_source == SOURCE_AI_SUGGESTED
 
 
@@ -478,7 +478,7 @@ def test_ac_450_semantic_completion_still_one_call(client: TestClient, db: Sessi
     _baseline_function(db, chain)
 
     _summary, provider, _analysis, _m = _run(
-        db, chain, analysis_id, queue=_match_queue("分享模块")
+        db, chain, analysis_id, queue=_match_queue("接口变更")
     )
 
     # 匹配 1 次 + 补全 1 次 = 2 次（**没有**多一次专门问模块名）
@@ -534,12 +534,12 @@ def test_ac_450_semantic_module_name_wins_over_target_module_name(
     """
     chain, analysis_id = _interface_path_chain(client, db)
     _baseline_function(db, chain)
-    # 17 期 T290 / AC-494：语义侧模块名需通过原文校验（或是既有基线模块名）
+    # 18 期 T301 / AC-514：语义侧模块名通过原文出现校验（章节标题「3.2 接口变更」）
     H.make_function(
         db,
         chain["project"],
         chain["admin"],
-        module_name="语义补全侧模块",
+        module_name="接口变更",
         function_name="语义补全侧",
     )
 
@@ -562,7 +562,7 @@ def test_ac_450_semantic_module_name_wins_over_target_module_name(
                     {
                         "index": 0,
                         "description": "新建分享链接",
-                        "module_name": "语义补全侧模块",
+                        "module_name": "接口变更",
                     }
                 ]
             ),
@@ -571,7 +571,7 @@ def test_ac_450_semantic_module_name_wins_over_target_module_name(
 
     drafts = _drafts(db, analysis_id)
     assert drafts
-    assert drafts[0].parent_module_name == "语义补全侧模块"
+    assert drafts[0].parent_module_name == "接口变更"
     # **模型给了模块名** → 来源标记是 `ai_suggested`
     assert drafts[0].module_name_source == SOURCE_AI_SUGGESTED
 
