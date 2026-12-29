@@ -18,6 +18,8 @@
 - 只调用 04 的既有方法（``clear_label`` / 模型），不改 ``app/baselines``。
 """
 
+import json
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -26,7 +28,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.baselines import service as baseline_service
-from app.common.errors import DuplicateLabel
+from app.common.errors import (
+    AppError,
+    DuplicateLabel,
+    LLMCallFailed,
+    LLMOutputInvalid,
+)
+from app.llm.json_utils import parse_llm_json
+from app.llm.schemas import LLMRequest
 from app.models.baseline import (
     BaselineFeaturePoint,
     BaselineFunction,
@@ -75,6 +84,390 @@ class WriteResult:
     @property
     def label_count(self) -> int:
         return len(self.labels)
+
+
+# ------------------------------------------------------------ T303a 字段级回写
+#
+# 18 期 B1=C：apply 时聚合 1 次模型抽取四字段，代码只做白名单校验、归一化
+# 比较、事务与审计。**不重试、不按行循环**（R42）。
+
+WRITEBACK_FIELDS = (
+    "constraints",
+    "expected_results",
+    "function_desc",
+    "api_info",
+)
+_WRITEBACK_FIELD_SET = frozenset(WRITEBACK_FIELDS)
+_WRITEBACK_FIELD_MAX_LENGTH = 500
+
+# 前缀与语义补全共享 `[MATCH_SEMANTIC]`：MockProvider 对未知前缀会回落到
+# 「第一遍结论」默认响应，导致旧端点用例在接入 provider 后整批失败。
+# 这里用同一前缀 + `[MATCH_WRITEBACK]` 子标记，真实模型看到的仍是完整的
+# 回写抽取提示，Mock 默认响应 `[]` 合法表示「本次无可回写字段」。
+WRITEBACK_SYSTEM_PREFIX = "[MATCH_SEMANTIC] [MATCH_WRITEBACK]"
+
+WRITEBACK_REASON_OVERWRITE = "function_desc_overwrite"
+WRITEBACK_REASON_CONFLICT = "append_conflict"
+
+WRITEBACK_SYSTEM_PROMPT = f"""{WRITEBACK_SYSTEM_PREFIX} 你是需求变更字段回写抽取助手。给定一批本次【应用变更】的目标实体、原文上下文、diff 增删行与目标当前四字段，抽取本次变更确实需要写回基线的字段。
+
+要求：
+- 只允许输出以下四个字段：constraints（约束条件）、expected_results（预期结果）、function_desc（功能描述）、api_info（接口信息）；
+- **只输出本次变更确实涉及的字段**；未涉及的字段不要输出，不要整条覆盖；不要输出 description / ui_elements / name 等其他字段；
+- 字段值必须是非空字符串；不要把现有值原样抄回来凑数；
+- 不要修改目标类型与 id，只能使用输入清单中出现的 target_type / target_id；
+- 只输出 JSON 数组，不要输出任何解释或 Markdown；没有可回写字段时输出空数组 []。
+
+输出格式：
+[
+  {{"target_type": "function", "target_id": 1, "fields": {{"constraints": "字段内容"}}}}
+]"""
+
+
+class MatchWritebackConflict(AppError):
+    """回写内容与现有内容不同，未确认前整批不写（409）。"""
+
+    status_code = 409
+    code = "MATCH_WRITEBACK_CONFLICT"
+
+
+class MatchWritebackConfirmRequired(AppError):
+    """function_desc 覆盖需二次确认，未确认前整批不写（409）。"""
+
+    status_code = 409
+    code = "MATCH_WRITEBACK_CONFIRM_REQUIRED"
+
+
+@dataclass(frozen=True)
+class WritebackFieldPlan:
+    field: str
+    action: str
+    existing: str
+    incoming: str
+    final: str | None = None
+    reason: str | None = None
+
+
+def _clip_writeback_value(value: str) -> str:
+    return value[:_WRITEBACK_FIELD_MAX_LENGTH]
+
+
+def normalize_writeback_lines(text: str | None) -> list[str]:
+    """归一化文本比较口径：CRLF→LF、逐行 trim、去空行、行内空白折叠。"""
+    if not text:
+        return []
+    normalized = str(text).replace("\r\n", "\n").replace("\r", "\n")
+    lines: list[str] = []
+    for raw in normalized.split("\n"):
+        line = raw.strip()
+        if not line:
+            continue
+        lines.append(re.sub(r"[ \t\f\v]+", " ", line))
+    return lines
+
+
+def _ordered_unique(lines: list[str]) -> list[str]:
+    seen: set[str] = set()
+    result: list[str] = []
+    for line in lines:
+        if line in seen:
+            continue
+        seen.add(line)
+        result.append(line)
+    return result
+
+
+def plan_writeback_field(
+    field: str,
+    existing: str | None,
+    incoming: str,
+    *,
+    confirmed: bool,
+) -> WritebackFieldPlan:
+    """单字段文本比较：空直写 / 相同去重 / 不同需 confirm。"""
+    existing_text = existing or ""
+    existing_lines = normalize_writeback_lines(existing_text)
+    incoming_lines = _ordered_unique(normalize_writeback_lines(incoming))
+
+    if not incoming_lines:
+        return WritebackFieldPlan(field, "dedupe", existing_text, incoming)
+    if not existing_lines:
+        return WritebackFieldPlan(
+            field,
+            "write",
+            existing_text,
+            incoming,
+            final=_clip_writeback_value("\n".join(incoming_lines)),
+        )
+    if set(incoming_lines).issubset(set(existing_lines)):
+        return WritebackFieldPlan(field, "dedupe", existing_text, incoming)
+
+    reason = (
+        WRITEBACK_REASON_OVERWRITE
+        if field == "function_desc"
+        else WRITEBACK_REASON_CONFLICT
+    )
+    if not confirmed:
+        return WritebackFieldPlan(
+            field, "confirm", existing_text, incoming, reason=reason
+        )
+
+    if field == "function_desc":
+        final = "\n".join(incoming_lines)
+    else:
+        seen = set(existing_lines)
+        appended = [line for line in incoming_lines if line not in seen]
+        if not appended:
+            return WritebackFieldPlan(field, "dedupe", existing_text, incoming)
+        base = existing_text.strip()
+        appended_text = "\n".join(appended)
+        final = f"{base}\n{appended_text}" if base else appended_text
+    return WritebackFieldPlan(
+        field,
+        "write",
+        existing_text,
+        incoming,
+        final=_clip_writeback_value(final),
+    )
+
+
+def plan_writeback(
+    targets: dict[tuple[str, int], BaselineFunction | BaselineFeaturePoint],
+    extracted: dict[tuple[str, int], dict[str, str]],
+    *,
+    confirm: bool = False,
+    confirm_fields: list[str] | None = None,
+) -> tuple[
+    dict[tuple[str, int], dict[str, str]],
+    list[dict],
+    list[dict],
+]:
+    """把模型抽取结果与目标当前值比较，返回 (待写, 冲突, 待确认)。"""
+    confirm_set = set(confirm_fields or [])
+    planned: dict[tuple[str, int], dict[str, str]] = {}
+    conflicts: list[dict] = []
+    needs_confirm: list[dict] = []
+
+    for key, fields in extracted.items():
+        target = targets.get(key)
+        if target is None:
+            continue
+        for field_name in WRITEBACK_FIELDS:
+            if field_name not in fields:
+                continue
+            incoming = fields[field_name]
+            existing = getattr(target, field_name) or ""
+            confirmed = bool(confirm) and (
+                not confirm_set or field_name in confirm_set
+            )
+            decision = plan_writeback_field(
+                field_name, existing, incoming, confirmed=confirmed
+            )
+            if decision.action == "write" and decision.final is not None:
+                planned.setdefault(key, {})[field_name] = decision.final
+            elif decision.action == "confirm":
+                item = {
+                    "field": field_name,
+                    "existing": decision.existing,
+                    "incoming": decision.incoming,
+                    "reason": decision.reason,
+                }
+                if decision.reason == WRITEBACK_REASON_OVERWRITE:
+                    needs_confirm.append(item)
+                else:
+                    conflicts.append(item)
+    return planned, conflicts, needs_confirm
+
+
+def extract_raw_context(context_text: str | None) -> str:
+    """从 `context_text` JSON 信封里取 raw_context（读侧容错）。"""
+    if not context_text:
+        return ""
+    try:
+        payload = json.loads(context_text)
+    except (TypeError, ValueError):
+        return str(context_text)
+    if isinstance(payload, dict):
+        return str(payload.get("raw_context") or "")
+    return str(context_text)
+
+
+def extract_diff_added_removed(diff_excerpt: str | None) -> tuple[str, str]:
+    """从 `diff_excerpt` JSON 里提取新增行 / 删除行文本。"""
+    if not diff_excerpt:
+        return "", ""
+    try:
+        payload = json.loads(diff_excerpt)
+    except (TypeError, ValueError):
+        return str(diff_excerpt), ""
+    if not isinstance(payload, dict):
+        return "", ""
+
+    added: list[str] = []
+    removed: list[str] = []
+    hunks = payload.get("hunks")
+    if isinstance(hunks, list):
+        for hunk in hunks:
+            if not isinstance(hunk, dict):
+                continue
+            kind = hunk.get("kind")
+            lines = hunk.get("lines")
+            if not isinstance(lines, list):
+                continue
+            if kind == "added":
+                added.extend(str(line) for line in lines)
+            elif kind == "removed":
+                removed.extend(str(line) for line in lines)
+
+    segments = payload.get("segments")
+    if isinstance(segments, list):
+        for segment in segments:
+            if not isinstance(segment, dict):
+                continue
+            kind = segment.get("kind")
+            if kind in ("added", "changed"):
+                added.append(str(segment.get("new_segment") or ""))
+            if kind in ("removed", "changed"):
+                removed.append(str(segment.get("old_segment") or ""))
+
+    return "\n".join(line for line in added if line), "\n".join(
+        line for line in removed if line
+    )
+
+
+def _coerce_target_id(value) -> int:
+    if isinstance(value, bool):
+        raise LLMOutputInvalid("回写抽取输出非法：target_id 不是整数")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    raise LLMOutputInvalid("回写抽取输出非法：target_id 不是整数")
+
+
+def parse_writeback_output(
+    content: str,
+    *,
+    requested_keys: set[tuple[str, int]],
+) -> dict[tuple[str, int], dict[str, str]]:
+    """校验模型抽取输出：根结构、目标白名单、四字段白名单、非空字符串。"""
+    data = parse_llm_json(content)
+
+    if isinstance(data, list):
+        entries = data
+    elif isinstance(data, dict) and set(data) == {"items"}:
+        if not isinstance(data["items"], list):
+            raise LLMOutputInvalid("回写抽取输出非法：items 不是数组")
+        entries = data["items"]
+    elif isinstance(data, dict):
+        entries = [data]
+    else:
+        raise LLMOutputInvalid("回写抽取输出非法：根结构不是对象或数组")
+
+    result: dict[tuple[str, int], dict[str, str]] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise LLMOutputInvalid("回写抽取输出非法：条目不是对象")
+        keys = set(entry)
+        if keys != {"target_type", "target_id", "fields"}:
+            raise LLMOutputInvalid("回写抽取输出非法：条目字段不符合契约")
+        target_type = entry.get("target_type")
+        if target_type not in ("function", "feature_point"):
+            raise LLMOutputInvalid("回写抽取输出非法：target_type 非法")
+        target_id = _coerce_target_id(entry.get("target_id"))
+        key = (str(target_type), target_id)
+        if key not in requested_keys:
+            raise LLMOutputInvalid("回写抽取输出非法：返回了未请求的目标")
+        if key in result:
+            raise LLMOutputInvalid("回写抽取输出非法：同一目标重复输出")
+
+        fields = entry.get("fields")
+        if not isinstance(fields, dict):
+            raise LLMOutputInvalid("回写抽取输出非法：fields 不是对象")
+        unknown = set(fields) - _WRITEBACK_FIELD_SET
+        if unknown:
+            raise LLMOutputInvalid("回写抽取输出非法：包含白名单外字段")
+
+        cleaned: dict[str, str] = {}
+        for field_name in WRITEBACK_FIELDS:
+            if field_name not in fields:
+                continue
+            value = fields[field_name]
+            if not isinstance(value, str) or not value.strip():
+                raise LLMOutputInvalid("回写抽取输出非法：字段值不是非空字符串")
+            cleaned[field_name] = value.strip()
+        if cleaned:
+            result[key] = cleaned
+    return result
+
+
+def extract_writeback_fields(
+    provider,
+    *,
+    inputs: list[dict],
+) -> dict[tuple[str, int], dict[str, str]]:
+    """一次模型调用抽取四字段（≤1 次/apply、不重试、不按行循环）。"""
+    requested_keys = {
+        (str(item["target_type"]), int(item["target_id"])) for item in inputs
+    }
+    request = LLMRequest(
+        system=WRITEBACK_SYSTEM_PROMPT,
+        user=json.dumps(inputs, ensure_ascii=False),
+        temperature=0.0,
+    )
+    try:
+        response = provider.chat(request)
+    except AppError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - 统一转成明确的模型调用错误
+        raise LLMCallFailed("回写字段抽取调用失败") from exc
+
+    content = getattr(response, "content", None)
+    if not isinstance(content, str):
+        raise LLMOutputInvalid("回写抽取输出非法：缺少响应内容")
+    return parse_writeback_output(content, requested_keys=requested_keys)
+
+
+def load_active_targets(
+    session: Session,
+    *,
+    project_id: int,
+    keys: list[tuple[str, int]],
+) -> dict[tuple[str, int], BaselineFunction | BaselineFeaturePoint]:
+    """按 (target_type, target_id) 取 project 内仍 active 的可写目标。"""
+    function_ids = {tid for ttype, tid in keys if ttype == "function"}
+    point_ids = {tid for ttype, tid in keys if ttype == "feature_point"}
+    targets: dict[tuple[str, int], BaselineFunction | BaselineFeaturePoint] = {}
+
+    if function_ids:
+        functions = session.scalars(
+            select(BaselineFunction)
+            .join(BaselineModule, BaselineModule.id == BaselineFunction.module_id)
+            .where(
+                BaselineFunction.id.in_(function_ids),
+                BaselineFunction.project_id == project_id,
+                BaselineFunction.status == "active",
+                BaselineModule.status == "active",
+            )
+        ).all()
+        targets.update({("function", int(row.id)): row for row in functions})
+
+    if point_ids:
+        points = session.scalars(
+            select(BaselineFeaturePoint)
+            .join(BaselineFunction, BaselineFunction.id == BaselineFeaturePoint.function_id)
+            .join(BaselineModule, BaselineModule.id == BaselineFunction.module_id)
+            .where(
+                BaselineFeaturePoint.id.in_(point_ids),
+                BaselineFeaturePoint.project_id == project_id,
+                BaselineFeaturePoint.status == "active",
+                BaselineFunction.status == "active",
+                BaselineModule.status == "active",
+            )
+        ).all()
+        targets.update({("feature_point", int(row.id)): row for row in points})
+
+    return targets
 
 
 # ------------------------------------------------------------ 收集
@@ -145,22 +538,26 @@ def resolve_revision(
     project_id: int,
     actor: User,
     analysis: IncrementalAnalysis,
+    force_new: bool = False,
 ) -> BaselineRevision:
     """给标签找一份待审核快照：项目内已有 submitted 就复用，否则新建。
 
-    产出段不填 ``version_no`` / ``structure_json`` / 各级计数——这些由 04
-    的审核通过流程（``approve_review``）填写，产出段不自动批准。
+    18 期 T303a：`force_new=True` 时**强制新建**一份 submitted 快照，
+    不复用 / 不覆盖既有 submitted（如 18652）。新行同样不填
+    ``version_no`` / ``structure_json`` / 各级计数——这些由 04 的审核通过
+    流程（``approve_review``）填写，产出段不自动批准。
     """
-    revision = session.scalar(
-        select(BaselineRevision)
-        .where(
-            BaselineRevision.project_id == project_id,
-            BaselineRevision.status == "submitted",
+    if not force_new:
+        revision = session.scalar(
+            select(BaselineRevision)
+            .where(
+                BaselineRevision.project_id == project_id,
+                BaselineRevision.status == "submitted",
+            )
+            .order_by(BaselineRevision.id.desc())
         )
-        .order_by(BaselineRevision.id.desc())
-    )
-    if revision is not None:
-        return revision
+        if revision is not None:
+            return revision
 
     revision = BaselineRevision(
         project_id=project_id,
@@ -355,10 +752,21 @@ def write_labels(
 
 __all__ = [
     "CLEAR_REASON",
+    "WRITEBACK_FIELDS",
     "LabelableTarget",
+    "MatchWritebackConflict",
+    "MatchWritebackConfirmRequired",
     "WriteResult",
     "clear_previous",
     "collect_labelable",
+    "extract_diff_added_removed",
+    "extract_raw_context",
+    "extract_writeback_fields",
+    "load_active_targets",
+    "normalize_writeback_lines",
+    "parse_writeback_output",
+    "plan_writeback",
+    "plan_writeback_field",
     "resolve_revision",
     "write_labels",
 ]

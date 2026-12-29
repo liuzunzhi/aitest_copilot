@@ -27,7 +27,7 @@ import json
 import logging
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from sqlalchemy import delete, func, select, update
@@ -3172,6 +3172,27 @@ def ensure_match_member_writable(
         raise GuestNotAllowed("访客不能固化匹配结果")
 
 
+@dataclass
+class MatchApplyOutcome:
+    """【应用变更】结果（T303a）。
+
+    保留 `reviewed_count` / `skipped_missing` 与 `__iter__`，兼容既有
+    二元组解包；T303c 契约层直接消费 4 个 `writeback_*` 顶层字段。
+    """
+
+    reviewed_count: int = 0
+    skipped_missing: int = 0
+    writeback_written_fields: list[str] = field(default_factory=list)
+    writeback_conflicts: list[dict] = field(default_factory=list)
+    writeback_needs_confirm: list[dict] = field(default_factory=list)
+    writeback_model_call_count: int = 0
+    revision_id: int | None = None
+
+    def __iter__(self):
+        yield self.reviewed_count
+        yield self.skipped_missing
+
+
 def apply_match_results(
     session: Session,
     *,
@@ -3179,26 +3200,24 @@ def apply_match_results(
     analysis: IncrementalAnalysis,
     actor: User,
     items: list[dict],
-) -> tuple[int, int]:
-    """【应用变更】：把勾选的匹配行写成基线标签（AC-388 / AC-389 / AC-390）。
+    provider=None,
+    confirm: bool = False,
+    confirm_fields: list[str] | None = None,
+) -> MatchApplyOutcome:
+    """【应用变更】：把勾选的匹配行写成基线标签 + 字段级回写（AC-516）。
 
-    **写标签必须复用 `impact.review_entities`**（= `resolve_revision` +
-    `write_labels` + 审计），**零新增写逻辑**：直接 INSERT `baseline_labels`
-    会产生游离标签（无 `incremental_labels` 映射），产出段清不掉。
+    写标签复用 `impact.review_entities`（= `resolve_revision` +
+    `write_labels` + 审计），不直接 INSERT `baseline_labels`。
 
-    校验（固定顺序）：
+    T303a 新增：传入 `provider` 时对有效目标做**1 次聚合抽取**（B1=C），
+    只写四字段白名单 `constraints/expected_results/function_desc/api_info`；
+    归一化比较相同去重、不同 409 整批不写；`confirm=true` 后
+    `function_desc` 覆盖、其余三字段换行追加（逐行去重）；有实际回写时用
+    `force_new=True` 新建 submitted revision，回写 + 标签 + 新 revision
+    同一事务，双审计并存（`baseline.*.update` + `incremental.match.writeback`）。
 
-    1. 标签类型 ∈ `(changed, affected)` —— 非法 → 400 `INVALID_IMPACT_REVIEW`；
-    2. 目标必须出现在**本次分析的 active 结果行**里 —— 否则 400；
-    3. 标签类型必须与该行的 `category` 一致（变更 → changed / 受影响 → affected）——
-       否则 400（防止把「受影响」强行标成「变更」）；
-    4. 至少一条 —— 空列表 400。
-
-    目标已归档 / 已删除 → `write_labels` 计入 `skipped_missing`，**不报错**。
-    重复固化 → 既有 409 `DUPLICATE_LABEL`；**本批原子性由请求边界回滚保证**
-    （异常浮出 → `get_db` 关闭会话 → 整个事务丢弃）。
-
-    返回 `(reviewed_count, skipped_missing)`。
+    `provider=None` 保持旧路径（只写标签），供既有调用方兼容；T303c 路由
+    接入 provider 后走完整回写链路。
     """
     if not items:
         raise InvalidImpactReview("请至少勾选一条匹配结果")
@@ -3234,8 +3253,199 @@ def apply_match_results(
             {"target_type": key[0], "target_id": key[1], "label_type": label_type}
         )
 
-    return impact_engine.review_entities(
-        session, project_id=project_id, analysis=analysis, actor=actor, items=cleaned
+    if provider is None:
+        reviewed, skipped = impact_engine.review_entities(
+            session,
+            project_id=project_id,
+            analysis=analysis,
+            actor=actor,
+            items=cleaned,
+        )
+        return MatchApplyOutcome(reviewed_count=reviewed, skipped_missing=skipped)
+
+    keys = [(item["target_type"], item["target_id"]) for item in cleaned]
+    targets = apply_engine.load_active_targets(
+        session, project_id=project_id, keys=keys
+    )
+
+    inputs: list[dict] = []
+    for item in cleaned:
+        key = (item["target_type"], item["target_id"])
+        target = targets.get(key)
+        if target is None:
+            continue
+        row = by_target[key]
+        diff_added, diff_removed = apply_engine.extract_diff_added_removed(
+            row.diff_excerpt
+        )
+        inputs.append(
+            {
+                "target_type": key[0],
+                "target_id": key[1],
+                "entity_name": row.entity_name,
+                "raw_context": apply_engine.extract_raw_context(row.context_text),
+                "diff_added": diff_added,
+                "diff_removed": diff_removed,
+                "current_fields": {
+                    field_name: (getattr(target, field_name) or "")
+                    for field_name in apply_engine.WRITEBACK_FIELDS
+                },
+            }
+        )
+
+    if not inputs:
+        reviewed, skipped = impact_engine.review_entities(
+            session,
+            project_id=project_id,
+            analysis=analysis,
+            actor=actor,
+            items=cleaned,
+        )
+        return MatchApplyOutcome(reviewed_count=reviewed, skipped_missing=skipped)
+
+    extracted = apply_engine.extract_writeback_fields(provider, inputs=inputs)
+    model_call_count = 1
+    planned, conflicts, needs_confirm = apply_engine.plan_writeback(
+        targets,
+        extracted,
+        confirm=confirm,
+        confirm_fields=confirm_fields,
+    )
+    if conflicts or needs_confirm:
+        blocked = conflicts + needs_confirm
+        if conflicts:
+            raise apply_engine.MatchWritebackConflict(
+                "回写内容与现有内容不同，请确认后重试", detail=blocked
+            )
+        raise apply_engine.MatchWritebackConfirmRequired(
+            "回写将覆盖现有内容，请确认后重试", detail=blocked
+        )
+
+    if not planned:
+        revision = apply_engine.resolve_revision(
+            session,
+            project_id=project_id,
+            actor=actor,
+            analysis=analysis,
+            force_new=False,
+        )
+        reviewed, skipped = impact_engine.review_entities(
+            session,
+            project_id=project_id,
+            analysis=analysis,
+            actor=actor,
+            items=cleaned,
+            revision=revision,
+        )
+        return MatchApplyOutcome(
+            reviewed_count=reviewed,
+            skipped_missing=skipped,
+            writeback_model_call_count=model_call_count,
+            revision_id=revision.id,
+        )
+
+    revision = apply_engine.resolve_revision(
+        session,
+        project_id=project_id,
+        actor=actor,
+        analysis=analysis,
+        force_new=True,
+    )
+
+    written_fields: list[str] = []
+    records: list[dict] = []
+    for item in cleaned:
+        key = (item["target_type"], item["target_id"])
+        field_updates = planned.get(key)
+        if not field_updates:
+            continue
+        target = targets[key]
+        before = {
+            field_name: getattr(target, field_name)
+            for field_name in field_updates
+        }
+        if key[0] == "function":
+            baseline_service._apply_function_fields(
+                session,
+                project_id=project_id,
+                actor=actor,
+                function=target,
+                fields=field_updates,
+                commit=False,
+            )
+        else:
+            baseline_service._apply_feature_point_fields(
+                session,
+                project_id=project_id,
+                actor=actor,
+                point=target,
+                fields=field_updates,
+                commit=False,
+            )
+        after = {
+            field_name: getattr(target, field_name)
+            for field_name in field_updates
+        }
+        records.append(
+            {
+                "target_type": key[0],
+                "target_id": key[1],
+                "fields_before": before,
+                "fields_after": after,
+            }
+        )
+        for field_name in apply_engine.WRITEBACK_FIELDS:
+            if field_name in field_updates and field_name not in written_fields:
+                written_fields.append(field_name)
+
+    reviewed, skipped = impact_engine.review_entities(
+        session,
+        project_id=project_id,
+        analysis=analysis,
+        actor=actor,
+        items=cleaned,
+        revision=revision,
+    )
+    write_audit(
+        session,
+        "incremental.match.writeback",
+        actor_id=actor.id,
+        actor_role=actor.global_role,
+        project_id=project_id,
+        target_type="incremental_analysis",
+        target_id=analysis.id,
+        before_data={
+            "targets": [
+                {
+                    "target_type": record["target_type"],
+                    "target_id": record["target_id"],
+                    "fields": record["fields_before"],
+                }
+                for record in records
+            ]
+        },
+        after_data={
+            "analysis_id": analysis.id,
+            "revision_id": revision.id,
+            "model_call_count": model_call_count,
+            "writeback_written_fields": written_fields,
+            "targets": [
+                {
+                    "target_type": record["target_type"],
+                    "target_id": record["target_id"],
+                    "fields_before": record["fields_before"],
+                    "fields_after": record["fields_after"],
+                }
+                for record in records
+            ],
+        },
+    )
+    return MatchApplyOutcome(
+        reviewed_count=reviewed,
+        skipped_missing=skipped,
+        writeback_written_fields=written_fields,
+        writeback_model_call_count=model_call_count,
+        revision_id=revision.id,
     )
 
 

@@ -51,6 +51,7 @@ from app.models.baseline import (
     BaselineFeaturePoint,
     BaselineFunction,
     BaselineLabel,
+    BaselineRevision,
 )
 from app.models.baseline_new_drafts import BaselineNewDraft
 from app.models.chapter_link import DocumentChapterLink
@@ -1129,6 +1130,8 @@ def review_entities(
     analysis: IncrementalAnalysis,
     actor: User,
     items: list[dict],
+    revision: BaselineRevision | None = None,
+    force_new: bool = False,
 ) -> tuple[int, int]:
     """评审回写：把波及分析里勾选的实体写成基线标签（AC-314）。
 
@@ -1185,9 +1188,14 @@ def review_entities(
         for target_type, target_id, label_type in raw_targets
     ]
 
-    revision = apply_module.resolve_revision(
-        session, project_id=project_id, actor=actor, analysis=analysis
-    )
+    if revision is None:
+        revision = apply_module.resolve_revision(
+            session,
+            project_id=project_id,
+            actor=actor,
+            analysis=analysis,
+            force_new=force_new,
+        )
     result = apply_module.write_labels(
         session,
         analysis=analysis,

@@ -1019,6 +1019,137 @@ def update_feature_point(
     return point
 
 
+# ------------------------------------------------- 字段级回写 helper（18 期 T303a）
+#
+# 与 update_function / update_feature_point 同一字段口径与审计动作，但**不
+# commit、不判管理员**：
+# - 不 commit：回写 + 标签 + 新 revision 必须落在调用方的同一个事务里；
+# - 不判管理员：匹配结果的【应用变更】是成员可写（访客 403 已在入口拦截），
+#   权限由入口 `ensure_match_member_writable` 负责。
+# 只允许四个结构化字段——`description` / `ui_elements` 不在回写范围。
+
+WRITEBACK_UPDATE_FIELDS = (
+    "constraints",
+    "expected_results",
+    "function_desc",
+    "api_info",
+)
+
+
+def _function_update_snapshot(function: BaselineFunction) -> dict:
+    return {
+        "name": function.name,
+        "description": function.description,
+        "ui_elements": function.ui_elements,
+        "constraints": function.constraints,
+        "expected_results": function.expected_results,
+        "function_desc": function.function_desc,
+        "api_info": function.api_info,
+        "version_no": function.version_no,
+        "status": function.status,
+    }
+
+
+def _feature_point_update_snapshot(point: BaselineFeaturePoint) -> dict:
+    return {
+        "name": point.name,
+        "description": point.description,
+        "ui_elements": point.ui_elements,
+        "constraints": point.constraints,
+        "expected_results": point.expected_results,
+        "function_desc": point.function_desc,
+        "api_info": point.api_info,
+        "status": point.status,
+    }
+
+
+def _apply_function_fields(
+    session: Session,
+    *,
+    project_id: int,
+    actor: User,
+    function: BaselineFunction,
+    fields: dict[str, str],
+    commit: bool = False,
+) -> BaselineFunction:
+    """`update_function` 的非 commit helper：只改四字段并自动写审计。"""
+    unknown = set(fields) - set(WRITEBACK_UPDATE_FIELDS)
+    if unknown:
+        raise ValueError(f"回写字段不在白名单内：{sorted(unknown)}")
+
+    before = _function_update_snapshot(function)
+    content_changed = False
+    for field in WRITEBACK_UPDATE_FIELDS:
+        if field not in fields:
+            continue
+        value = fields[field]
+        if value is not None and value != getattr(function, field):
+            setattr(function, field, value)
+            content_changed = True
+    if not content_changed:
+        return function
+
+    function.version_no += 1
+    session.flush()
+    write_audit(
+        session,
+        "baseline.function.update",
+        actor_id=actor.id,
+        actor_role=actor.global_role,
+        project_id=project_id,
+        target_type="baseline_function",
+        target_id=function.id,
+        before_data=before,
+        after_data=_function_update_snapshot(function),
+    )
+    if commit:
+        session.commit()
+    return function
+
+
+def _apply_feature_point_fields(
+    session: Session,
+    *,
+    project_id: int,
+    actor: User,
+    point: BaselineFeaturePoint,
+    fields: dict[str, str],
+    commit: bool = False,
+) -> BaselineFeaturePoint:
+    """`update_feature_point` 的非 commit helper（功能点无 version_no）。"""
+    unknown = set(fields) - set(WRITEBACK_UPDATE_FIELDS)
+    if unknown:
+        raise ValueError(f"回写字段不在白名单内：{sorted(unknown)}")
+
+    before = _feature_point_update_snapshot(point)
+    content_changed = False
+    for field in WRITEBACK_UPDATE_FIELDS:
+        if field not in fields:
+            continue
+        value = fields[field]
+        if value is not None and value != getattr(point, field):
+            setattr(point, field, value)
+            content_changed = True
+    if not content_changed:
+        return point
+
+    session.flush()
+    write_audit(
+        session,
+        "baseline.feature_point.update",
+        actor_id=actor.id,
+        actor_role=actor.global_role,
+        project_id=project_id,
+        target_type="baseline_feature_point",
+        target_id=point.id,
+        before_data=before,
+        after_data=_feature_point_update_snapshot(point),
+    )
+    if commit:
+        session.commit()
+    return point
+
+
 def delete_feature_point(
     session: Session, *, project_id: int, point_id: int, actor: User
 ) -> dict:
