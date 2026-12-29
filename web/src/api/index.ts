@@ -943,6 +943,9 @@ export interface BaselineDeriveStats {
   function_count: number
   feature_point_count: number
   skipped_chapters: Array<{ chapter_id: number; reason: string }>
+  /** 18 期 T299b / AC-512：单章坏 JSON 重试仍失败的部分失败统计（与后端 DeriveStats 同步）。 */
+  failed_chapters?: number
+  partial_failure?: boolean
 }
 
 export interface BaselineDeriveCandidate {

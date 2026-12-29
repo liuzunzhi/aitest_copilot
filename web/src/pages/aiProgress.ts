@@ -36,19 +36,23 @@ export type AiProgressStatus = 'running' | 'succeeded' | 'failed'
 /**
  * 跳过原因 → 中文。
  *
- * **字面量必须与既有 `BaselineDeriveDrawer.tsx` 的 `REASON_LABEL` 完全一致**，
- * 也必须与后端 `app/baselines/derive.py` 的两个常量一致：
+ * **字面量必须与后端 `app/baselines/derive.py` 的常量一致**：
  * - `EMPTY_CHAPTER_REASON` = `empty_content`
  * - `NO_STRUCTURE_REASON` = `no_structured_content`
+ * - `LLM_OUTPUT_INVALID_REASON` = `llm_output_invalid`（18 期 T299b / AC-512）
  *
  * 同一批数据（推导结果抽屉的「跳过 N 章」标签、进度日志的「跳过（…）」）
  * 用两种说法会让用户以为是两回事。
- * 抽屉那边**改为从本文件引入**，从「两份字面量靠约定保持一致」
+ * 抽屉那边**从本文件引入**，从「两份字面量靠约定保持一致」
  * 变成「只有一份，不可能漂」。
+ *
+ * **R19**：`llm_output_invalid` 必须映射中文「模型输出非法」，
+ * 不把内部原码摆上界面（进度日志 / 结果抽屉共用这份词典）。
  */
 export const SKIP_REASON_LABEL: Record<string, string> = {
   empty_content: '空章节',
   no_structured_content: '无结构化内容',
+  llm_output_invalid: '模型输出非法',
 }
 
 /** 终态集合——与后端 `TERMINAL_STATUSES` 对齐。 */

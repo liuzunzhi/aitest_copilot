@@ -51,7 +51,8 @@
 **T296 ✅**（18-D1 / 2.2 候选清单裸 ID 中文化，AC-507）：`MatchTraceDrawer` 候选清单 Tag 改为「功能/功能点 · 名称」，未知类型组件本地兜底「其他 · 未知实体」（不改全局 `matchedTargetLabel`）；e2e `test_readability_audit_ui.py` 展开折叠区断言（readability 2 + context_drawer 4 = **6 passed**）。
 **T297 ✅**（18-A1 / 1.2 迁移 `0045`，AC-508/AC-509）：推导模板 V4→V5（仅输出 JSON 示例补 `function_desc`/`api_info` 两键，V4 规则 1~13 逐字保留，零 DDL，降级逐字还原 V4）；`pytest tests/migrations` **79 passed**；基线派生/结构 **36 passed**；build ✓ / lint 33 warnings 0 errors；变异 3/3 捕获。
 **T298 ✅**（18-D2 / 2.1 来源列拆分，AC-510）：`MatchEntityTable` 来源列固定「模型判定」/改判「已人工改判」+ 独立【提示】列（`match-entity-hint-{id}`：建议人工确认/置信度偏低/已人工改判）；删「（不改判）」；`matchMeta.MATCH_GUARD_NOTE_LABEL` 改中文说明；1024 视口布局 + Tooltip 扫描 e2e **7 passed**（override 4 + readability 2 + revoke 布局 1）；build ✓ / lint 33 warnings 0 errors。
-**T299a ✅**（18-A2 / 1.1 后端，AC-511/AC-512）：`derive.py` 仅对 `parse_modules` 的 `LLMOutputInvalid` 单章重试 1 次；仍失败记 `skipped_chapters` `{chapter_id, reason:'llm_output_invalid'}` 并继续；provider 异常不重试；`DeriveStats` 增 `failed_chapters`/`partial_failure`；全无产出才整次失败；`pytest tests/baselines` **318 passed**；变异 2/2 捕获。下一步：T299b（前端映射/类型）。
+**T299a ✅**（18-A2 / 1.1 后端，AC-511/AC-512）：`derive.py` 仅对 `parse_modules` 的 `LLMOutputInvalid` 单章重试 1 次；仍失败记 `skipped_chapters` `{chapter_id, reason:'llm_output_invalid'}` 并继续；provider 异常不重试；`DeriveStats` 增 `failed_chapters`/`partial_failure`；全无产出才整次失败；`pytest tests/baselines` **318 passed**；变异 2/2 捕获。
+**T299b ✅**（18-A2 / 1.1 前端，AC-512）：`aiProgress.ts` 补 `llm_output_invalid: '模型输出非法'`（进度/结果抽屉共用中文映射，R19）；`BaselineDeriveStats` 补可选 `failed_chapters`/`partial_failure`；build ✓ / lint 33 warnings 0 errors；运行时断言与 `derive_progress_ui` **3 passed**。下一步：T301 / T300（依赖 T299a 已满足）。
 
 **17 期一句话**：把项目 4 实测的 4 组 13 条问题按「基线结构语义 / 模块名推导闭环 / 呈现可读性」三路收口——
 **17-11** 字段分工两列 `function_desc` / `api_info` + 推导规则 12 / 13 · **17-12** 接口不独立成功能 + 同域归并兜底（有限枚举 + 先迁后合 + 步骤 5 保险）·

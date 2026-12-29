@@ -1,6 +1,6 @@
 # 18 期 · 项目 5 暴露 10 条问题闭环（tasks）
 
-> **状态**：**执行中**（2026-12-28 开工；**T295 ✅ / T296 ✅ / T297 ✅ / T298 ✅ / T299a ✅**，其余 `⬜ 待办`）；2026-12-28 按评审意见修订。
+> **状态**：**执行中**（2026-12-28 开工；**T295 ✅ / T296 ✅ / T297 ✅ / T298 ✅ / T299a ✅ / T299b ✅**，其余 `⬜ 待办`）；2026-12-28 按评审意见修订。
 > **spec**：`specs/18-project5-issues-closure/spec.md`
 > **plan**：`specs/18-project5-issues-closure/plan.md`
 > **方案稿**：`.trae/documents/18-project5-issues-closure.md`
@@ -49,7 +49,7 @@
 | **T297** | 18-A1 / 1.2 | **P0** | AC-508 / AC-509 | 迁移 `0045`（V5 示例补两键，零 DDL，降级逐字 V4）；V4 规则 1~13 保留 | 无 | ✅ |
 | **T298** | 18-D2 / 2.1 | P1 | AC-510 | 来源列「模型判定/已人工改判」+ 独立提示列；去「不改判」；1024 视口/tooltip 扫描 | 无 | ✅ |
 | **T299a** | 18-A2 / 1.1 | P1 | AC-511 / AC-512 | 后端单章坏 JSON 重试 1 次/跳过继续；`skipped_chapters` reason + `DeriveStats` 部分失败字段 | 无 | ✅ |
-| **T299b** | 18-A2 / 1.1 | P1 | AC-512 | 前端 `aiProgress.ts` 中文映射 `llm_output_invalid: '模型输出非法'`（R19）+ `BaselineDeriveStats` 类型同步 | T299a | ⬜ |
+| **T299b** | 18-A2 / 1.1 | P1 | AC-512 | 前端 `aiProgress.ts` 中文映射 `llm_output_invalid: '模型输出非法'`（R19）+ `BaselineDeriveStats` 类型同步 | T299a | ✅ |
 | **T301** | 18-C1 / 3.1 | P1 | AC-514 | 模型主判断 + 代码兜底（模型判断归属为主、`validate_module_name` 仅原文子串兜底）；不沿用 `DOMAIN_ALIAS`/不新建白名单；Prompt 保留清单段改标题措辞；改既有测试 | 无 | ⬜ |
 | **T300** | 18-A3 / 1.3 | P1 | AC-513 | 模型主判断 + 代码兜底（模板规则 10 主判、T300 兜底下沉）；**落点 `derive.py` 后处理、目标同模块全部候选功能**；拆句/模块级保留/负例 | **T299a** | ⬜ |
 | **T302** | 18-B2 / 3.2 | P1 | AC-515 | Tab② 采纳后可见性/回执；复用 `status`；后端零改 | 无 | ⬜ |
@@ -126,6 +126,11 @@
 - **实现**：进度/结果区展示中文原因与部分失败，不露 `llm_output_invalid` 原码；类型与后端 `DeriveStats` 同步。
 - **验证**：前端中文映射/类型断言；`npm run build`、`npm run lint`；R19 扫描无原码。
 - **红线**：R19/R29/R30。
+- **执行记录（2026-12-29 · ✅）**：
+  - **文件清单（2 文件，≤5）**：`web/src/pages/aiProgress.ts`（`SKIP_REASON_LABEL` 补 `llm_output_invalid: '模型输出非法'`，注释同步后端三常量；进度日志与结果抽屉共用该词典，跳过章节显示中文并体现部分失败）；`web/src/api/index.ts`（`BaselineDeriveStats` 补可选 `failed_chapters?: number` / `partial_failure?: boolean`）。未改组件与既有 testid；文档回填不计。
+  - **命令与结果**：`npm run build` ✓（3236 modules，2.73s）；`npm run lint` **33 warnings / 0 errors**（零新增）；前端运行时断言（Node 导入 `aiProgress.ts`）：`SKIP_REASON_LABEL.llm_output_invalid === '模型输出非法'`，`formatProgressLine` 输出 `第 2/3 章 · 2.1 登录 · 跳过（模型输出非法）`，不含原码 `llm_output_invalid`；`python scripts/run_e2e.py -- -k "derive_progress_ui" -q --no-header -s` → **3 passed / 0 failed**。
+  - **AC-512（前端段）证据**：`llm_output_invalid` 映射中文「模型输出非法」；进度日志（`AiProgressLog` → `formatProgressLine`）与结果抽屉（`BaselineDeriveDrawer` → `REASON_LABEL = SKIP_REASON_LABEL`）均只显中文、不露原码；`partial_failure`/`failed_chapters` 类型与后端 `DeriveStats` 同步（可选字段向后兼容）；跳过标签天然呈现部分失败。
+  - **截图**：无新增（未改组件；既有 `derive_progress_ui` 3 条回归通过）。
 
 ### T301 · 18-C1 / 3.1（AC-514，**模型主判断 + 代码兜底**；B3/L2/L3）
 - **文件（≤5）**：`app/incremental/match_semantic.py`、`tests/incremental/test_match_semantic.py`（+`test_match_prompt.py` 如需）。
