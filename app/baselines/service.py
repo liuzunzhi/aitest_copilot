@@ -2744,6 +2744,11 @@ def run_document_derive(
     counts = _persist_candidates(
         session, project_id=project_id, derive_id=derive.id, modules=result.modules
     )
+    failed_chapters = sum(
+        1
+        for item in result.skipped_chapters
+        if item.get("reason") == derive_engine.LLM_OUTPUT_INVALID_REASON
+    )
     stats = {
         "chapter_count": result.chapter_count,
         "processed_count": result.processed_count,
@@ -2752,6 +2757,9 @@ def run_document_derive(
         "function_count": counts["functions"],
         "feature_point_count": counts["feature_points"],
         "skipped_chapters": result.skipped_chapters,
+        # 18 期 T299a / AC-512：部分失败统计（仅计数，不含原始响应正文）。
+        "failed_chapters": failed_chapters,
+        "partial_failure": failed_chapters > 0,
     }
     derive.stats = stats
     derive.status = "succeeded"

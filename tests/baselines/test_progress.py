@@ -296,7 +296,8 @@ def test_ac_274_service_writes_progress_per_chapter(db, project, admin, provider
 
 def test_ac_274_service_marks_failed_progress(db, project, admin, provider):
     """推导失败 → 进度终态是 `failed`，错误码与业务记录一致。"""
-    provider.queue = ["这不是 JSON"]
+    # 18 期 T299a：坏 JSON 重试 1 次；连续两次坏才整次失败（全无产出）。
+    provider.queue = ["这不是 JSON", "仍不是 JSON"]
 
     with pytest.raises(Exception):
         _run_derive(db, project, admin, provider, progress_task_id="task-2")
@@ -359,4 +360,7 @@ def test_progress_does_not_touch_business_table(db, project, admin, provider):
         "function_count",
         "feature_point_count",
         "skipped_chapters",
+        # 18 期 T299a / AC-512：部分失败统计字段
+        "failed_chapters",
+        "partial_failure",
     }

@@ -392,6 +392,10 @@ class DeriveStats(BaseModel):
     function_count: int = 0
     feature_point_count: int = 0
     skipped_chapters: list[dict] = Field(default_factory=list)
+    # 18 期 T299a / AC-512：单章坏 JSON 重试仍失败 → failed_chapters 计数 +
+    # partial_failure=true（整轮仍成功，已产出候选落库）。
+    failed_chapters: int = 0
+    partial_failure: bool = False
 
 
 class DeriveOut(BaseModel):

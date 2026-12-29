@@ -1,6 +1,6 @@
 # 18 期 · 项目 5 暴露 10 条问题闭环（tasks）
 
-> **状态**：**执行中**（2026-12-28 开工；**T295 ✅ / T296 ✅ / T297 ✅ / T298 ✅**，其余 `⬜ 待办`）；2026-12-28 按评审意见修订。
+> **状态**：**执行中**（2026-12-28 开工；**T295 ✅ / T296 ✅ / T297 ✅ / T298 ✅ / T299a ✅**，其余 `⬜ 待办`）；2026-12-28 按评审意见修订。
 > **spec**：`specs/18-project5-issues-closure/spec.md`
 > **plan**：`specs/18-project5-issues-closure/plan.md`
 > **方案稿**：`.trae/documents/18-project5-issues-closure.md`
@@ -48,7 +48,7 @@
 | **T296** | 18-D1 / 2.2 | **P0** | AC-507 | 候选清单裸 ID 中文化（复用 `matchMeta` 词典；**本地兜底「其他 · 未知实体」，不改全局 `matchedTargetLabel`**）；展开 e2e | 无 | ✅ |
 | **T297** | 18-A1 / 1.2 | **P0** | AC-508 / AC-509 | 迁移 `0045`（V5 示例补两键，零 DDL，降级逐字 V4）；V4 规则 1~13 保留 | 无 | ✅ |
 | **T298** | 18-D2 / 2.1 | P1 | AC-510 | 来源列「模型判定/已人工改判」+ 独立提示列；去「不改判」；1024 视口/tooltip 扫描 | 无 | ✅ |
-| **T299a** | 18-A2 / 1.1 | P1 | AC-511 / AC-512 | 后端单章坏 JSON 重试 1 次/跳过继续；`skipped_chapters` reason + `DeriveStats` 部分失败字段 | 无 | ⬜ |
+| **T299a** | 18-A2 / 1.1 | P1 | AC-511 / AC-512 | 后端单章坏 JSON 重试 1 次/跳过继续；`skipped_chapters` reason + `DeriveStats` 部分失败字段 | 无 | ✅ |
 | **T299b** | 18-A2 / 1.1 | P1 | AC-512 | 前端 `aiProgress.ts` 中文映射 `llm_output_invalid: '模型输出非法'`（R19）+ `BaselineDeriveStats` 类型同步 | T299a | ⬜ |
 | **T301** | 18-C1 / 3.1 | P1 | AC-514 | 模型主判断 + 代码兜底（模型判断归属为主、`validate_module_name` 仅原文子串兜底）；不沿用 `DOMAIN_ALIAS`/不新建白名单；Prompt 保留清单段改标题措辞；改既有测试 | 无 | ⬜ |
 | **T300** | 18-A3 / 1.3 | P1 | AC-513 | 模型主判断 + 代码兜底（模板规则 10 主判、T300 兜底下沉）；**落点 `derive.py` 后处理、目标同模块全部候选功能**；拆句/模块级保留/负例 | **T299a** | ⬜ |
@@ -113,6 +113,13 @@
 - **实现**：仅捕获 `parse_modules` JSON/根结构错误（`LLMOutputInvalid`）→ 单章重试 1 次；provider 超时/鉴权/限流不重试；仍失败记 `skipped_chapters` `{chapter_id, reason:'llm_output_invalid'}` 并继续；stats 加 `failed_chapters` + `partial_failure`；总调用=章数+重试章数；日志不记原响应。
 - **验证**：`pytest tests/baselines -q` 定向：重试成功/连续坏跳过/全坏失败/调用次数/provider 不重试；R36 登记。
 - **红线**：R28/R36/R30。
+- **执行记录（2026-12-29 · ✅）**：
+  - **文件清单（5 文件，代码+测试 ≤5）**：`app/baselines/derive.py`（`LLM_OUTPUT_INVALID_REASON='llm_output_invalid'`；仅捕获 `parse_modules` 的 `LLMOutputInvalid` → 单章重试 1 次；仍失败记 `skipped_chapters` 并通知进度回调后继续；全无产出且有坏章时整次抛 `LLMOutputInvalid`）；`app/baselines/service.py`（stats 增 `failed_chapters` 计数 + `partial_failure`）；`app/baselines/schemas.py`（`DeriveStats.failed_chapters: int=0` / `partial_failure: bool=False`）；`tests/baselines/test_derive.py`（新增 AC-511/512 重试用例 9 条：重试成功/调用次数/根结构错/provider 异常不重试/连续坏跳过+候选落库/全坏失败/回调/日志不泄原响应/schema；既有坏 JSON 用例队列补双坏、回调用例改新口径断言）；`tests/baselines/test_progress.py`（stats 键集合断言补两新字段）。文档回填不计。
+  - **命令与结果**：`pytest tests/baselines -q` → **318 passed / 0 failed**（62.4s，clean 库）；合并后定向 `pytest tests/baselines/test_derive.py tests/baselines/test_progress.py -q` → **75 passed / 0 failed**（9.2s）；`tests/baselines/test_progress_api.py` 纳入 87 passed 聚焦回归（0 failed）。
+  - **AC-511 证据**：坏 JSON 重试 1 次成功 → 201 / succeeded / 候选落库（module+function 2 行）/ 调用 2 次；3 章中 1 章重试 → 调用 4 = 3 章 + 1 重试；根结构错同属可重试；provider 异常（鉴权/超时/限流）**不重试**（只调 1 次 502 `LLM_CALL_FAILED`）；重试时 provider 异常只多调 1 次（共 2 次）不再重试。
+  - **AC-512 证据**：单章连续坏 → `skipped_chapters=[{chapter_id, reason:'llm_output_invalid'}]` 并继续，整轮 `succeeded`，已产出候选落库，stats `failed_chapters=1` + `partial_failure=true`；全章坏 → 502 `LLM_OUTPUT_INVALID` + failed + 0 候选（每章各重试 1 次，调用 4 = 2×2）；失败章回调 `skipped_reason='llm_output_invalid'`，后续章正常；原始响应正文不经日志/接口响应/stats/审计外泄（含 `RAW_BAD_RESPONSE_MUST_NOT_LEAK*` 断言）。
+  - **变异 2/2 被捕获**：M1 把 provider 异常包进 try/except 也重试 → `test_ac_511_provider_error_is_not_retried` **红**（`assert 2 == 1`）；M2 重试仍坏直接 `raise` → `test_ac_512_continuous_bad_skips_and_continues` **红**（502 != 201）；还原后定向 75 passed。
+  - **红线自检**：R28（总调用=章数+重试章数，重试豁免登记 R36；正常章仍 1 次）✓；R36（只重试 `LLMOutputInvalid`、1 次、provider 不重试、skipped reason、stats 两字段、日志不记原响应）✓；R30（5 文件）✓。
 
 ### T299b · 18-A2 / 1.1 前端（AC-512 / R19，M4 拆分）
 - **文件（≤5）**：`web/src/pages/aiProgress.ts`（`SKIP_REASON_LABEL` 补 `llm_output_invalid: '模型输出非法'`）、`web/src/api/index.ts`（`BaselineDeriveStats` 补 `failed_chapters`/`partial_failure` 可选字段）。
@@ -209,6 +216,7 @@
 | D-5 | `tests/e2e/test_readability_audit_ui.py` | 未展开候选清单 | 展开后断言中文标签、无裸 ID/英文枚举 | T296 | ✅ |
 | D-6 | 草稿 e2e | 采纳后空表 | 回执 + 已采纳可见 | T302 | ⬜ |
 | D-7 | `tests/migrations/test_0044_templates_v4_field_split.py`（`templates_at_head_are_v4` / round-trip 末段） | head 上推导模板必须 == V4 / version 4 | `0045` 后 head 为 V5 / version 5：改为断言匹配模板仍 V4 + 推导模板保留 V4 规则段；精确 V4 由 T297 的 `downgrade 0044` 往返钉住 | T297 | ✅ |
+| D-8 | `tests/baselines/test_derive.py`（坏 JSON 单章用例 / 回调用例）、`tests/baselines/test_progress.py`（stats 键集合） | 单次坏 JSON 即整次失败；失败前不调回调；stats 键集合仅 7 个 | T299a 新口径：坏 JSON 单章重试 1 次，连续两次坏且全无产出才整次失败；失败章回调 `skipped_reason=llm_output_invalid`；stats 增 `failed_chapters`/`partial_failure`（改断言不删用例，坏输入补双坏） | T299a | ✅ |
 
 ---
 

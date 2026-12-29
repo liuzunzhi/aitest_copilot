@@ -42,6 +42,8 @@ MAX_RATIONALE_LEN = 1000
 
 EMPTY_CHAPTER_REASON = "empty_content"
 NO_STRUCTURE_REASON = "no_structured_content"
+# 18 期 T299a / AC-511 / AC-512：单章 JSON / 根结构坏输出重试 1 次仍失败后的跳过原因。
+LLM_OUTPUT_INVALID_REASON = "llm_output_invalid"
 
 # 17 期 T288（17-13）：跨章上下文
 # 「已产出的模块名」上限 20 个（超出截断并在 prompt 里注明省略数量）。
@@ -894,7 +896,10 @@ def run_derive(
 
     - `char_count == 0` 的章节**不调模型**，记 `empty_content`；
     - 模型返回 `{"modules": []}` 不算失败，记 `no_structured_content`；
-    - 坏 JSON / 根结构不对 → `LLMOutputInvalid` 向上抛，由服务层整次置 failed。
+    - 坏 JSON / 根结构不对（`LLMOutputInvalid`）→ **单章重试 1 次**；
+      仍失败记 `llm_output_invalid` 并继续后续章节（18 期 T299a / AC-511 / AC-512）；
+    - **仅当所有已尝试章节都没有产出**（或 provider 调用异常）才整次失败；
+    - provider 异常（超时 / 鉴权 / 限流）**不重试**，直接向上抛。
 
     **12.9 期**：`on_chapter` 是**可选**的进度回调，每章处理完调用一次
     （空章节 / 无结构化内容的章节**也**调用，带 `skipped_reason`）。
@@ -934,30 +939,61 @@ def run_derive(
             )
             continue
 
-        response = provider.chat(
-            LLMRequest(
-                system=template.system_prompt,
-                user=build_user_prompt(
-                    template,
-                    document_name=document_name,
-                    version_no=version_no,
-                    existing_brief=existing_brief,
-                    chapter_title=chapter["title"],
-                    chapter_content=content,
-                    max_chars=max_chars,
-                    # 17 期 T288：相邻章标题（只给标题）+ 已产出模块名（滚动到当前章）
-                    prev_chapter_title=(
-                        flat[position - 2].get("title") if position > 1 else None
-                    ),
-                    next_chapter_title=(
-                        flat[position].get("title") if position < total else None
-                    ),
-                    produced_module_names=list(produced_module_names),
+        request = LLMRequest(
+            system=template.system_prompt,
+            user=build_user_prompt(
+                template,
+                document_name=document_name,
+                version_no=version_no,
+                existing_brief=existing_brief,
+                chapter_title=chapter["title"],
+                chapter_content=content,
+                max_chars=max_chars,
+                # 17 期 T288：相邻章标题（只给标题）+ 已产出模块名（滚动到当前章）
+                prev_chapter_title=(
+                    flat[position - 2].get("title") if position > 1 else None
                 ),
-            )
+                next_chapter_title=(
+                    flat[position].get("title") if position < total else None
+                ),
+                produced_module_names=list(produced_module_names),
+            ),
         )
+        # provider 异常（超时 / 鉴权 / 限流 / 网络）**不重试**：只有 parse_modules
+        # 抛出的 `LLMOutputInvalid`（JSON / 根结构错误）才进入下面的单章重试。
+        response = provider.chat(request)
         processed += 1
-        modules = parse_modules(response.content)
+        try:
+            modules = parse_modules(response.content)
+        except LLMOutputInvalid:
+            # 18 期 T299a / AC-511：单章坏 JSON / 根结构错 → 同一章重试 1 次。
+            # 仅捕获解析异常；重试调用的 provider 异常照旧向上抛（不吞、不再重试）。
+            retry_response = provider.chat(request)
+            try:
+                modules = parse_modules(retry_response.content)
+            except LLMOutputInvalid:
+                # AC-512：重试仍坏 → 记 skipped_chapters（reason=llm_output_invalid）
+                # 并继续处理后续章节；不整次回滚、不丢已产出候选。
+                skipped.append(
+                    {
+                        "chapter_id": chapter["id"],
+                        "reason": LLM_OUTPUT_INVALID_REASON,
+                    }
+                )
+                _notify(
+                    on_chapter,
+                    ChapterProgress(
+                        index=position,
+                        total=total,
+                        title=chapter.get("title") or "",
+                        level=chapter.get("level") or 1,
+                        new_modules=0,
+                        new_functions=0,
+                        new_points=0,
+                        skipped_reason=LLM_OUTPUT_INVALID_REASON,
+                    ),
+                )
+                continue
         if not modules:
             skipped.append(
                 {"chapter_id": chapter["id"], "reason": NO_STRUCTURE_REASON}
@@ -1003,6 +1039,14 @@ def run_derive(
             ),
         )
 
+    # AC-512：「仅全无产出 / provider 故障失败」——有章节因坏输出被跳过，
+    # 且整轮没有产出任何有效模块 → 整次失败（保持旧口径：单章文档坏 JSON 仍 502）。
+    has_invalid_output = any(
+        item.get("reason") == LLM_OUTPUT_INVALID_REASON for item in skipped
+    )
+    if has_invalid_output and not tree.modules:
+        raise LLMOutputInvalid("模型返回不是合法的推导结果")
+
     # 17 期 T287：跨章节合并后做同域归并（兜底）；模板规则 13 仍是主路径。
     modules = merge_same_domain_functions(tree.to_list())
     # 17 期 T288（D9）：归并后处理——疑似跳转只给 rationale 加前缀（不自动归并 / 不丢弃）
@@ -1021,6 +1065,7 @@ __all__ = [
     "DOMAIN_ALIAS",
     "DeriveResult",
     "EMPTY_CHAPTER_REASON",
+    "LLM_OUTPUT_INVALID_REASON",
     "MAX_CONTEXT_MODULE_NAMES",
     "NO_STRUCTURE_REASON",
     "SUSPECTED_JUMP_PREFIX",

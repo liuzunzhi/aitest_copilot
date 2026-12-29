@@ -7,13 +7,16 @@
 
 import inspect
 import json
+import logging
 
 import pytest
 from sqlalchemy import select
 
 from app.baselines import derive as derive_engine
+from app.common.errors import LLMCallFailed
 from app.llm.mock import MockProvider
 from app.llm.provider import get_provider
+from app.llm.schemas import LLMRequest, LLMResponse, TokenUsage
 from app.main import app as fastapi_app
 from app.models.baseline import (
     BaselineFeaturePoint,
@@ -141,7 +144,8 @@ def test_ac_122_bad_json_marks_derive_failed(client, db, project, admin, headers
     document, version, _ = make_document_version(
         db, project, admin, chapters=[("登录", "账号密码登录")]
     )
-    provider.queue = ["这不是 JSON"]
+    # 18 期 T299a：坏 JSON 会先单章重试 1 次；连续两次坏才整次失败。
+    provider.queue = ["这不是 JSON", "仍不是 JSON"]
 
     response = client.post(
         BASE.format(project_id=project.id),
@@ -164,7 +168,8 @@ def test_ac_122_wrong_root_structure_fails(client, db, project, admin, headers, 
     document, version, _ = make_document_version(
         db, project, admin, chapters=[("登录", "账号密码登录")]
     )
-    provider.queue = ['{"conclusions": []}']
+    # 18 期 T299a：根结构错同样会单章重试 1 次；两次都错才整次失败。
+    provider.queue = ['{"conclusions": []}', '{"conclusions": []}']
 
     response = client.post(
         BASE.format(project_id=project.id),
@@ -881,16 +886,21 @@ def test_ac_273_no_structured_content_also_fires_with_reason(db, provider):
 
 
 def test_ac_273_callback_not_fired_when_model_output_is_invalid(db, provider):
-    """坏 JSON → 整次失败，回调**不**被调用（失败前就抛了）。"""
+    """坏 JSON 连续两次 → 整次失败，但 18 期 T299a 起该章按「跳过」通知进度回调。
+
+    历史名称保留（原口径：失败前就抛了、回调不调用）；新口径：单章坏 JSON
+    重试 1 次仍失败 → 记 `llm_output_invalid` 并通知回调，随后因整轮全无产出才失败。
+    """
     template = derive_template(db)
     chapters = _engine_chapters(("登录", "账号密码登录"))
-    provider.queue = ["这不是 JSON"]
+    provider.queue = ["这不是 JSON", "仍不是 JSON"]
     seen: list = []
 
     with pytest.raises(Exception):
         _run_engine(chapters, provider=provider, template=template, on_chapter=seen.append)
 
-    assert seen == []
+    assert len(seen) == 1
+    assert seen[0].skipped_reason == derive_engine.LLM_OUTPUT_INVALID_REASON
 
 
 def test_ac_274_progress_reports_new_entities_per_chapter(db, provider):
@@ -1192,3 +1202,291 @@ def test_feature_point_names_are_not_normalized(db, provider):
 
     point = result.modules[0].children[0].children[0]
     assert point.name == "订单管理"
+
+
+# ---------------------------------------- 18 期 T299a：单章坏 JSON 重试 + 部分失败（AC-511/512/R36）
+
+
+def test_ac_511_bad_json_retry_succeeds_and_persists_candidates(
+    client, db, project, admin, headers, provider, caplog
+):
+    """单章坏 JSON → 重试 1 次成功 → 候选落库；总调用 = 1 章 + 1 重试 = 2。"""
+    template = derive_template(db)
+    document, version, _ = make_document_version(
+        db, project, admin, chapters=[("登录", "账号密码登录")]
+    )
+    secret = "RAW_BAD_RESPONSE_MUST_NOT_LEAK"
+    provider.queue = [
+        f"不是 JSON：{secret}",
+        modules_json(module_node("用户登录", function_node("账号密码登录"))),
+    ]
+
+    with caplog.at_level(logging.DEBUG):
+        response = client.post(
+            BASE.format(project_id=project.id),
+            json=payload(template, document, version),
+            headers=headers,
+        )
+
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["status"] == "succeeded"
+    assert body["stats"]["processed_count"] == 1
+    assert body["stats"]["module_count"] == 1
+    assert body["stats"]["failed_chapters"] == 0
+    assert body["stats"]["partial_failure"] is False
+    assert body["stats"]["skipped_chapters"] == []
+    assert len(provider.calls) == 2, "1 章 + 1 次重试 = 2 次调用"
+    rows = detail_candidates(db, body["id"])
+    assert len(rows) == 2
+    assert {row.entity_type for row in rows} == {"module", "function"}
+    # 日志 / 接口响应 / 落库 stats 都不含原始响应正文
+    assert secret not in caplog.text
+    assert secret not in response.text
+    assert secret not in str(latest_derive(db).stats)
+
+
+def test_ac_511_total_calls_equals_chapters_plus_retries(db, provider):
+    """3 章中第 2 章坏一次成功 → 总调用 4 = 3 章 + 1 次重试。"""
+    template = derive_template(db)
+    chapters = _engine_chapters(("登录", "账号密码登录"), ("支付", "支付回调"), ("订单", "下单"))
+    provider.queue = [
+        modules_json(module_node("用户登录")),
+        "这不是 JSON",
+        modules_json(module_node("支付模块")),
+        modules_json(module_node("订单模块")),
+    ]
+
+    result = _run_engine(chapters, provider=provider, template=template)
+
+    assert len(provider.calls) == 4, "总调用 = 3 章 + 1 次重试"
+    assert result.processed_count == 3
+    assert result.module_count == 3
+    assert result.skipped_chapters == []
+
+
+def test_ac_511_root_structure_error_also_retried(db, provider):
+    """根结构错误（缺 modules 列表）与坏 JSON 同属可重试的 `LLMOutputInvalid`。"""
+    template = derive_template(db)
+    chapters = _engine_chapters(("登录", "账号密码登录"))
+    provider.queue = [
+        '{"conclusions": []}',
+        modules_json(module_node("用户登录")),
+    ]
+
+    result = _run_engine(chapters, provider=provider, template=template)
+
+    assert len(provider.calls) == 2
+    assert result.module_count == 1
+    assert result.skipped_chapters == []
+
+
+def test_ac_512_continuous_bad_skips_and_continues(
+    client, db, project, admin, headers, provider, caplog
+):
+    """单章连续坏 → 跳过继续；整轮 succeeded；候选落库；stats 带部分失败字段。"""
+    template = derive_template(db)
+    document, version, chapters = make_document_version(
+        db,
+        project,
+        admin,
+        chapters=[("坏章", "这一段模型会返回坏 JSON"), ("好章", "账号密码登录")],
+    )
+    secret = "RAW_BAD_RESPONSE_MUST_NOT_LEAK_2"
+    provider.queue = [
+        f"坏 JSON {secret}",
+        f"仍然坏 JSON {secret}",
+        modules_json(module_node("用户登录", function_node("账号密码登录"))),
+    ]
+
+    with caplog.at_level(logging.DEBUG):
+        response = client.post(
+            BASE.format(project_id=project.id),
+            json=payload(template, document, version),
+            headers=headers,
+        )
+
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["status"] == "succeeded", "部分失败整轮不失败"
+    stats = body["stats"]
+    assert stats["failed_chapters"] == 1
+    assert stats["partial_failure"] is True
+    assert stats["skipped_chapters"] == [
+        {"chapter_id": chapters[0].id, "reason": "llm_output_invalid"}
+    ]
+    assert stats["module_count"] == 1
+    assert stats["function_count"] == 1
+    assert stats["processed_count"] == 2
+    # 第 1 章 2 次（含 1 次重试）+ 第 2 章 1 次 = 3
+    assert len(provider.calls) == 3, "总调用 = 2 章 + 1 次重试"
+    rows = detail_candidates(db, body["id"])
+    assert len(rows) == 2
+    derive = latest_derive(db)
+    assert derive.status == "succeeded"
+    assert derive.stats["failed_chapters"] == 1
+    assert derive.stats["partial_failure"] is True
+
+    # 日志 / 接口响应 / 落库 stats / 审计都不含原始响应正文
+    assert secret not in caplog.text
+    assert secret not in response.text
+    assert secret not in str(derive.stats)
+    audit = db.scalar(
+        select(AuditLog)
+        .where(
+            AuditLog.project_id == project.id,
+            AuditLog.action == "baseline.derive.run",
+        )
+        .order_by(AuditLog.id.desc())
+    )
+    assert audit is not None
+    assert secret not in json.dumps(audit.after_data, ensure_ascii=False)
+
+
+def test_ac_512_callback_reports_skipped_chapter_and_continues(db, provider):
+    """失败的章节也通知进度回调（skipped_reason=llm_output_invalid），后续章节正常。"""
+    template = derive_template(db)
+    chapters = _engine_chapters(("坏章", "坏输出"), ("好章", "账号密码登录"))
+    provider.queue = [
+        "不是 JSON",
+        "仍不是 JSON",
+        modules_json(module_node("用户登录")),
+    ]
+    seen: list = []
+
+    result = _run_engine(
+        chapters, provider=provider, template=template, on_chapter=seen.append
+    )
+
+    assert result.module_count == 1
+    assert result.processed_count == 2
+    assert len(seen) == 2
+    assert seen[0].index == 1 and seen[0].skipped_reason == "llm_output_invalid"
+    assert seen[1].index == 2 and seen[1].skipped_reason is None
+    assert seen[1].new_modules == 1
+    assert len(provider.calls) == 3
+
+
+def test_ac_512_all_chapters_bad_fails_without_candidates(
+    client, db, project, admin, headers, provider, caplog
+):
+    """所有已尝试章节都坏 → 全无产出整次失败；每章只重试 1 次（总调用 = 2×2）。"""
+    template = derive_template(db)
+    document, version, _ = make_document_version(
+        db,
+        project,
+        admin,
+        chapters=[("坏章 1", "坏输出一"), ("坏章 2", "坏输出二")],
+    )
+    secret = "RAW_BAD_RESPONSE_MUST_NOT_LEAK_3"
+    provider.queue = [
+        f"bad-1-a {secret}",
+        f"bad-1-b {secret}",
+        f"bad-2-a {secret}",
+        f"bad-2-b {secret}",
+    ]
+
+    with caplog.at_level(logging.DEBUG):
+        response = client.post(
+            BASE.format(project_id=project.id),
+            json=payload(template, document, version),
+            headers=headers,
+        )
+
+    assert response.status_code == 502, response.text
+    assert response.json()["code"] == "LLM_OUTPUT_INVALID"
+    assert len(provider.calls) == 4, "2 章各 1 次重试 → 4 次"
+    derive = latest_derive(db)
+    assert derive.status == "failed"
+    assert derive.error_code == "LLM_OUTPUT_INVALID"
+    assert detail_candidates(db, derive.id) == []
+    assert secret not in response.text
+    assert secret not in caplog.text
+
+
+class _FailingProvider:
+    name = "failing"
+
+    def __init__(self) -> None:
+        self.calls: list[LLMRequest] = []
+
+    def chat(self, req: LLMRequest) -> LLMResponse:
+        self.calls.append(req)
+        raise LLMCallFailed("模型调用失败：鉴权失败")
+
+
+class _BadThenRaiseProvider:
+    """第一次返回坏 JSON，重试调用时 provider 抛异常（不能被再重试）。"""
+
+    name = "mock"
+
+    def __init__(self) -> None:
+        self.calls: list[LLMRequest] = []
+
+    def chat(self, req: LLMRequest) -> LLMResponse:
+        self.calls.append(req)
+        if len(self.calls) == 1:
+            return LLMResponse(
+                content="不是 JSON",
+                usage=TokenUsage(),
+                model="mock",
+            )
+        raise LLMCallFailed("重试时模型调用失败")
+
+
+def test_ac_511_provider_error_is_not_retried(client, db, project, admin, headers):
+    """provider 异常（鉴权 / 超时 / 限流）不重试：只调 1 次，直接失败。"""
+    template = derive_template(db)
+    document, version, _ = make_document_version(
+        db, project, admin, chapters=[("登录", "账号密码登录")]
+    )
+    failing = _FailingProvider()
+    fastapi_app.dependency_overrides[get_provider] = lambda: failing
+
+    response = client.post(
+        BASE.format(project_id=project.id),
+        json=payload(template, document, version),
+        headers=headers,
+    )
+
+    assert response.status_code == 502, response.text
+    assert response.json()["code"] == "LLM_CALL_FAILED"
+    assert len(failing.calls) == 1, "provider 异常不得重试"
+    derive = latest_derive(db)
+    assert derive.status == "failed"
+    assert derive.error_code == "LLM_CALL_FAILED"
+
+
+def test_ac_511_provider_error_on_retry_is_not_retried_again(
+    client, db, project, admin, headers
+):
+    """首次输出坏 → 重试时 provider 异常 → 只多调 1 次（共 2 次），不再重试。"""
+    template = derive_template(db)
+    document, version, _ = make_document_version(
+        db, project, admin, chapters=[("登录", "账号密码登录")]
+    )
+    custom = _BadThenRaiseProvider()
+    fastapi_app.dependency_overrides[get_provider] = lambda: custom
+
+    response = client.post(
+        BASE.format(project_id=project.id),
+        json=payload(template, document, version),
+        headers=headers,
+    )
+
+    assert response.status_code == 502, response.text
+    assert response.json()["code"] == "LLM_CALL_FAILED"
+    assert len(custom.calls) == 2, "首调 + 1 次解析失败重试，provider 异常不再重试"
+    assert latest_derive(db).status == "failed"
+
+
+def test_ac_512_schema_declares_partial_failure_fields():
+    """`DeriveStats` 同步新增 `failed_chapters` / `partial_failure` 字段。"""
+    from app.baselines.schemas import DeriveStats
+
+    stats = DeriveStats()
+    assert stats.failed_chapters == 0
+    assert stats.partial_failure is False
+    dumped = stats.model_dump()
+    assert dumped["failed_chapters"] == 0
+    assert dumped["partial_failure"] is False
