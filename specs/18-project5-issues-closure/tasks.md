@@ -1,6 +1,6 @@
 # 18 期 · 项目 5 暴露 10 条问题闭环（tasks）
 
-> **状态**：**执行中**（2026-12-28 开工；**T295 ✅ / T296 ✅ / T297 ✅ / T298 ✅ / T299a ✅ / T299b ✅ / T301 ✅**，其余 `⬜ 待办`）；2026-12-28 按评审意见修订。
+> **状态**：**执行中**（2026-12-28 开工；**T295 ✅ / T296 ✅ / T297 ✅ / T298 ✅ / T299a ✅ / T299b ✅ / T301 ✅ / T300 ✅**，其余 `⬜ 待办`）；2026-12-28 按评审意见修订。
 > **spec**：`specs/18-project5-issues-closure/spec.md`
 > **plan**：`specs/18-project5-issues-closure/plan.md`
 > **方案稿**：`.trae/documents/18-project5-issues-closure.md`
@@ -51,7 +51,7 @@
 | **T299a** | 18-A2 / 1.1 | P1 | AC-511 / AC-512 | 后端单章坏 JSON 重试 1 次/跳过继续；`skipped_chapters` reason + `DeriveStats` 部分失败字段 | 无 | ✅ |
 | **T299b** | 18-A2 / 1.1 | P1 | AC-512 | 前端 `aiProgress.ts` 中文映射 `llm_output_invalid: '模型输出非法'`（R19）+ `BaselineDeriveStats` 类型同步 | T299a | ✅ |
 | **T301** | 18-C1 / 3.1 | P1 | AC-514 | 模型主判断 + 代码兜底（模型判断归属为主、`validate_module_name` 仅原文子串兜底）；不沿用 `DOMAIN_ALIAS`/不新建白名单；Prompt 保留清单段改标题措辞；改既有测试 | 无 | ✅ |
-| **T300** | 18-A3 / 1.3 | P1 | AC-513 | 模型主判断 + 代码兜底（模板规则 10 主判、T300 兜底下沉）；**落点 `derive.py` 后处理、目标同模块全部候选功能**；拆句/模块级保留/负例 | **T299a** | ⬜ |
+| **T300** | 18-A3 / 1.3 | P1 | AC-513 | 模型主判断 + 代码兜底（模板规则 10 主判、T300 兜底下沉）；**落点 `derive.py` 后处理、目标同模块全部候选功能**；拆句/模块级保留/负例 | **T299a** | ✅ |
 | **T302** | 18-B2 / 3.2 | P1 | AC-515 | Tab② 采纳后可见性/回执；复用 `status`；后端零改 | 无 | ⬜ |
 | **T304** | 18-B4 / 2.4 | P1 | AC-517 | 进度条行粒度（复用 `reviewedTargetKey`；**分母 `snapshot.total`**；12/12、10/10；撤销回落） | 无 | ⬜ |
 | **T303a** | 18-B3 / 2.3 | P1 | AC-516 | 后端字段级回写（`match-results/apply` + `ImpactReviewIn/Out`）+ B1=C 抽取 + 冲突/审计 + 非 commit helper + 新 revision（`structure_json` 留空）/双审计/成员可写 | 无（排批次 3 末尾/3-4 间） | ⬜ |
@@ -150,6 +150,12 @@
 - **实现**：**定位=模型主判断 + 代码兜底**（模型按模板规则 10 主判；T300 仅在模型未遵守时兜底）；**落点选 ② `derive.py` 后处理，作用于候选树同模块的「全部候选功能」**（不是已入库基线 active 功能，不引用已入库基线 id）；按 `；`/`;`/换行拆句；跳转句=含「跳转」或「进入/打开…界面/页面」；下沉到本模块全部候选功能 expected_results（换行追加、去重）；非跳转句留模块级；模块级保留不清空（仅剩跳转句则原样保留）；无关模块负例。
 - **验证**：`pytest tests/baselines/test_derive_jump_expectations.py -q`（候选树同模块多候选功能全部追加、非跳转句留模块级、模块级不清空、无关模块负例）；注释/spec 明确「模型主判断 + 代码兜底（规则 10 主判、T300 兜底；候选树落点）」。
 - **红线**：R43/R44/R30。
+- **执行记录（2026-12-29 · ✅）**：
+  - **文件清单（2 文件，≤5）**：`app/baselines/derive.py`（新增纯函数 `sink_jump_expectations` + 私有拆句/追加辅助；在 `merge_same_domain_functions` → `mark_suspected_jumps` 之后接线；`__all__` 导出；注释明确「模型主判（模板规则 10）+ 代码兜底」）；新建 `tests/baselines/test_derive_jump_expectations.py`（9 条：同模块全部候选功能追加、`；`/`;`/换行拆句、进入/打开…界面/页面识别、非页面「进入系统」不误判、仅剩跳转句模块级原样保留、无关模块与同轮其他模块负例逐字不变、逐行去重、无候选功能保留模块级、`run_derive` 接线且不增模型调用、分工定位注释断言）。文档回填不计。
+  - **命令与结果**：`pytest tests/baselines/test_derive_jump_expectations.py -q` → **9 passed / 0 failed**（0.71s）；`pytest tests/baselines -q`（clean 库）→ **327 passed / 0 failed**（86.12s）。
+  - **AC-513 逐条证据**：① 登录模块 expected_results 含跳转+找回密码 → 扫码登录 / 账号密码登录 / 验证码登录**全部**追加跳转行，原有「登录成功，进入系统。」保留在首行；非跳转「忘记密码可通过绑定手机找回」留模块级；② 仅跳转句 → 模块级原样保留（非空）；③ 仅 `；`/`;`/换行三种分隔均拆分正确；④ 跳转识别：含「跳转」或「进入/打开…界面/页面」；「进入系统」不误判；⑤ 无关模块（同轮有登录需下沉）逐字不变，功能点层不被下沉；⑥ 无独立跳转功能（功能清单/数量不变）；⑦ `run_derive` 只调 1 次模型（代码兜底零额外调用）；不查库、不引用基线 id（纯候选树）。
+  - **变异 3/3 被捕获**：M1 把非跳转句也下沉（`if True`）→ 拆句/去重/run_derive/无关模块等用例 **红**；M2 模块级无条件覆盖（仅剩跳转句也清空）→ `test_ac_513_module_level_kept_verbatim_when_only_jump_sentences` **红**（`None != 原文`）；M3 下沉到所有模块（同模块外）→ `test_ac_513_unrelated_module_is_byte_for_byte_unchanged` **红**（支付模块功能被追加登录跳转）；还原后 9 passed。
+  - **红线自检**：R43（模型主判模板规则 10 + T300 兜底；落点后处理；同模块全部候选功能；拆句/跳转识别/非跳转留模块级/模块级不清空/无关负例；不写代码主逻辑）✓；R44（注释/单测断言明确分工；`DOMAIN_ALIAS` 等 17 期映射表未动，仍保留在 `derive.py` 既有位置）✓；R30（2 文件）✓。
 
 ### T302 · 18-B2 / 3.2（AC-515）
 - **文件（≤5）**：`web/src/pages/MatchNewDraftPanel.tsx`；草稿 e2e（新增/既有）。

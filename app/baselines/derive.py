@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -856,6 +857,100 @@ def mark_suspected_jumps(modules: list[CandidateNode]) -> list[CandidateNode]:
     return modules
 
 
+# ---------------------------------------------------------------- 18 期 T300：跳转预期下沉（AC-513）
+
+# 模块级 expected_results 拆句分隔符：中文分号 / 英文分号 / 换行。
+_JUMP_EXPECTATION_SPLIT_RE = re.compile(r"[；;\r\n]+")
+# 「进入/打开 … 界面/页面」型跳转句（「跳转」另行按子串判断）。
+_ENTER_OPEN_PAGE_RE = re.compile(r"(进入|打开).*(界面|页面)")
+
+
+def _is_jump_expectation(sentence: str) -> bool:
+    """跳转句判据（R43）：含「跳转」或匹配「进入/打开…界面/页面」。"""
+    return "跳转" in sentence or bool(_ENTER_OPEN_PAGE_RE.search(sentence))
+
+
+def _append_unique_lines(existing: str | None, additions: Sequence[str]) -> str | None:
+    """把 `additions` 逐行追加到 `existing`（换行分隔、按行去重、保留原有内容）。"""
+    original = existing or ""
+    existing_normalized = {
+        line.strip() for line in original.splitlines() if line.strip()
+    }
+    new_lines: list[str] = []
+    for line in additions:
+        text = line.strip()
+        if not text or text in existing_normalized:
+            continue
+        new_lines.append(text)
+        existing_normalized.add(text)
+    if not new_lines:
+        return existing
+    if original.strip():
+        base = original.rstrip("\n")
+        return f"{base}\n" + "\n".join(new_lines)
+    return "\n".join(new_lines)
+
+
+def sink_jump_expectations(modules: list[CandidateNode]) -> list[CandidateNode]:
+    """18 期 T300 / AC-513：模块级跳转预期下沉（**模型主判（模板规则 10）+ 代码兜底**）。
+
+    定位（R43/R44）：模型按推导模板规则 10 主判跳转归属，并把「跳转至…」写进
+    `expected_results`；本函数**只在模型把跳转句留在模块级时做确定性兜底**，
+    不是代码主逻辑，也**不调用模型、不查库、不引用已入库基线功能 id**。
+
+    落点：`derive.py` 后处理（归并 / 疑似跳转之后），作用于
+    **候选树同模块的全部候选功能**（`module.children` 里的 function 节点）。
+
+    规则：
+    1. 模块级 `expected_results` 按 `；` / `;` / 换行拆句；
+    2. 跳转句 = 含「跳转」或匹配「进入/打开…界面/页面」；
+    3. 跳转句换行追加到本模块**全部候选功能**的 `expected_results`
+       （逐行去重，保留原有内容，如「登录成功，进入系统。」）；
+    4. 非跳转句留在模块级；模块级 `expected_results` 保留不清空
+       （拆分后仅剩跳转句时**原样保留**）；
+    5. 无关模块（无跳转句 / 无候选功能）**逐字不变**；不创建独立跳转功能。
+    """
+    for module in modules:
+        raw_expected = module.expected_results
+        if not raw_expected or not raw_expected.strip():
+            continue
+        sentences = [
+            part.strip()
+            for part in _JUMP_EXPECTATION_SPLIT_RE.split(raw_expected)
+            if part.strip()
+        ]
+        if not sentences:
+            continue
+        jump_sentences: list[str] = []
+        non_jump_sentences: list[str] = []
+        seen_jump: set[str] = set()
+        for sentence in sentences:
+            if _is_jump_expectation(sentence):
+                if sentence not in seen_jump:
+                    jump_sentences.append(sentence)
+                    seen_jump.add(sentence)
+            else:
+                non_jump_sentences.append(sentence)
+        if not jump_sentences:
+            # 无关模块：整个模块逐字不变（负例）。
+            continue
+        functions = [
+            child for child in module.children if child.entity_type == "function"
+        ]
+        if not functions:
+            # 没有候选功能可承接：模块级保持原样，不清空。
+            continue
+        for function in functions:
+            function.expected_results = _append_unique_lines(
+                function.expected_results, jump_sentences
+            )
+        if non_jump_sentences:
+            # 非跳转句留模块级；模块级永不置空。
+            module.expected_results = "；".join(non_jump_sentences)
+        # else：拆分后仅剩跳转句 → 模块级原样保留（不清空）。
+    return modules
+
+
 def _notify(
     on_chapter: Callable[[ChapterProgress], None] | None,
     progress: ChapterProgress,
@@ -1051,6 +1146,9 @@ def run_derive(
     modules = merge_same_domain_functions(tree.to_list())
     # 17 期 T288（D9）：归并后处理——疑似跳转只给 rationale 加前缀（不自动归并 / 不丢弃）
     modules = mark_suspected_jumps(modules)
+    # 18 期 T300（AC-513）：模型主判（模板规则 10）+ 代码兜底——模块级跳转预期
+    # 下沉到同模块全部候选功能（不查库、不引用已入库基线功能 id）。
+    modules = sink_jump_expectations(modules)
     return DeriveResult(
         chapter_count=len(flat),
         processed_count=processed,
@@ -1079,4 +1177,5 @@ __all__ = [
     "parse_modules",
     "render_existing_brief",
     "run_derive",
+    "sink_jump_expectations",
 ]
