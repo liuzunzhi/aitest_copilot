@@ -253,12 +253,14 @@ def _seed_new_drafts(ctx: dict, rows: list[dict]) -> list[int]:
                     "INSERT INTO baseline_new_drafts (project_id, analysis_id,"
                     " document_id, document_version_id, source_chapter_id,"
                     " source_chapter_title, entity_type, name, description,"
-                    " parent_hint, label_type, confidence, rationale, source,"
+                    " parent_hint, parent_module_name, module_name_source,"
+                    " label_type, confidence, rationale, source,"
                     " status, created_by, created_at, updated_at)"
                     " VALUES (:project_id, :analysis_id, :document_id,"
                     " :document_version_id, :source_chapter_id,"
                     " :source_chapter_title, :entity_type, :name, :description,"
-                    " NULL, 'new', :confidence, :rationale, 'first_pass',"
+                    " NULL, :parent_module_name, :module_name_source,"
+                    " 'new', :confidence, :rationale, 'first_pass',"
                     " 'pending', :created_by, NOW(3), NOW(3))"
                 ),
                 {
@@ -271,6 +273,8 @@ def _seed_new_drafts(ctx: dict, rows: list[dict]) -> list[int]:
                     "entity_type": row.get("entity_type", "function"),
                     "name": row["name"],
                     "description": row.get("description"),
+                    "parent_module_name": row.get("parent_module_name"),
+                    "module_name_source": row.get("module_name_source"),
                     "confidence": row.get("confidence", 0.86),
                     "rationale": row.get("rationale", "模型判定为本轮新增实体"),
                     "created_by": _admin_user_id(),
@@ -743,8 +747,22 @@ def test_match_analysis_t241_tabs_drafts_adopt_ui(
     expect(wide_admin_page.locator(".ant-message")).to_contain_text(
         "已采纳并写入基线 1 条", timeout=60_000
     )
-    # 待处理队列里消失（状态已变 adopted）
-    expect(wide_admin_page.get_by_test_id(f"match-draft-title-{draft_ids[0]}")).to_have_count(0)
+    # 18 期 T302 / AC-515：顶部回执 + 已采纳行保留可见（不再消失）+ 操作置灰
+    expect(wide_admin_page.get_by_test_id("match-draft-adopt-receipt")).to_contain_text(
+        "已采纳 1 条 / 失败 0 条"
+    )
+    expect(
+        wide_admin_page.get_by_test_id(f"match-draft-title-{draft_ids[0]}")
+    ).to_be_visible()
+    expect(
+        wide_admin_page.get_by_test_id(f"match-draft-adopted-{draft_ids[0]}")
+    ).to_contain_text("已采纳")
+    expect(
+        wide_admin_page.get_by_test_id(f"match-draft-edit-{draft_ids[0]}")
+    ).to_be_disabled()
+    expect(
+        wide_admin_page.get_by_test_id(f"match-draft-skip-{draft_ids[0]}")
+    ).to_be_disabled()
 
     # 后端：草稿状态 adopted + 基线里出现新实体（source_method=incremental_new）
     adopted = api.ctx.get(
@@ -1141,3 +1159,112 @@ def test_match_analysis_t242_main_table_scope_ui(
     # （新增类的草稿由 `materialize_new_drafts` 落；本次新增行是手工补写的，
     #  所以 Tab ② 的草稿队列另由 T241 的用例覆盖——此处只断言统计口径非空。）
     assert stats["entity_count"] >= 3, stats
+
+
+@pytest.mark.task("T302")
+def test_ac_515_adopt_all_retains_adopted_rows_and_receipt_ui(
+    wide_admin_page: Page, api, make_user, shot
+) -> None:
+    """AC-515：全选采纳 15 条 → 顶部回执 + 表格保留已采纳行（不空表）→ 刷新仍可见。
+
+    后端零改：复用 `new-drafts?status=pending|adopted` 两次查询合并为「全部」视图。
+    """
+    ctx = _prepare_project(api, make_user)
+    login_chapter = ctx["by_title"].get("2.1 账号密码登录") or int(
+        ctx["chapters"][3]["id"]
+    )
+    draft_ids = _seed_new_drafts(
+        ctx,
+        [
+            {
+                "name": f"批量新增-{index:02d}",
+                "description": f"批量采纳测试描述 {index}",
+                "source_chapter_id": login_chapter,
+                "parent_module_name": "登录模块",
+                "module_name_source": "ai_suggested",
+            }
+            for index in range(1, 16)
+        ],
+    )
+    assert len(draft_ids) == 15
+    print(
+        f"[造数登记] 项目 id={ctx['project']['id']}（{ctx['project']['name']}）"
+        f" · 分析 id={ctx['analysis_id']} · 批量草稿 15 条"
+        " —— 这几条是我造的，请勿同时操作"
+    )
+
+    wide_admin_page.reload()
+    _open_match_panel(wide_admin_page, ctx["project"]["name"])
+    expect(wide_admin_page.get_by_test_id("match-stats")).to_be_visible(timeout=60_000)
+    wide_admin_page.get_by_test_id("match-tab-drafts").click()
+    expect(wide_admin_page.get_by_test_id("match-drafts-panel")).to_be_visible(
+        timeout=30_000
+    )
+
+    table = wide_admin_page.locator("[data-testid='match-draft-table']")
+    expect(table.locator("tbody tr.ant-table-row")).to_have_count(15, timeout=30_000)
+
+    # 全选 15 条 → 【采纳并写入基线 (15)】
+    table.locator("thead").get_by_role("checkbox").check()
+    adopt = wide_admin_page.get_by_test_id("match-adopt-btn")
+    expect(adopt).to_contain_text("采纳并写入基线 (15)")
+    adopt.click()
+    expect(wide_admin_page.get_by_test_id("match-draft-adopt-modal")).to_be_visible(
+        timeout=30_000
+    )
+    wide_admin_page.get_by_test_id("match-draft-adopt-confirm").click()
+
+    # ---- 顶部回执 + 表格保留已采纳行（不空表）----
+    receipt = wide_admin_page.get_by_test_id("match-draft-adopt-receipt")
+    expect(receipt).to_be_visible(timeout=120_000)
+    expect(receipt).to_contain_text("已采纳 15 条 / 失败 0 条")
+    expect(table.locator("tbody tr.ant-table-row")).to_have_count(15, timeout=30_000)
+    for draft_id in draft_ids:
+        expect(
+            wide_admin_page.get_by_test_id(f"match-draft-adopted-{draft_id}")
+        ).to_contain_text("已采纳")
+    # 已采纳行的操作置灰禁用（编辑 / 丢弃 / 勾选）
+    expect(
+        wide_admin_page.get_by_test_id(f"match-draft-edit-{draft_ids[0]}")
+    ).to_be_disabled()
+    expect(
+        wide_admin_page.get_by_test_id(f"match-draft-skip-{draft_ids[0]}")
+    ).to_be_disabled()
+    adopted_row = table.locator("tbody tr.ant-table-row").filter(
+        has=wide_admin_page.get_by_test_id(f"match-draft-title-{draft_ids[0]}")
+    ).first
+    expect(adopted_row.get_by_role("checkbox")).to_be_disabled()
+    print("[断言] AC-515：全选采纳 15 条 → 回执「已采纳 15 条 / 失败 0 条」+ 15 行已采纳可见 + 操作置灰")
+    shot(wide_admin_page, "ac515-adopted-retained")
+
+    # ---- 待处理 / 已采纳筛选（复用 new-drafts?status=）----
+    wide_admin_page.get_by_test_id("match-draft-filter-pending").click()
+    expect(table.locator("tbody tr.ant-table-row")).to_have_count(0, timeout=30_000)
+    expect(wide_admin_page.get_by_text("本轮没有待处理的新增实体")).to_be_visible()
+    wide_admin_page.get_by_test_id("match-draft-filter-adopted").click()
+    expect(table.locator("tbody tr.ant-table-row")).to_have_count(15, timeout=30_000)
+    adopted = api.ctx.get(
+        f"/api/projects/{ctx['project']['id']}/incremental/analyses/"
+        f"{ctx['analysis_id']}/new-drafts?status=adopted",
+        headers=_headers(api),
+    ).json()["items"]
+    assert {item["id"] for item in adopted} >= set(draft_ids), adopted
+    wide_admin_page.get_by_test_id("match-draft-filter-all").click()
+    expect(table.locator("tbody tr.ant-table-row")).to_have_count(15, timeout=30_000)
+    print("[断言] AC-515：待处理筛选 0 行 / 已采纳筛选 15 行 / 后端 status=adopted 查询复用")
+
+    # ---- 刷新仍可见（默认「全部」视图合并 pending+adopted）----
+    wide_admin_page.reload()
+    _open_match_panel(wide_admin_page, ctx["project"]["name"])
+    expect(wide_admin_page.get_by_test_id("match-stats")).to_be_visible(timeout=60_000)
+    wide_admin_page.get_by_test_id("match-tab-drafts").click()
+    expect(wide_admin_page.get_by_test_id("match-drafts-panel")).to_be_visible(
+        timeout=30_000
+    )
+    table = wide_admin_page.locator("[data-testid='match-draft-table']")
+    expect(table.locator("tbody tr.ant-table-row")).to_have_count(15, timeout=30_000)
+    expect(
+        wide_admin_page.get_by_test_id(f"match-draft-adopted-{draft_ids[0]}")
+    ).to_contain_text("已采纳")
+    print("[断言] AC-515：刷新后 15 条已采纳草稿仍可见")
+    shot(wide_admin_page, "ac515-adopted-after-reload")

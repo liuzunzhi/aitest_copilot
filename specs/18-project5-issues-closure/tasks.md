@@ -1,6 +1,6 @@
 # 18 期 · 项目 5 暴露 10 条问题闭环（tasks）
 
-> **状态**：**执行中**（2026-12-28 开工；**T295 ✅ / T296 ✅ / T297 ✅ / T298 ✅ / T299a ✅ / T299b ✅ / T301 ✅ / T300 ✅**，其余 `⬜ 待办`）；2026-12-28 按评审意见修订。
+> **状态**：**执行中**（2026-12-28 开工；**T295 ✅ / T296 ✅ / T297 ✅ / T298 ✅ / T299a ✅ / T299b ✅ / T301 ✅ / T300 ✅ / T302 ✅**，其余 `⬜ 待办`）；2026-12-28 按评审意见修订。
 > **spec**：`specs/18-project5-issues-closure/spec.md`
 > **plan**：`specs/18-project5-issues-closure/plan.md`
 > **方案稿**：`.trae/documents/18-project5-issues-closure.md`
@@ -52,7 +52,7 @@
 | **T299b** | 18-A2 / 1.1 | P1 | AC-512 | 前端 `aiProgress.ts` 中文映射 `llm_output_invalid: '模型输出非法'`（R19）+ `BaselineDeriveStats` 类型同步 | T299a | ✅ |
 | **T301** | 18-C1 / 3.1 | P1 | AC-514 | 模型主判断 + 代码兜底（模型判断归属为主、`validate_module_name` 仅原文子串兜底）；不沿用 `DOMAIN_ALIAS`/不新建白名单；Prompt 保留清单段改标题措辞；改既有测试 | 无 | ✅ |
 | **T300** | 18-A3 / 1.3 | P1 | AC-513 | 模型主判断 + 代码兜底（模板规则 10 主判、T300 兜底下沉）；**落点 `derive.py` 后处理、目标同模块全部候选功能**；拆句/模块级保留/负例 | **T299a** | ✅ |
-| **T302** | 18-B2 / 3.2 | P1 | AC-515 | Tab② 采纳后可见性/回执；复用 `status`；后端零改 | 无 | ⬜ |
+| **T302** | 18-B2 / 3.2 | P1 | AC-515 | Tab② 采纳后可见性/回执；复用 `status`；后端零改 | 无 | ✅ |
 | **T304** | 18-B4 / 2.4 | P1 | AC-517 | 进度条行粒度（复用 `reviewedTargetKey`；**分母 `snapshot.total`**；12/12、10/10；撤销回落） | 无 | ⬜ |
 | **T303a** | 18-B3 / 2.3 | P1 | AC-516 | 后端字段级回写（`match-results/apply` + `ImpactReviewIn/Out`）+ B1=C 抽取 + 冲突/审计 + 非 commit helper + 新 revision（`structure_json` 留空）/双审计/成员可写 | 无（排批次 3 末尾/3-4 间） | ⬜ |
 | **T303c** | 18-B3 / 2.3 | P1 | AC-516 | `match-results/apply` 契约（`ImpactReviewIn` confirm + `ImpactReviewOut` 4 顶层扁平字段 + 409）+ 前端类型 + **PAIRS 37→38** + 集成 e2e | T303a | ⬜ |
@@ -162,6 +162,12 @@
 - **实现**：采纳成功后顶部回执 Alert（已采纳 N/失败 M）+ 保留已采纳行（已采纳 Tag/筛选）；复用 `new-drafts?status=`；后端零改。
 - **验证**：build/lint；定向 e2e 全选采纳 15 条→回执 + 不空表 + 刷新可见；截图。
 - **红线**：R29/R30。
+- **执行记录（2026-12-29 · ✅）**：
+  - **文件清单（3 文件，≤5）**：`web/src/pages/MatchNewDraftPanel.tsx`（新增顶部采纳回执 Alert `match-draft-adopt-receipt`（`已采纳 N 条 / 失败 M 条`）+ 维度筛选「全部 / 待处理 / 已采纳」（`match-draft-filter-all/pending/adopted`，默认「全部」= `new-drafts?status=pending` 与 `status=adopted` 两次查询后按 id 合并；后端零改）；已采纳行保留并显示置灰 Tag `match-draft-adopted-{id}`，编辑/丢弃/所属模块/勾选全部禁用；既有 testid 零改名）；`tests/e2e/test_match_analysis_ui.py`（既有 T241 采纳断言改「回执 + 已采纳可见 + 操作置灰」（改断言不删用例，D-6）；`_seed_new_drafts` 支持 parent_module_name/module_name_source 造数；新增 AC-515 e2e：全选 15 条采纳 → 回执 + 15 行已采纳可见 + 操作置灰 → 待处理/已采纳筛选 → 刷新后仍可见）；`tests/e2e/test_match_solidify_ui.py`（既有采纳后 `to_have_count(0)` 改为回执 + 已采纳行可见，D-6）。文档回填不计。
+  - **命令与结果**：`npm run build` ✓（3236 modules，3.98s）；`npm run lint` **33 warnings / 0 errors**（零新增）；`python scripts/run_e2e.py -- -k "test_ac_515_adopt_all" -q --no-header -s` → **1 passed / 0 failed**；关联既有回归 `-k "test_match_analysis_t241_tabs_drafts_adopt_ui or test_match_solidify_adopt_new_entity_ui or test_ac_458 or test_t280_ac_462_adopt_modal_clean_name_and_tags or test_ac_319_edit_then_adopt_draft_ui or test_ac_506_match_batches_refresh"` → **13 passed / 0 failed**。
+  - **AC-515 逐条证据**：① Tab② 全选 15 条 → 弹窗确认 → 顶部回执 `已采纳 15 条 / 失败 0 条`；② 表格保留 15 行已采纳（「已采纳」置灰 Tag），不空表，编辑/丢弃/勾选禁用；③ 待处理筛选 0 行 + 空文案、已采纳筛选 15 行、全部 15 行；④ 刷新页面后默认「全部」自动合并 `?status=pending` + `?status=adopted`，15 条已采纳仍可见；⑤ 后端零改，直接复用既有 `GET /analyses/{id}/new-drafts?status=`；⑥ 既有 testid 零改名，新增回执/筛选/已采纳 Tag testid。
+  - **截图核对**（`.screenshots/T302/`、`T241/`、`T242/`）：`ac515-adopted-retained`（回执绿色 Alert + 15 行「已采纳」置灰 Tag + 操作置灰 + 筛选按钮）、`ac515-adopted-after-reload`（刷新后 15 行仍在）、`t241-draft-adopted`、`t242-adopt-done`——逐张核对无折行/错位/空表/空白。
+  - **红线自检**：R29（既有 testid 零改名，新增 `match-draft-adopt-receipt` / `match-draft-filter-*` / `match-draft-adopted-{id}`；既有草稿 e2e 改断言不删用例，D-6 登记）✓；R30（3 文件）✓。
 
 ### T304 · 18-B4 / 2.4（AC-517；M4）
 - **文件（≤5）**：`web/src/pages/MatchAnalysisPanel.tsx`；`tests/e2e/test_match_analysis_ui.py`（或新测试）。
@@ -231,7 +237,7 @@
 | D-3 | `tests/e2e/test_match_override_ui.py` | 来源列显示「建议人工确认」+「（不改判）」 | 来源=模型判定/已人工改判 + 独立提示列；无「不改判」 | T298 | ✅ |
 | D-4 | `tests/e2e/test_match_analysis_ui.py` | 进度条 7/12 等旧口径 | D2=B 行粒度 12/12、10/10；**分母 `snapshot.total`** | T304 | ⬜ |
 | D-5 | `tests/e2e/test_readability_audit_ui.py` | 未展开候选清单 | 展开后断言中文标签、无裸 ID/英文枚举 | T296 | ✅ |
-| D-6 | 草稿 e2e | 采纳后空表 | 回执 + 已采纳可见 | T302 | ⬜ |
+| D-6 | 草稿 e2e | 采纳后空表 | 回执 + 已采纳可见（`test_match_analysis_ui` T241 采纳用例、`test_match_solidify_ui` 采纳用例改为断言回执 + 已采纳行可见 + 操作置灰；不删用例） | T302 | ✅ |
 | D-7 | `tests/migrations/test_0044_templates_v4_field_split.py`（`templates_at_head_are_v4` / round-trip 末段） | head 上推导模板必须 == V4 / version 4 | `0045` 后 head 为 V5 / version 5：改为断言匹配模板仍 V4 + 推导模板保留 V4 规则段；精确 V4 由 T297 的 `downgrade 0044` 往返钉住 | T297 | ✅ |
 | D-8 | `tests/baselines/test_derive.py`（坏 JSON 单章用例 / 回调用例）、`tests/baselines/test_progress.py`（stats 键集合） | 单次坏 JSON 即整次失败；失败前不调回调；stats 键集合仅 7 个 | T299a 新口径：坏 JSON 单章重试 1 次，连续两次坏且全无产出才整次失败；失败章回调 `skipped_reason=llm_output_invalid`；stats 增 `failed_chapters`/`partial_failure`（改断言不删用例，坏输入补双坏） | T299a | ✅ |
 | D-9 | `tests/incremental/test_match_semantic_template.py`（AC-450 预填 / 模块名优先级用例） | 示例模块名「分享模块」「语义补全侧模块」靠基线已有模块名自动复用 | 新口径需原文出现：改用章节标题原词「接口变更」通过原文校验（改测试数据不改用例断言） | T301 | ✅ |

@@ -359,7 +359,14 @@ def test_match_solidify_adopt_new_entity_ui(
     expect(wide_admin_page.locator(".ant-message")).to_contain_text(
         "已采纳并写入基线 1 条", timeout=60_000
     )
-    expect(wide_admin_page.get_by_test_id(f"match-draft-title-{draft_id}")).to_have_count(0)
+    # 18 期 T302 / AC-515：顶部回执 + 已采纳行保留可见（D-6 改断言不删用例）
+    expect(wide_admin_page.get_by_test_id("match-draft-adopt-receipt")).to_contain_text(
+        "已采纳 1 条 / 失败 0 条"
+    )
+    expect(wide_admin_page.get_by_test_id(f"match-draft-title-{draft_id}")).to_be_visible()
+    expect(
+        wide_admin_page.get_by_test_id(f"match-draft-adopted-{draft_id}")
+    ).to_contain_text("已采纳")
     shot(wide_admin_page, "t242-adopt-done")
 
     # AC-391：基线里出现新实体（source_method=incremental_new）+ 草稿 adopted
