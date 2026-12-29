@@ -7,7 +7,7 @@
 
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
 from app.baselines.schemas import Page
 
@@ -602,9 +602,24 @@ class ImpactReviewItemIn(BaseModel):
 
 
 class ImpactReviewIn(BaseModel):
-    """评审回写入参：一次提交一批勾选项。"""
+    """评审回写入参：一次提交一批勾选项。
+
+    18 期 T303c：【应用变更】增可选 `confirm`（默认 `False`）与
+    `confirm_fields`（仅确认指定字段）；旧 `/impact/review` 端点沿用
+    `items[]`，多余字段被忽略，行为不变。
+    """
 
     items: list[ImpactReviewItemIn] = []
+    confirm: bool = False
+    confirm_fields: list[str] | None = None
+
+
+_IMPACT_REVIEW_WRITEBACK_FIELDS = (
+    "writeback_written_fields",
+    "writeback_conflicts",
+    "writeback_needs_confirm",
+    "writeback_model_call_count",
+)
 
 
 class ImpactReviewOut(BaseModel):
@@ -613,10 +628,28 @@ class ImpactReviewOut(BaseModel):
     `reviewed_count` = 实际写入标签的条数；
     `skipped_missing` = 目标已归档 / 已删除而**跳过**的条数
     （**不是错误**——用户可能在这期间归档了某个功能）。
+
+    18 期 T303c：【应用变更】追加 4 个顶层扁平回写字段（T303a 服务层产出）。
+    旧 `/impact/review` 端点与既有极简响应契约仍只返回前两键——构造时未
+    显式传 `writeback_*` 时由序列化器省略，避免既有精确 body 断言漂移；
+    `match-results/apply` 显式传全 6 键，响应包含完整 4 个回写字段。
     """
 
     reviewed_count: int
     skipped_missing: int
+    writeback_written_fields: list[str] = Field(default_factory=list)
+    writeback_conflicts: list[dict] = Field(default_factory=list)
+    writeback_needs_confirm: list[dict] = Field(default_factory=list)
+    writeback_model_call_count: int = 0
+
+    @model_serializer(mode="wrap")
+    def _omit_writeback_for_legacy_review(self, handler):
+        data = handler(self)
+        if not (set(_IMPACT_REVIEW_WRITEBACK_FIELDS) & self.model_fields_set):
+            if isinstance(data, dict):
+                for field_name in _IMPACT_REVIEW_WRITEBACK_FIELDS:
+                    data.pop(field_name, None)
+        return data
 
 
 class ImpactSettleOut(BaseModel):

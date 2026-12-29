@@ -383,14 +383,15 @@ def apply_match_results(
     payload: ImpactReviewIn,
     session: Session = Depends(get_db),
     user: User = Depends(current_user),
+    provider=Depends(get_provider),
 ) -> ImpactReviewOut:
-    """【应用变更】：把勾选的匹配行写成基线标签（**成员可写**，访客 403）。
+    """【应用变更】：把勾选的匹配行写成基线标签 + 字段级回写（**成员可写**，访客 403）。
 
-    **零新增写逻辑**：`service.apply_match_results` 复用
-    `impact.review_entities`（resolve_revision + write_labels + 审计）。
-
-    **原子性**：任一条撞重复 → 409 `DUPLICATE_LABEL`，异常浮出后请求会话
-    关闭 → **本批整批回滚**（不在服务层手动 commit）。
+    T303c：接入 `provider` 走 B1=C 抽取与字段级回写（T303a 服务层）；响应带
+    4 个顶层扁平 `writeback_*` 字段；`confirm` / `confirm_fields` 透传。
+    任一条撞重复 → 409 `DUPLICATE_LABEL`；回写内容不同未确认 → 409
+    `MATCH_WRITEBACK_CONFLICT` / `MATCH_WRITEBACK_CONFIRM_REQUIRED`；
+    异常浮出后请求会话关闭 → 本批整批回滚（服务层不手动 commit）。
     """
     service.ensure_match_member_writable(
         session, project_id=project_id, actor=user
@@ -398,15 +399,25 @@ def apply_match_results(
     analysis = service.load_analysis(
         session, project_id=project_id, analysis_id=analysis_id
     )
-    reviewed, skipped = service.apply_match_results(
+    outcome = service.apply_match_results(
         session,
         project_id=project_id,
         analysis=analysis,
         actor=user,
         items=[item.model_dump() for item in payload.items],
+        provider=provider,
+        confirm=payload.confirm,
+        confirm_fields=payload.confirm_fields,
     )
     session.commit()
-    return ImpactReviewOut(reviewed_count=reviewed, skipped_missing=skipped)
+    return ImpactReviewOut(
+        reviewed_count=outcome.reviewed_count,
+        skipped_missing=outcome.skipped_missing,
+        writeback_written_fields=outcome.writeback_written_fields,
+        writeback_conflicts=outcome.writeback_conflicts,
+        writeback_needs_confirm=outcome.writeback_needs_confirm,
+        writeback_model_call_count=outcome.writeback_model_call_count,
+    )
 
 
 @router.get(

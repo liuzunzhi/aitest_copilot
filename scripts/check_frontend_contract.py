@@ -40,7 +40,9 @@ EXPECTED_ENDPOINTS = 21  # 13 期 T197~T199：impact / review / changed-entities
 #                        + 17 期 T291 补【人工改判】：POST match-results/{id}/override
 #                        （【撤销改判】是同路径的 DELETE——`frontend_calls` 只抓
 #                        `client.get/post/patch`，DELETE 不计入本常量，仍是「同一资源」）
-EXPECTED_PAIRS = 37  # + **17 期 T285b 补 4 对基线实体**：ModuleOut ↔ BaselineModule /
+EXPECTED_PAIRS = 38  # + **18 期 T303c 补 1 对**：ImpactReviewOut ↔ ImpactReviewResult 的 4 个
+#                      `writeback_*` 顶层扁平字段（PAIRS 37→38；端点仍 21）
+#                      + **17 期 T285b 补 4 对基线实体**：ModuleOut ↔ BaselineModule /
 #                      FunctionOut ↔ BaselineFunction / FeaturePointOut ↔ BaselineFeaturePoint /
 #                      DeriveCandidateOut ↔ BaselineDeriveCandidate（评审 M-2）
 #                      —— 原 32 对：
@@ -156,7 +158,16 @@ PAIRS = [
         "source_match_result_id",
         "created_at",
     ),
-    ("ImpactReviewOut", "ImpactReviewResult", "reviewed_count", "skipped_missing"),
+    (
+        "ImpactReviewOut",
+        "ImpactReviewResult",
+        "reviewed_count",
+        "skipped_missing",
+        "writeback_written_fields",
+        "writeback_conflicts",
+        "writeback_needs_confirm",
+        "writeback_model_call_count",
+    ),
     (
         "ImpactSettleOut",
         "ImpactSettleResult",
@@ -451,7 +462,24 @@ PAIRS = [
         "target_id",
         "target_name",
     ),
+    # 18 期 T303c（B1/M2）：`match-results/apply` 响应追加 4 个顶层扁平回写字段。
+    # 既有 `ImpactReviewOut ↔ ImpactReviewResult` 对同步补字段；此处再显式登记
+    # 1 对（PAIRS 37→38），删任一 `writeback_*` 锚点立刻报红。
+    (
+        "ImpactReviewOut",
+        "ImpactReviewResult",
+        "writeback_written_fields",
+        "writeback_conflicts",
+        "writeback_needs_confirm",
+        "writeback_model_call_count",
+    ),
 ]
+
+# 请求体关键锚点（18 期 T303c）：`match-results/apply` 的 confirm / confirm_fields
+# 必须同时存在于后端 `ImpactReviewIn` 与前端 `applyMatchResults` 调用参数。
+REQUEST_FIELDS = (
+    ("ImpactReviewIn", ("items", "confirm", "confirm_fields")),
+)
 
 # 分页信封的字段（前后端各一份，但字段名固定）
 PAGE_FIELDS = ("items", "total", "page", "page_size")
@@ -730,6 +758,38 @@ def check_paths() -> int:
     return failures
 
 
+def check_request_fields() -> int:
+    """核对请求体关键锚点（T303c：ImpactReviewIn 的 confirm / confirm_fields）。"""
+    failures = 0
+    source = (ROOT / "web" / "src" / "api" / "index.ts").read_text(encoding="utf-8")
+    fn_match = re.search(
+        r"export async function applyMatchResults\(.*?^\}", source, re.M | re.S
+    )
+    fn_body = fn_match.group(0) if fn_match else ""
+
+    for schema_name, expected in REQUEST_FIELDS:
+        try:
+            back = backend_fields(schema_name)
+        except SystemExit as exc:
+            print(str(exc))
+            failures += 1
+            continue
+        absent = [field for field in expected if field not in back]
+        if absent:
+            failures += 1
+            print(f"[FAIL] {schema_name} 缺少请求体锚点字段：{absent}")
+            continue
+        print(f"[ OK ] {schema_name} 请求体锚点齐全（{', '.join(expected)}）")
+
+    for token in ("confirm", "confirm_fields"):
+        if token not in fn_body:
+            failures += 1
+            print(f"[FAIL] 前端 applyMatchResults 缺少请求参数锚点：{token}")
+        else:
+            print(f"[ OK ] 前端 applyMatchResults 含请求参数锚点：{token}")
+    return failures
+
+
 def main() -> int:
     failures = 0
 
@@ -779,6 +839,10 @@ def main() -> int:
             print(f"[FAIL] {schema_name} ↔ {ts_name} 分页字段缺失：{absent}")
             continue
         print(f"[ OK ] {schema_name} ↔ {ts_name}（分页字段一致）")
+
+    # 请求体关键锚点
+    print("\n--- 请求体锚点核对 ---")
+    failures += check_request_fields()
 
     # 路径核对
     print("\n--- 路径核对 ---")

@@ -1964,11 +1964,25 @@ export interface NewDraftPage {
   page_size: number
 }
 
-/** 评审回写的结果。 */
+/** 冲突 / 待确认条目（T303c：`match-results/apply` 的 409 detail 与回写结果共用形状）。 */
+export interface WritebackConflictItem {
+  field: string
+  existing: string
+  incoming: string
+  reason: string
+}
+
+/** 评审回写的结果（T303c：`match-results/apply` 追加 4 个顶层扁平回写字段）。 */
 export interface ImpactReviewResult {
   reviewed_count: number
   /** 目标已归档而跳过的条数（**不是错误**）。 */
   skipped_missing: number
+  /** 本次实际回写的字段名列表（仅 changed/affected 命中的变更字段）。 */
+  writeback_written_fields: string[]
+  writeback_conflicts: WritebackConflictItem[]
+  writeback_needs_confirm: WritebackConflictItem[]
+  /** 本次 apply 的模型抽取调用次数（≤1；0 变更 0 次）。 */
+  writeback_model_call_count: number
 }
 
 /** 结清本轮变更的结果。 */
@@ -2702,18 +2716,21 @@ export async function fetchAnalyzedChapters(
 }
 
 /**
- * 【应用变更】：把勾选的匹配行写成基线标签。
+ * 【应用变更】：把勾选的匹配行写成基线标签 + 字段级回写。
  *
  * **不幂等**：同一目标重复固化 → 409 `DUPLICATE_LABEL`。
+ * 回写内容与现有内容不同 → 409 `MATCH_WRITEBACK_CONFLICT` /
+ * `MATCH_WRITEBACK_CONFIRM_REQUIRED`（带 `confirm=true` 重提确认）。
  */
 export async function applyMatchResults(
   projectId: number,
   analysisId: number,
   items: { target_type: string; target_id: number; label_type: string }[],
+  options?: { confirm?: boolean; confirm_fields?: string[] },
 ): Promise<ImpactReviewResult> {
   const { data } = await client.post<ImpactReviewResult>(
     `${MATCH_ANALYSES(projectId)}/${analysisId}/match-results/apply`,
-    { items },
+    { items, ...(options ?? {}) },
   )
   return data
 }
