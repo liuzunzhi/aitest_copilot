@@ -49,8 +49,9 @@ import type {
   MatchEntity,
   MatchProgress,
   MatchScopeTree,
+  WritebackConflictItem,
 } from '../api'
-import { errorCode, errorMessage } from '../api/client'
+import { errorCode, errorDetail, errorMessage } from '../api/client'
 import MatchChapterTree from './MatchChapterTree'
 import MatchDiscardedPanel from './MatchDiscardedPanel'
 import MatchEntityTable from './MatchEntityTable'
@@ -143,6 +144,42 @@ function collectRootChapterIds(nodes: MatchChapterNode[]): number[] {
     ...(node.is_root ? [node.id] : []),
     ...collectRootChapterIds(node.children),
   ])
+}
+
+/** 回写字段名 → 中文（R19：界面不露 `constraints` 这类内部字段名）。 */
+const WRITEBACK_FIELD_LABEL: Record<string, string> = {
+  constraints: '约束条件',
+  expected_results: '预期结果',
+  function_desc: '功能描述',
+  api_info: '接口信息',
+}
+
+function writebackFieldLabel(field: string): string {
+  return WRITEBACK_FIELD_LABEL[field] ?? '其他字段'
+}
+
+/** 回写冲突原因 → 中文说明。 */
+const WRITEBACK_REASON_LABEL: Record<string, string> = {
+  append_conflict: '与已有内容不同，确认后将追加到已有内容末尾（逐行去重）',
+  function_desc_overwrite: '与已有内容不同，确认后将覆盖现有功能描述',
+}
+
+function writebackReasonText(reason: string): string {
+  return WRITEBACK_REASON_LABEL[reason] ?? '与已有内容不同，确认后写入'
+}
+
+/** 待二次确认的回写条目（409 detail / 响应 `writeback_needs_confirm`）。 */
+interface ApplyItem {
+  target_type: string
+  target_id: number
+  label_type: string
+}
+
+interface PendingWritebackConfirm {
+  analysisId: number
+  code: string
+  items: ApplyItem[]
+  conflicts: WritebackConflictItem[]
 }
 
 /** 改判弹窗下拉的一个选项（基线功能 / 功能点）。 */
@@ -317,6 +354,9 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
   const [loading, setLoading] = useState(false)
   const [running, setRunning] = useState(false)
   const [applying, setApplying] = useState(false)
+  /** 字段级回写冲突 / 覆盖确认弹窗（确认仅对本次清单有效）。 */
+  const [writebackConfirm, setWritebackConfirm] =
+    useState<PendingWritebackConfirm | null>(null)
   /**
    * 详情抽屉当前查看的行。
    *
@@ -1151,39 +1191,73 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
     }
   }
 
-  async function applyChanges() {
-    if (!tree) return
-    const selected = rows.filter((row) => selectedRowIds.includes(row.id))
-    if (!selected.length) {
-      message.warning('请先勾选要固化的行')
-      return
-    }
+  /**
+   * 提交【应用变更】（18 期 T303b · AC-516）。
+   *
+   * - 正常 200：提示「已应用 N 条变更并回写字段 X（模型调用 M 次）」，
+   *   消费 4 个顶层扁平 `writeback_*` 字段；
+   * - 409（冲突 / 覆盖确认）或响应带 `writeback_conflicts` /
+   *   `writeback_needs_confirm`：**本次整批尚未写入**，弹二次确认清单；
+   *   确认后带 `confirm=true`（+ 本次冲突字段 `confirm_fields`）重提。
+   */
+  async function submitApply(
+    analysisId: number,
+    items: ApplyItem[],
+    options?: { confirm?: boolean; confirm_fields?: string[] },
+  ) {
     setApplying(true)
     try {
-      const result = await applyMatchResults(
-        projectId,
-        tree.analysis_id,
-        selected.map((row) => ({
-          target_type: row.matched_target_type ?? 'function',
-          target_id: row.matched_target_id ?? 0,
-          label_type: row.category,
-        })),
-      )
-      message.success(
-        `已应用 ${result.reviewed_count} 条变更${
-          result.skipped_missing ? `，跳过 ${result.skipped_missing} 条（目标已归档）` : ''
-        }`,
-      )
+      const result = await applyMatchResults(projectId, analysisId, items, options)
+      const conflicts = [
+        ...(result.writeback_conflicts ?? []),
+        ...(result.writeback_needs_confirm ?? []),
+      ]
+      if (conflicts.length) {
+        setWritebackConfirm({
+          analysisId,
+          code: result.writeback_needs_confirm?.length
+            ? 'MATCH_WRITEBACK_CONFIRM_REQUIRED'
+            : 'MATCH_WRITEBACK_CONFLICT',
+          items,
+          conflicts,
+        })
+        return
+      }
+      const labels = (result.writeback_written_fields ?? []).map(writebackFieldLabel)
+      let text = `已应用 ${result.reviewed_count} 条变更`
+      if (result.skipped_missing) {
+        text += `，跳过 ${result.skipped_missing} 条（目标已归档）`
+      }
+      if (labels.length) {
+        text += `并回写字段 ${labels.join('、')}（模型调用 ${result.writeback_model_call_count} 次）`
+      }
+      message.success(text)
       // 固化成功后清空主表勾选：同一批再点一次必然 409（标签已存在），
       // 留着勾选只会诱导用户点出冲突。
       setSelectedRowIds([])
       // **刷新已评审展示**（15.6 期 T267）：刚固化的行要立刻出现【已固化】
       // Tag、顶部计数跟着涨——不刷新用户会以为固化没生效。
-      await loadAppliedLabels(tree.analysis_id)
+      await loadAppliedLabels(analysisId)
     } catch (error) {
+      const code = errorCode(error)
+      if (
+        code === 'MATCH_WRITEBACK_CONFLICT' ||
+        code === 'MATCH_WRITEBACK_CONFIRM_REQUIRED'
+      ) {
+        const detail = errorDetail(error)
+        const conflicts = Array.isArray(detail)
+          ? (detail as WritebackConflictItem[])
+          : []
+        if (conflicts.length) {
+          setWritebackConfirm({ analysisId, code, items, conflicts })
+          return
+        }
+        message.error(errorMessage(error))
+        return
+      }
       // **409 必须说清「本批未写入任何标签」**（spec §6.3 逐字 / AC-390）：
       // 通用报错会让用户以为「冲突那条没进去、其它几条进去了」。
-      if (errorCode(error) === 'DUPLICATE_LABEL') {
+      if (code === 'DUPLICATE_LABEL') {
         message.error(MATCH_DUPLICATE_LABEL_HINT)
       } else {
         message.error(errorMessage(error))
@@ -1191,6 +1265,38 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
     } finally {
       setApplying(false)
     }
+  }
+
+  async function applyChanges() {
+    if (!tree) return
+    const selected = rows.filter((row) => selectedRowIds.includes(row.id))
+    if (!selected.length) {
+      message.warning('请先勾选要固化的行')
+      return
+    }
+    await submitApply(
+      tree.analysis_id,
+      selected.map((row) => ({
+        target_type: row.matched_target_type ?? 'function',
+        target_id: row.matched_target_id ?? 0,
+        label_type: row.category,
+      })),
+    )
+  }
+
+  /** 二次确认后带 `confirm=true`（+ 本次冲突字段）重提。 */
+  async function confirmWriteback() {
+    const pending = writebackConfirm
+    if (!pending) return
+    const fields = Array.from(
+      new Set(pending.conflicts.map((item) => item.field).filter(Boolean)),
+    )
+    // **确认仅对本次清单有效**：先关弹窗再重提；若又出现新冲突会再次弹出。
+    setWritebackConfirm(null)
+    await submitApply(pending.analysisId, pending.items, {
+      confirm: true,
+      ...(fields.length ? { confirm_fields: fields } : {}),
+    })
   }
 
   /**
@@ -1910,6 +2016,86 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
             <Typography.Text type="secondary">
               改判只改匹配结论的指向，不影响已固化标签；撤销改判可恢复原目标。
             </Typography.Text>
+          </Space>
+        </div>
+      </Modal>
+
+      {/* 18 期 T303b · 回写二次确认弹窗（AC-516）：列出字段 / 已有值 / 待写值 */}
+      <Modal
+        open={writebackConfirm !== null}
+        title={
+          writebackConfirm?.code === 'MATCH_WRITEBACK_CONFIRM_REQUIRED'
+            ? '确认覆盖现有内容并应用？'
+            : '确认追加回写内容并应用？'
+        }
+        onCancel={() => {
+          if (!applying) setWritebackConfirm(null)
+        }}
+        destroyOnHidden
+        footer={[
+          <Button
+            key="cancel"
+            onClick={() => setWritebackConfirm(null)}
+            disabled={applying}
+            data-testid="match-writeback-confirm-cancel"
+          >
+            取消
+          </Button>,
+          <Button
+            key="ok"
+            type="primary"
+            loading={applying}
+            onClick={() => void confirmWriteback()}
+            data-testid="match-writeback-confirm-ok"
+          >
+            确认写入
+          </Button>,
+        ]}
+      >
+        <div data-testid="match-writeback-confirm-modal">
+          <Space direction="vertical" size={8} style={{ width: '100%' }}>
+            <Typography.Text type="secondary">
+              本次应用回写的内容与现有内容不同，尚未写入任何标签或字段；确认后才会整批写入。
+            </Typography.Text>
+            {writebackConfirm?.conflicts.map((item, index) => (
+              <div
+                key={`${item.field}-${index}`}
+                data-testid={`match-writeback-conflict-item-${index}`}
+                style={{
+                  border: '1px solid #f0f0f0',
+                  borderRadius: 6,
+                  padding: 8,
+                }}
+              >
+                <div>
+                  字段：
+                  <strong data-testid={`match-writeback-conflict-field-${index}`}>
+                    {writebackFieldLabel(item.field)}
+                  </strong>
+                </div>
+                <div>
+                  已有值：
+                  <span
+                    data-testid={`match-writeback-conflict-existing-${index}`}
+                    style={{ whiteSpace: 'pre-wrap' }}
+                  >
+                    {item.existing || '（空）'}
+                  </span>
+                </div>
+                <div>
+                  待写值：
+                  <span
+                    data-testid={`match-writeback-conflict-incoming-${index}`}
+                    style={{ whiteSpace: 'pre-wrap' }}
+                  >
+                    {item.incoming}
+                  </span>
+                </div>
+                <Typography.Text type="secondary">
+                  {writebackReasonText(item.reason)}
+                </Typography.Text>
+              </div>
+            ))}
           </Space>
         </div>
       </Modal>

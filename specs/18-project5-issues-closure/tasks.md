@@ -56,7 +56,7 @@
 | **T304** | 18-B4 / 2.4 | P1 | AC-517 | 进度条行粒度（复用 `reviewedTargetKey`；**分母 `snapshot.total`**；12/12、10/10；撤销回落） | 无 | ✅ |
 | **T303a** | 18-B3 / 2.3 | P1 | AC-516 | 后端字段级回写（`match-results/apply` + `ImpactReviewIn/Out`）+ B1=C 抽取 + 冲突/审计 + 非 commit helper + 新 revision（`structure_json` 留空）/双审计/成员可写 | 无（排批次 3 末尾/3-4 间） | ✅ |
 | **T303c** | 18-B3 / 2.3 | P1 | AC-516 | `match-results/apply` 契约（`ImpactReviewIn` confirm + `ImpactReviewOut` 4 顶层扁平字段 + 409）+ 前端类型 + **PAIRS 37→38** + 集成 e2e | T303a | ✅ |
-| **T303b** | 18-B3 / 2.3 | P1 | AC-516 | 前端回写提示（消费扁平字段）+ 409/needs_confirm 二次确认 + `client.ts` 两码中文 + 基线详情可见 | T303c | ⬜ |
+| **T303b** | 18-B3 / 2.3 | P1 | AC-516 | 前端回写提示（消费扁平字段）+ 409/needs_confirm 二次确认 + `client.ts` 两码中文 + 基线详情可见 | T303c | ✅ |
 | **T305** | 收尾 | — | AC-518 / AC-519 | 真实模型 Matrix 复跑 + 全量回归 + 契约 + 0045 往返 + 红线自检 + 文档回填 | T295~T304 + T299a/b + T303a/c/b | ⬜ |
 
 ---
@@ -211,6 +211,12 @@
 - **实现**：成功提示「已应用 N 条并回写字段 X/Y…」；消费顶层扁平 `writeback_written_fields`/`writeback_conflicts`/`writeback_needs_confirm`/`writeback_model_call_count`；409/needs_confirm 展示字段/已有值/待写值并二次确认，带 `confirm=true`（可带 `confirm_fields`）重提；基线详情可见回写内容；不自动批准 revision。
 - **验证**：build/lint；定向 e2e 二次确认 + 基线详情可见 + 两 409 码中文文案；截图。
 - **红线**：R29/R40/R30。
+- **执行记录（2026-12-30 · ✅）**：
+  - **文件清单（3 文件，代码+测试 ≤5）**：`web/src/pages/MatchAnalysisPanel.tsx`（`submitApply`/`confirmWriteback`：成功提示 `已应用 N 条变更并回写字段 X（模型调用 M 次）`，消费 4 个扁平 `writeback_*`；409 `MATCH_WRITEBACK_CONFLICT`/`MATCH_WRITEBACK_CONFIRM_REQUIRED` 或响应 `writeback_conflicts`/`writeback_needs_confirm` 非空时弹二次确认 Modal，展示字段中文名/已有值/待写值/原因，确认后带 `confirm=true` + 本次冲突字段 `confirm_fields` 重提；新增 testid `match-writeback-confirm-modal`/`-ok`/`-cancel`/`conflict-item|field|existing|incoming-{i}`）；`web/src/api/client.ts`（`CODE_TEXT` 增两 409 码中文；新增 `errorDetail(error)` 取 409 `detail`）；**新建** `tests/e2e/test_match_writeback_ui.py`（3 用例，真实后端 + 本地 OpenAI 兼容 mock 服务）。`MatchEntityTable.tsx`、`api/index.ts` 未改。
+  - **命令与结果**：前端 `npm run build` ✓（3236 modules）；`npm run lint` → **33 warnings / 0 errors**（与基线一致）；`python scripts/check_frontend_contract.py` → 全 OK（exit 0，PAIRS 38/端点 21 不变）；新增 e2e `run_e2e.py -- -k "writeback_ui" -q --no-header -s` → **3 passed**；相关既有 e2e 回归（`test_match_solidify_apply_persists_and_409_ui`、`test_ac_447_reviewed_banner_matches_active_labels_ui`、`test_ac_495_497_override_flow_ui`、`test_ac_502_override_revert_and_copy_distinct_ui`）→ **4 passed**。
+  - **AC-516（前端段）逐条证据**：① 成功提示：e2e 断言 `.ant-message` 含 `已应用 1 条变更并回写字段 约束条件（模型调用 1 次）`（function_desc 用例为 `功能描述`）；既有 `已应用 1 条变更` 前缀保留，既有 e2e 零改断言仍绿；② 扁平字段消费：`writeback_written_fields` 映射中文展示、`writeback_conflicts`/`writeback_needs_confirm` 进入二次确认弹窗、`writeback_model_call_count` 进入成功提示；③ 409/needs_confirm 二次确认：冲突用例弹窗显示 `约束条件` / 已有值 `旧约束` / 待写值 `新约束` + 追加说明，确认前查库无标签/无映射/无新 revision/无回写审计/字段未改（mock 仅 1 次调用），点确认后带 `confirm=true`+`confirm_fields` 重提成功（mock 2 次调用），约束追加为 `旧约束\n新约束`、`version_no+1`、标签 1、映射 1、submitted revision 1、approved 仍 1、`baseline.function.update` 与 `incremental.match.writeback` 双审计；`function_desc` 用例弹窗显示 `功能描述` / 旧描述 / 新描述 + 覆盖说明，确认后覆盖为 `新描述`；④ 两 409 码中文：无 detail 的 409 走 `CODE_TEXT` 中文（`回写内容与现有内容不同，请确认后再应用` / `回写将覆盖现有内容，请确认后再应用`），页面不露原码、不弹确认框；⑤ 基线详情可见：`baseline-detail-constraints` 可见 `旧约束`+`新约束`，`baseline-detail-function-desc` 可见 `新描述` 且不含 `旧描述`；⑥ 不自动批准：e2e 全程断言 `approved` revision 数保持 1、新 revision 为 `submitted`（基线管理页「审核中」可见）。
+  - **截图核对（`.screenshots/T303b/`）**：`t303b-conflict-confirm-modal`（约束冲突弹窗：字段/已有值/待写值/追加说明）、`t303b-conflict-confirm-success`（toast `已应用 1 条变更并回写字段 约束条件（模型调用 1 次）` + 行【已固化】+ 进度 1/1）、`t303b-baseline-detail-writeback`（约束条件 1 旧约束 / 2 新约束）、`t303b-overwrite-confirm-modal`（功能描述覆盖弹窗）、`t303b-overwrite-confirm-success`、`t303b-baseline-detail-function-desc`（功能描述 新描述）、`t303b-code-text-chinese`（中文兜底提示）；逐张核对无折行/错位/空白、无原码。
+  - **红线自检**：R19（字段/冲突原因/两 409 码均中文展示，未知码兜底「其他字段」，不露 `constraints`/`MATCH_WRITEBACK_*` 原码）✓；R29（既有 testid 零改名、既有 e2e 文件零改动零删用例）✓；R40（409/needs_confirm 展示字段/已有值/待写值并二次确认；带 `confirm=true`+`confirm_fields` 重提；成功提示回写字段与模型调用次数；基线详情可见；不自动批准）✓；R30（3 文件，代码+测试 ≤5）✓。
 
 ### T305 · 收尾（AC-518 / AC-519）
 - **内容**：真实模型在项目 5 / 新建 Matrix 项目复跑推导+增量；全量后端 + 全量 e2e + build/lint + 契约 + `0045` 新库往返 + 红线自检；回填三件套/PROGRESS/验证约定；截图。
