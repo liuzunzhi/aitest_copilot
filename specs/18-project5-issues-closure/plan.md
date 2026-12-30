@@ -1,6 +1,6 @@
 # 18 期 · 项目 5 暴露 10 条问题闭环（plan）
 
-> **状态**：**2026-12-28 按评审意见修订（待 Review）**；方案稿已 Review 通过；全局规则已落盘 `specs/验证约定.md §8`；本阶段不写业务代码。
+> **状态**：**2026-12-30 已收官**（T295 ~ T305 + T303a/T303c/T303b 全部完成；AC-506 ~ AC-519 通过；收官总结见 `specs/18-project5-issues-closure/收官总结.md`）；方案稿已 Review 通过；全局规则已落盘 `specs/验证约定.md §8`。
 > **spec**：`specs/18-project5-issues-closure/spec.md`
 > **方案稿**：`.trae/documents/18-project5-issues-closure.md`
 > **全局规则**：`specs/验证约定.md §8`（模型 vs 代码职责分工，全期生效）
