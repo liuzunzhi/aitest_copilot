@@ -114,7 +114,7 @@ class _WritebackMock:
 
     def __init__(self) -> None:
         self.content = "[]"
-        self.requests: list[dict] = []
+        self.calls: list[dict] = []
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -122,9 +122,9 @@ class _WritebackMock:
                 length = int(self.headers.get("Content-Length", "0"))
                 raw = self.rfile.read(length)
                 try:
-                    owner.requests.append(json.loads(raw))
+                    owner.calls.append(json.loads(raw))
                 except ValueError:
-                    owner.requests.append({})
+                    owner.calls.append({})
                 payload = json.dumps(
                     {
                         "choices": [{"message": {"content": owner.content}}],
@@ -405,7 +405,7 @@ def test_ac_516_writeback_ui_conflict_confirm_and_baseline_detail(
         assert counts.get("submitted", 0) == 0, "未确认前不得生成新 revision"
         assert counts.get("approved", 0) == 1
         assert _audit_count(ctx["project_id"], "incremental.match.writeback") == 0
-        assert len(mock.requests) == 1, "首次 409 只调用模型抽取 1 次"
+        assert len(mock.calls) == 1, "首次 409 只调用模型抽取 1 次"
         print("[断言] AC-516（前端）：409 弹窗列出 约束条件 / 旧约束 / 新约束，未确认前整批不写")
 
         # ---- 确认写入：带 confirm=true + confirm_fields 重提成功 ----
@@ -428,7 +428,7 @@ def test_ac_516_writeback_ui_conflict_confirm_and_baseline_detail(
         assert counts.get("submitted", 0) == 1, "应生成新 submitted revision"
         assert counts.get("approved", 0) == 1, "不得自动批准新 revision"
         assert _audit_count(ctx["project_id"], "incremental.match.writeback") == 1
-        assert len(mock.requests) == 2, "首次 409 + 确认重提各调用模型 1 次"
+        assert len(mock.calls) == 2, "首次 409 + 确认重提各调用模型 1 次"
         print(
             "[断言] AC-516（前端）：确认后成功提示含回写字段 + 模型调用次数；"
             "字段追加、双审计、新 submitted revision、approved 仍 1"

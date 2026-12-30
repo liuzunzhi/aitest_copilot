@@ -97,7 +97,7 @@ class _WritebackMock:
     def __init__(self) -> None:
         self.mode = "apply"  # apply / http500 / invalid
         self.content = "[]"
-        self.requests: list[dict] = []
+        self.calls: list[dict] = []
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -105,9 +105,9 @@ class _WritebackMock:
                 length = int(self.headers.get("Content-Length", "0"))
                 raw = self.rfile.read(length)
                 try:
-                    owner.requests.append(json.loads(raw))
+                    owner.calls.append(json.loads(raw))
                 except ValueError:
-                    owner.requests.append({})
+                    owner.calls.append({})
 
                 if owner.mode == "http500":
                     payload = b'{"error":"mock writeback extraction failed"}'
@@ -335,9 +335,9 @@ def _audit_count(project_id: int, action: str, target_id: int | None = None) -> 
         session.close()
 
 
-def _mock_system_prompts(requests: list[dict]) -> list[str]:
+def _mock_system_prompts(calls: list[dict]) -> list[str]:
     prompts: list[str] = []
-    for request in requests:
+    for request in calls:
         messages = request.get("messages") or []
         system = next(
             (item.get("content", "") for item in messages if item.get("role") == "system"),
@@ -397,7 +397,7 @@ def test_ac_516_apply_conflict_then_confirm_e2e(api, make_user) -> None:
         assert count_label_mappings(ctx["analysis_id"]) == 0, "409 后不得写映射"
         assert _revision_counts(ctx["project_id"]).get("submitted", 0) == 0
         assert _audit_count(ctx["project_id"], "incremental.match.writeback") == 0
-        assert len(mock.requests) == 1, "首次 409 只调用模型抽取 1 次"
+        assert len(mock.calls) == 1, "首次 409 只调用模型抽取 1 次"
         print("[断言] AC-516：首次 confirm=false → 409 MATCH_WRITEBACK_CONFLICT，整批不写")
 
         # ---- ② confirm=true + confirm_fields 重提：追加 + 标签 + 新 revision + 双审计 ----
@@ -447,8 +447,8 @@ def test_ac_516_apply_conflict_then_confirm_e2e(api, make_user) -> None:
             == apply_audits_before + 1
         )
         assert _audit_count(ctx["project_id"], "incremental.match.writeback") == 1
-        assert len(mock.requests) == 2, "第二次 apply 再调用模型抽取 1 次"
-        prompts = _mock_system_prompts(mock.requests)
+        assert len(mock.calls) == 2, "第二次 apply 再调用模型抽取 1 次"
+        prompts = _mock_system_prompts(mock.calls)
         assert all(
             "constraints" in prompt and "function_desc" in prompt for prompt in prompts
         ), "回写抽取 Prompt 应带四字段白名单"
@@ -476,7 +476,7 @@ def test_ac_516_apply_extraction_failure_writes_nothing_e2e(api, make_user) -> N
         failed = api.ctx.post(_apply_url(ctx), data={"items": items}, headers=_headers(api))
         assert failed.status == 502, failed.text()
         assert failed.json()["code"] == "LLM_CALL_FAILED"
-        assert len(mock.requests) == 1, "调用失败不重试"
+        assert len(mock.calls) == 1, "调用失败不重试"
         function_after = _read_function(api, ctx)
         assert function_after["constraints"] is None
         assert int(function_after["version_no"]) == version_before
@@ -491,7 +491,7 @@ def test_ac_516_apply_extraction_failure_writes_nothing_e2e(api, make_user) -> N
         invalid_body = invalid.json()
         assert invalid_body["code"] == "LLM_OUTPUT_INVALID"
         assert "SECRET_RAW_RESPONSE" not in json.dumps(invalid_body, ensure_ascii=False)
-        assert len(mock.requests) == 2, "非法输出不重试"
+        assert len(mock.calls) == 2, "非法输出不重试"
         function_after_invalid = _read_function(api, ctx)
         assert function_after_invalid["constraints"] is None
         assert int(function_after_invalid["version_no"]) == version_before
