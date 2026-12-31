@@ -1402,7 +1402,7 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
                 该行的判定结论**作废**（不再出现在主表与累加视图）；
               </li>
               <li>
-                已固化的标签**失效**（原因：误判），历史记录仍可查。
+                已应用的标签**失效**（原因：误判），历史记录仍可查。
               </li>
             </ul>
             <p>
@@ -1539,7 +1539,7 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
                 匹配到的基线<strong>恢复为改判前的目标</strong>；
               </li>
               <li>
-                已固化的标签<strong>不受影响</strong>（不失效、不归档）——与【撤销】不同。
+                已应用的标签<strong>不受影响</strong>（不失效、不归档）——与【撤销】不同。
               </li>
             </ul>
           </div>
@@ -2143,7 +2143,7 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
               onChange={(event) => setOverrideNote(event.target.value)}
             />
             <Typography.Text type="secondary">
-              改判只改匹配结论的指向，不影响已固化标签；撤销改判可恢复原目标。
+              改判只改匹配结论的指向，不影响已应用的标签；撤销改判可恢复原目标。
             </Typography.Text>
           </Space>
         </div>

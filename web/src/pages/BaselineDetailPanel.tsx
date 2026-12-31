@@ -227,9 +227,25 @@ function commonItems(
   for (const meta of STRUCTURED_META) {
     const value = entity[meta.key]
     if (!value) continue
+    // 19 期 T313a（AC-528 / D8）：字段**有 provenance** → 标签旁标「已回写」；
+    // 无 provenance（推导 / 人工 / 存量）不标、不显示「未知来源」。
+    const writtenBack = Boolean(provenanceByField[meta.key])
     items.push({
       key: meta.key,
-      label: meta.label,
+      label: writtenBack ? (
+        <span style={{ whiteSpace: 'nowrap' }}>
+          {meta.label}
+          <Tag
+            color="success"
+            style={{ marginInlineEnd: 0, marginInlineStart: 4 }}
+            data-testid={`baseline-detail-written-back-${meta.key}`}
+          >
+            已回写
+          </Tag>
+        </span>
+      ) : (
+        meta.label
+      ),
       children: (
         <StructuredText
           value={value}

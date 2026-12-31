@@ -256,15 +256,18 @@ export default function MatchEntityTable({
             </Tag>
             <span data-testid={`match-entity-name-${row.id}`}>{value}</span>
             {/*
-              **行级【已固化】Tag**（15.6 期 T267 · AC-448）：
+              **行级【已应用】Tag**（15.6 期 T267 · AC-448；19 期 T313a · AC-528 / D8 改文案 + Tooltip）：
               命中口径是 `applied-labels` 里 `status === 'active'` 的
               `(target_type, target_id)`（spec §6.6）——**不是** `revoked` 标志。
               撤销后标签变 `cleared` → 集合里没有它 → Tag 自动消失。
+              **只改文案与 Tooltip，命中口径与进度条 X/Y 一律不动。**
             */}
             {reviewed ? (
-              <Tag color="success" data-testid={`match-entity-reviewed-${row.id}`}>
-                已固化
-              </Tag>
+              <Tooltip title="匹配结论已应用（标签生效）；字段内容是否回写见基线详情">
+                <Tag color="success" data-testid={`match-entity-reviewed-${row.id}`}>
+                  已应用
+                </Tag>
+              </Tooltip>
             ) : null}
           </Space>
         )

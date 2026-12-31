@@ -17,7 +17,7 @@
      `overridden / guard_handled / guard_note`（**原码留库**）。
 2. **撤销改判 + 文案区分**（`test_ac_502_override_revert_and_copy_distinct_ui`）：
    - 初始态**确未勾选**（`应用变更 (0)` 禁用）→ UI 改判后自动勾选（D11）→
-     【撤销改判】二次确认（含「已固化的标签不受影响」，与【撤销】的「误判 / 标签失效」
+     【撤销改判】二次确认（含「已应用的标签不受影响」，与【撤销】的「误判 / 标签失效」
      逐条区分）→ 确认 → 恢复原目标 + **恢复原未勾选态**（D11）；
    - API 回查 `overridden=false / guard_handled=false / matched_target_*` 还原；
    - 【撤销】既有行为回归：已固化行点【撤销】仍走「标签失效 + 行归档退出主表」。
@@ -598,7 +598,7 @@ def test_ac_502_override_revert_and_copy_distinct_ui(
     )
     expect(revert_body).to_be_visible()
     expect(revert_body).to_contain_text("恢复为改判前的目标")
-    expect(revert_body).to_contain_text("已固化的标签")
+    expect(revert_body).to_contain_text("已应用的标签")
     expect(revert_body).to_contain_text("不受影响")
     expect(revert_body).not_to_contain_text("误判")
     wide_admin_page.wait_for_timeout(500)
