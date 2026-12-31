@@ -107,7 +107,8 @@ _WRITEBACK_FIELD_MAX_LENGTH = 500
 # 回写抽取提示，Mock 默认响应 `[]` 合法表示「本次无可回写字段」。
 WRITEBACK_SYSTEM_PREFIX = "[MATCH_SEMANTIC] [MATCH_WRITEBACK]"
 
-WRITEBACK_REASON_OVERWRITE = "function_desc_overwrite"
+# 19 期 T307：四字段统一「保留原值 + 换行追加 + 逐行去重」——
+# 不再有「整段覆盖」语义，所以只剩这一个原因。
 WRITEBACK_REASON_CONFLICT = "append_conflict"
 
 # ------------------------------------------------------------ T306 语义校验
@@ -281,11 +282,9 @@ def find_writeback_field_mismatches(
     return blocked
 
 
-class MatchWritebackConfirmRequired(AppError):
-    """function_desc 覆盖需二次确认，未确认前整批不写（409）。"""
-
-    status_code = 409
-    code = "MATCH_WRITEBACK_CONFIRM_REQUIRED"
+# 19 期 T307：`MATCH_WRITEBACK_CONFIRM_REQUIRED` **退役**（不再抛出）——
+# 四字段都是「保留原值 + 追加」，没有「覆盖确认」这种语义，冲突一律走
+# `MATCH_WRITEBACK_CONFLICT`（确认后追加）。
 
 
 @dataclass(frozen=True)
@@ -296,10 +295,37 @@ class WritebackFieldPlan:
     incoming: str
     final: str | None = None
     reason: str | None = None
+    truncated: bool = False
 
 
-def _clip_writeback_value(value: str) -> str:
-    return value[:_WRITEBACK_FIELD_MAX_LENGTH]
+def _clip_keep_original(
+    existing_text: str, appended_lines: list[str]
+) -> tuple[str, bool]:
+    """500 截断**保原值优先**：原值逐字保留，只从追加部分尾部截。
+
+    返回 ``(final, truncated)``；``truncated=True`` 表示追加内容被截过
+    （字段名进 `writeback_truncated_fields`，AC-540）。
+
+    - 原值一条都不动（`existing_text` 逐字进结果，连换行都不重新排版）；
+    - 超限时只从 `appended_text` 的尾部切；
+    - 原值本身已占满 500 → 追加内容整段丢弃（原值仍逐字保留）。
+    """
+    appended_text = "\n".join(appended_lines)
+    if not appended_text:
+        return existing_text, False
+    if existing_text:
+        separator = "" if existing_text.endswith("\n") else "\n"
+        prefix = f"{existing_text}{separator}"
+    else:
+        prefix = ""
+    combined = f"{prefix}{appended_text}"
+    limit = _WRITEBACK_FIELD_MAX_LENGTH
+    if len(combined) <= limit:
+        return combined, False
+    budget = limit - len(prefix)
+    if budget <= 0:
+        return existing_text, True
+    return f"{prefix}{appended_text[:budget]}", True
 
 
 def normalize_writeback_lines(text: str | None) -> list[str]:
@@ -334,7 +360,12 @@ def plan_writeback_field(
     *,
     confirmed: bool,
 ) -> WritebackFieldPlan:
-    """单字段文本比较：空直写 / 相同去重 / 不同需 confirm。"""
+    """单字段文本比较：空直写 / 相同去重 / 不同需 confirm；确认后追加。
+
+    **四字段一视同仁**（19 期 T307 / D3）：`function_desc` 也走
+    「保留原值 + 换行追加 + 逐行去重」——原值永不丢（R46）；500 截断
+    保原值优先（`_clip_keep_original`）。
+    """
     existing_text = existing or ""
     existing_lines = normalize_writeback_lines(existing_text)
     incoming_lines = _ordered_unique(normalize_writeback_lines(incoming))
@@ -342,42 +373,28 @@ def plan_writeback_field(
     if not incoming_lines:
         return WritebackFieldPlan(field, "dedupe", existing_text, incoming)
     if not existing_lines:
+        final, truncated = _clip_keep_original("", incoming_lines)
         return WritebackFieldPlan(
-            field,
-            "write",
-            existing_text,
-            incoming,
-            final=_clip_writeback_value("\n".join(incoming_lines)),
+            field, "write", existing_text, incoming, final=final, truncated=truncated
         )
     if set(incoming_lines).issubset(set(existing_lines)):
         return WritebackFieldPlan(field, "dedupe", existing_text, incoming)
-
-    reason = (
-        WRITEBACK_REASON_OVERWRITE
-        if field == "function_desc"
-        else WRITEBACK_REASON_CONFLICT
-    )
     if not confirmed:
         return WritebackFieldPlan(
-            field, "confirm", existing_text, incoming, reason=reason
+            field,
+            "confirm",
+            existing_text,
+            incoming,
+            reason=WRITEBACK_REASON_CONFLICT,
         )
 
-    if field == "function_desc":
-        final = "\n".join(incoming_lines)
-    else:
-        seen = set(existing_lines)
-        appended = [line for line in incoming_lines if line not in seen]
-        if not appended:
-            return WritebackFieldPlan(field, "dedupe", existing_text, incoming)
-        base = existing_text.strip()
-        appended_text = "\n".join(appended)
-        final = f"{base}\n{appended_text}" if base else appended_text
+    seen = set(existing_lines)
+    appended = [line for line in incoming_lines if line not in seen]
+    if not appended:
+        return WritebackFieldPlan(field, "dedupe", existing_text, incoming)
+    final, truncated = _clip_keep_original(existing_text, appended)
     return WritebackFieldPlan(
-        field,
-        "write",
-        existing_text,
-        incoming,
-        final=_clip_writeback_value(final),
+        field, "write", existing_text, incoming, final=final, truncated=truncated
     )
 
 
@@ -390,13 +407,18 @@ def plan_writeback(
 ) -> tuple[
     dict[tuple[str, int], dict[str, str]],
     list[dict],
-    list[dict],
+    list[str],
 ]:
-    """把模型抽取结果与目标当前值比较，返回 (待写, 冲突, 待确认)。"""
+    """把模型抽取结果与目标当前值比较，返回 (待写, 冲突, 被截断字段名)。
+
+    T307 起**没有「待确认覆盖」这种冲突**：四字段一律「保留原值 + 追加」，
+    不同且未确认 → `conflicts`（409 `MATCH_WRITEBACK_CONFLICT`，确认后追加）。
+    被截断（超 500）的字段名进 `truncated_fields`（→ `writeback_truncated_fields`）。
+    """
     confirm_set = set(confirm_fields or [])
     planned: dict[tuple[str, int], dict[str, str]] = {}
     conflicts: list[dict] = []
-    needs_confirm: list[dict] = []
+    truncated_fields: list[str] = []
 
     for key, fields in extracted.items():
         target = targets.get(key)
@@ -415,18 +437,18 @@ def plan_writeback(
             )
             if decision.action == "write" and decision.final is not None:
                 planned.setdefault(key, {})[field_name] = decision.final
+                if decision.truncated and field_name not in truncated_fields:
+                    truncated_fields.append(field_name)
             elif decision.action == "confirm":
-                item = {
-                    "field": field_name,
-                    "existing": decision.existing,
-                    "incoming": decision.incoming,
-                    "reason": decision.reason,
-                }
-                if decision.reason == WRITEBACK_REASON_OVERWRITE:
-                    needs_confirm.append(item)
-                else:
-                    conflicts.append(item)
-    return planned, conflicts, needs_confirm
+                conflicts.append(
+                    {
+                        "field": field_name,
+                        "existing": decision.existing,
+                        "incoming": decision.incoming,
+                        "reason": decision.reason,
+                    }
+                )
+    return planned, conflicts, truncated_fields
 
 
 def extract_raw_context(context_text: str | None) -> str:
@@ -907,7 +929,6 @@ __all__ = [
     "WRITEBACK_SEMANTIC_RULES",
     "LabelableTarget",
     "MatchWritebackConflict",
-    "MatchWritebackConfirmRequired",
     "MatchWritebackFieldMismatch",
     "WriteResult",
     "clear_previous",

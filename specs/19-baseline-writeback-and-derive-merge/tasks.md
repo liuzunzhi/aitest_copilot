@@ -142,6 +142,16 @@
 | **实跑核对点** | AC-520/521/523 断言全绿；变异 M2（恢复整段替换 / 截头）→ 对应用例红后还原；确认分支不再出现 `CONFIRM_REQUIRED` |
 | **红线自检** | R46（原值逐字保留）· R42（≤1 次调用、整批语义）· R30（3 文件） |
 
+- **执行记录（2026-12-31 · ✅）**：
+  - **文件清单（3 文件，代码+测试 ≤5）**：`app/incremental/apply.py`（`plan_writeback_field` 删掉 `function_desc` 整段替换分支 → 四字段统一「保留原值 + 换行追加 + 逐行去重」；`WritebackFieldPlan` 增 `truncated: bool`；新增 `_clip_keep_original(existing_text, appended_lines)`（**原值逐字保留、只从追加尾部截到 500**；原值已占满 500 时追加整段丢弃、原值仍逐字保留）；`plan_writeback` 改为返回 `(待写, 冲突, 被截断字段名)`，`conflicts` 的 `reason` 统一 `append_conflict`；删除 `WRITEBACK_REASON_OVERWRITE` / `MatchWritebackConfirmRequired` 类（`__all__` 同步移除））；`app/incremental/service.py`（`plan_writeback` 3 元组解包；删掉 `MatchWritebackConfirmRequired` 抛错分支 → 冲突一律 `MatchWritebackConflict`；`MatchApplyOutcome` 增 `writeback_truncated_fields`（**内部字段**，API 暴露归 T310b）并在两处 return 传入）；`tests/incremental/test_match_apply_writeback.py`（新增 6 用例；2 条 T303a 既有用例按新口径改断言**不删用例**，见 §6.2 D-3；**T306 的 6 条用例一字未改**）。未改：`WRITEBACK_FIELDS` 白名单、语义校验（T306）、响应 schema / 路由 / 契约锚点、标签 / revision / 审计骨架。
+  - **命令与结果**：`pytest tests/incremental/test_match_apply_writeback.py` → **23 passed / 0 failed**（改动前 17：+6 新增用例）；相关回归 `pytest tests/incremental` → **1482 passed / 0 failed**（exit 0，较 T306 的 1476 +6）；`python scripts/check_frontend_contract.py` → **exit 0**（端点 21 / PAIRS 38 不变）。纯后端、未改前端与契约，无需 build / lint / e2e。
+  - **AC-520 逐条证据**：① 给定 `function_desc` = 「用户输入账号和密码完成登录。」、待写 = 「处理账号密码登录失败，返回剩余可尝试次数提示。」 → **首次 409 `MATCH_WRITEBACK_CONFLICT`**（detail `{"field":"function_desc","existing":原句,"incoming":新句,"reason":"append_conflict"}`），**不再是 `CONFIRM_REQUIRED` / `function_desc_overwrite`**；未确认零写入（字段不变、version_no 不变、无标签）；② `confirm=true` + `confirm_fields=["function_desc"]` → 字段值 == **原值 + `\n` + 新句**，原值逐字不变（`split("\n")[0] == 原句`），`version_no` +1，`writeback_written_fields == ["function_desc"]`，`writeback_truncated_fields == []`，`writeback_needs_confirm == []`；③ 归一化同值去重：`function_desc` 与存量相同（带前后空白/CRLF）→ 不写字段、`version_no` 不变、不建新 revision（复用既有 submitted）、无 `baseline.function.update` / `incremental.match.writeback` 审计。
+  - **AC-540 逐条证据**：① 原值 480 字 + 追加两行（`10 + 1 + 10 = 21` 字）→ 确认后 `final[:480] == 原值`（原值逐字保留、一个字符未动）、`len(final) == 500`、`final == 原值 + "\n" + 追加[:19]`（**只从追加尾部截**）、`outcome.writeback_truncated_fields == ["constraints"]`、`writeback_written_fields == ["constraints"]`；② 原值已占满 500 + 追加 6 字 → `final == 原值`（追加整段丢弃、原值逐字保留）、`writeback_truncated_fields == ["expected_results"]`；③ 未超限（四段 `api_info` 追加，见 AC-523）→ `writeback_truncated_fields == []`。
+  - **AC-523（后端段）逐条证据**：① 存量 `api_info` = 四段 A、待写 = 另一段四段 B（内容全不同）→ 409 `MATCH_WRITEBACK_CONFLICT`（detail `field=api_info` / `existing=A` / `incoming=B` / `reason=append_conflict`），零写入；② `confirm=true` + `confirm_fields=["api_info"]` → `api_info == A + "\n" + B`（**原四段逐字保留在前**，`split("\n")[:4] == A`）、`writeback_written_fields == ["api_info"]`；③ 全链路不出现 `MATCH_WRITEBACK_CONFIRM_REQUIRED`（`apply.py` 已无该错误类，模块内 `AppError` 子类码集合不含它）。
+  - **AC-521（回归）**：`api_info` 为空 + 合法四段 → 写入成功且四段各占一行（T306 用例 `test_ac_522_api_info_four_segment_block_passes` 仍绿，未改）。
+  - **变异 M2 被捕获**：**M2a** 恢复 `function_desc` 整段替换（`final = "\n".join(incoming_lines)`）→ **3 条用例红**（`test_ac_520_function_desc_keeps_original_and_appends`：`'新句' == '原句\n新句'` 不成立；两条 T303a 既有用例同步红）→ 还原；**M2b** 截断改为**截头**（`combined[-500:]`，丢弃原值头部）→ **2 条 AC-540 用例红**（原值首位被丢、`final[:480] != 原值`）→ 还原；还原后 **23 passed**。① 注：首版变异点写成 `combined[:500]`，与正确实现等价（本来就是「保留头部」）→ **假绿**（无效变异点），已按「变异点必须能真触发错误路径」改用 `combined[-500:]` 后捕获，见 §6.2 D-4。
+  - **红线自检**：R46（`function_desc` 不再整段替换；四字段一律「保留原值 + 追加」；500 截断保原值优先、原值逐字保留；`CONFIRM_REQUIRED` 已退役）✓；R42（≤1 次/apply、不重试、不按行循环；冲突整批不写 + 明确 409；模型调用次数不变）✓；R30（**3 文件**，代码+测试 ≤5）✓；R19 / R29（本任务零前端改动；后端错误码与 `detail.reason` 为中文整句，界面呈现归 T308）✓；R44（四字段「保留 + 追加」是代码侧**写入规则**，不替代模型语义判断；未新增语义主判）✓。
+
 ---
 
 ### T308 · 二次确认弹窗重做 + 两码分支 + `CONFIRM_REQUIRED` 退役（前端）
@@ -660,7 +670,7 @@ T325a → T325b ─────────────────────�
 | Task | 命令 | 数字 / 结论 | 截图 |
 |---|---|---|---|
 | T306 | `pytest tests/incremental/test_match_apply_writeback.py`（17 passed / 0 failed，改动前 11）+ `pytest tests/incremental`（1476 passed / 0 failed）+ `check_frontend_contract.py`（exit 0，端点 21 / PAIRS 38 不变）+ 变异 M1（2 条 AC-522 用例红 → 还原 17 passed） | 17 passed / 0 failed；1476 passed / 0 failed；契约 exit 0；M1 捕获 | — |
-| T307 | 待执行：`pytest tests/incremental/test_match_apply_writeback.py` | 待填 | — |
+| T307 | `pytest tests/incremental/test_match_apply_writeback.py`（23 passed / 0 failed，改动前 17）+ `pytest tests/incremental`（1482 passed / 0 failed）+ `check_frontend_contract.py`（exit 0，端点 21 / PAIRS 38 不变）+ 变异 M2（M2a 整段替换 → 3 条红；M2b 截头 → 2 条红；均还原后 23 passed） | 23 passed / 0 failed；1482 passed / 0 failed；契约 exit 0；M2a/M2b 均捕获 | — |
 | T308 | 待执行：契约 + build + lint + `run_e2e.py -k test_match_writeback_ui` | 待填 | `.screenshots/T308/` 待补 |
 | T309 | 待执行：`alembic heads` + `check_migrations.py --strict` + `pytest tests/migrations/test_0046_*` + 往返 | 待填 | — |
 | T310a | 待执行：`pytest tests/baselines/test_field_provenance.py tests/incremental/test_match_apply_writeback.py` | 待填 | — |
@@ -709,6 +719,9 @@ T325a → T325b ─────────────────────�
 | 1 | 待执行登记 | — | — | — |
 | D-1 | 既有 AC-516 用例 `test_ac_516_writeback_four_fields_only_changed_and_both_audits` 的 `api_info` **夹具数据**由 `"POST /api/auth/login"` 改为合法四段结构（`接口路径：/api/auth/login\n请求方式：POST\n请求数据：username、password\n返回数据：code、data`），对应断言同步；**用例不删、断言语义不变**（仍验「四字段只写变更字段 + 双审计并存 + version_no+1」） | T306 起 `api_info` 只收四段结构（spec D4/D5）：旧夹具是自由文本，按新契约会被 409 `MATCH_WRITEBACK_FIELD_MISMATCH` 拦下 → 该用例的**抽取数据**必须改成契约允许的形态（不是断言口径变更） | 直接处置（改测试数据不改用例断言，符合「不删用例」） | 2026-12-31 |
 | D-2 | 409 `MATCH_WRITEBACK_FIELD_MISMATCH` 的 `detail` 明细用 **`field` / `reason` / `text`** 三键（`reason` 是**中文整句**原因，不是机器码） | spec §5.1 / §5.2.1 只写了「字段 / 原因 / 原句」三要素，未规定键名与编码；R19 要求机器码不上界面 → 原因直接用中文整句，前端 T308 单列说明块无需再维护一张码表 | 直接处置（后端契约口径，T308 按此消费） | 2026-12-31 |
+| D-3 | 两条 T303a 既有用例按 T307 新口径**改断言不删用例**：`test_ac_516_function_desc_different_needs_confirm_then_overwrites`（`CONFIRM_REQUIRED` → `MATCH_WRITEBACK_CONFLICT`、`reason: function_desc_overwrite` → `append_conflict`、确认后「新描述」→「旧描述\n新描述」）；`test_ac_516_first_confirm_false_blocks_whole_batch`（同上，确认后「旧功能点描述\n新功能点描述」）。**T306 新增的 6 条用例一字未改** | D3 拍板「`function_desc` 保留原值 + 追加」+ §3.2「`CONFIRM_REQUIRED` 退役」：旧断言正是被本期推翻的「覆盖确认」语义，不改必红 | 直接处置（改断言不删用例，用例函数名保留） | 2026-12-31 |
+| D-4 | ① `plan_writeback` 返回值由 3 元组 `(待写, 冲突, 待确认)` 改为 **`(待写, 冲突, 被截断字段名)`**——`needs_confirm` 不再产生（`MatchApplyOutcome.writeback_needs_confirm` 保留恒空，**响应 schema 未动**，清理由 T308/T310b）；② 原值已占满 500 时：追加整段丢弃、**原值逐字保留**（`final == 原值`），字段名仍进 `writeback_truncated_fields`（`_apply_function_fields` 判定「内容未变」故不 bump `version_no`、不写审计）；③ 截断按**字符**（Python `len`，与 MySQL `VARCHAR(500)` 字符口径一致）从追加尾部切，不在行边界回退 | ① 任务卡要求「`truncated_fields` 收集」；② R46「原值逐字保留优先」+ AC-540「回报被截断字段」；③ 与原 `_clip_writeback_value` 的字符切片口径一致、结果长度确定（== 500） | 直接处置（① `plan_writeback` 唯一调用方 `service.py` 同任务内同步；T310b 再暴露 API） | 2026-12-31 |
+| D-5 | 变异 M2b 首版写成 `combined[:500]`（等价于「保留头部」→ **假绿**），改用 `combined[-500:]`（真截头）后 2 条 AC-540 用例红 | 变异点必须是「语义差异」且能「真触发错误路径」（验证约定 §3.7 铁律九 / 铁律十） | 直接处置（已改用真变异点并记录） | 2026-12-31 |
 
 ### 6.3 执行前已拍板的决策点（D1 ~ D15）
 

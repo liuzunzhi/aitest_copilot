@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from app.baselines import service as baseline_service
 from app.common.errors import (
+    AppError,
     DuplicateLabel,
     GuestNotAllowed,
     InvalidImpactReview,
@@ -388,7 +389,13 @@ def test_ac_516_normalized_same_dedupes_and_reuses_revision(db: Session):
 
 
 def test_ac_516_function_desc_different_needs_confirm_then_overwrites(db: Session):
-    """function_desc 现有内容不同 → 409 整批不写；confirm=true 覆盖。"""
+    """function_desc 现有内容不同 → 409 整批不写；confirm=true 追加（原值保留）。
+
+    **T307 起语义更新**（AC-520 / D3）：`function_desc` 不再整段覆盖 ——
+    409 码由 `MATCH_WRITEBACK_CONFIRM_REQUIRED` 改为
+    `MATCH_WRITEBACK_CONFLICT`（`reason=append_conflict`），确认后
+    「保留原值 + 换行追加」；用例保留、仅按新口径改断言（§6.2 D-3）。
+    """
     chain, analysis, function, _ = _setup(db, point=False)
     function.function_desc = "旧描述"
     db.flush()
@@ -414,17 +421,17 @@ def test_ac_516_function_desc_different_needs_confirm_then_overwrites(db: Sessio
             }
         ]
     )
-    with pytest.raises(apply_engine.MatchWritebackConfirmRequired) as excinfo:
+    with pytest.raises(apply_engine.MatchWritebackConflict) as excinfo:
         _run(db, chain, analysis, items, provider)
 
     exc = excinfo.value
-    assert exc.code == "MATCH_WRITEBACK_CONFIRM_REQUIRED"
+    assert exc.code == "MATCH_WRITEBACK_CONFLICT"
     assert exc.extra["detail"] == [
         {
             "field": "function_desc",
             "existing": "旧描述",
             "incoming": "新描述",
-            "reason": "function_desc_overwrite",
+            "reason": "append_conflict",
         }
     ]
     assert len(provider.calls) == 1
@@ -456,7 +463,8 @@ def test_ac_516_function_desc_different_needs_confirm_then_overwrites(db: Sessio
         db, chain, analysis, items, confirm_provider, confirm=True
     )
     db.refresh(function)
-    assert function.function_desc == "新描述"
+    # 保留原值 + 换行追加（不再整段覆盖）
+    assert function.function_desc == "旧描述\n新描述"
     assert function.version_no == 2
     assert outcome.writeback_written_fields == ["function_desc"]
     assert len(_audits(db, "incremental.match.writeback")) == 1
@@ -582,7 +590,7 @@ def test_ac_516_first_confirm_false_blocks_whole_batch(db: Session):
         },
     ]
 
-    with pytest.raises(apply_engine.MatchWritebackConfirmRequired):
+    with pytest.raises(apply_engine.MatchWritebackConflict):
         _run(db, chain, analysis, items, _provider(payload))
 
     db.refresh(function)
@@ -598,7 +606,8 @@ def test_ac_516_first_confirm_false_blocks_whole_batch(db: Session):
     db.refresh(function)
     db.refresh(point)
     assert function.constraints == "功能约束"
-    assert point.function_desc == "新功能点描述"
+    # T307：function_desc 也是「保留原值 + 追加」（不再整段覆盖）
+    assert point.function_desc == "旧功能点描述\n新功能点描述"
     assert outcome.reviewed_count == 2
     assert outcome.writeback_written_fields == ["constraints", "function_desc"]
 
@@ -1167,3 +1176,283 @@ def test_t306_is_api_info_block_tolerates_order_and_punctuation(db: Session):
     assert judge(f"{VALID_API_INFO}\n补充一句说明") is False
     # 空值 → 判否
     assert judge("接口路径：\n请求方式：POST\n请求数据：a\n返回数据：b") is False
+
+
+# ---------------------------------------------------------------- T307 保留 + 追加 / 截断
+#
+# D3 / spec §3.2：四字段统一「保留原值 + 换行追加 + 逐行去重」；
+# `function_desc` 不再整段替换（AC-520）；
+# 500 截断**保原值优先**（原值逐字保留、追加从尾部截）+ `writeback_truncated_fields`
+# （AC-540）；`api_info` 合法四段追加（AC-523）；`CONFIRM_REQUIRED` 退役。
+
+AC_520_ORIGINAL = "用户输入账号和密码完成登录。"
+AC_520_INCOMING = "处理账号密码登录失败，返回剩余可尝试次数提示。"
+
+# AC-523：另一段四段结构（内容与既有四段全不同）
+API_INFO_B = (
+    "接口路径：/api/auth/login/v2\n"
+    "请求方式：PUT\n"
+    "请求数据：username、password、captcha\n"
+    "返回数据：code、data、token"
+)
+
+
+def _payload(*, field_name: str, value: str, target_id: int) -> list[dict]:
+    return [
+        {
+            "target_type": "function",
+            "target_id": target_id,
+            "fields": {field_name: value},
+        }
+    ]
+
+
+def test_ac_520_function_desc_keeps_original_and_appends(db: Session):
+    """AC-520：原值仍在且逐字不变；确认走 CONFLICT 追加确认（无覆盖语义）。"""
+    chain, analysis, function, _ = _setup(db, point=False)
+    function.function_desc = AC_520_ORIGINAL
+    db.flush()
+    _seed_match(
+        db,
+        chain,
+        analysis,
+        target_type="function",
+        target_id=function.id,
+        entity_name="登录失败",
+    )
+    items = [_item("function", function.id)]
+    payload = _payload(
+        field_name="function_desc",
+        value=AC_520_INCOMING,
+        target_id=function.id,
+    )
+
+    with pytest.raises(apply_engine.MatchWritebackConflict) as excinfo:
+        _run(db, chain, analysis, items, _provider(payload))
+
+    exc = excinfo.value
+    assert exc.code == "MATCH_WRITEBACK_CONFLICT"
+    detail = exc.extra["detail"]
+    assert detail == [
+        {
+            "field": "function_desc",
+            "existing": AC_520_ORIGINAL,
+            "incoming": AC_520_INCOMING,
+            "reason": "append_conflict",
+        }
+    ]
+    db.refresh(function)
+    assert function.function_desc == AC_520_ORIGINAL
+    assert function.version_no == 1
+    assert _count(db, BaselineLabel) == 0
+
+    outcome = _run(
+        db,
+        chain,
+        analysis,
+        items,
+        _provider(payload),
+        confirm=True,
+        confirm_fields=["function_desc"],
+    )
+    db.refresh(function)
+    # 字段值 = 原值 + 新句（换行分隔）；原值逐字不变
+    assert function.function_desc == f"{AC_520_ORIGINAL}\n{AC_520_INCOMING}"
+    assert function.function_desc.split("\n")[0] == AC_520_ORIGINAL
+    assert function.version_no == 2
+    assert outcome.writeback_written_fields == ["function_desc"]
+    assert outcome.writeback_truncated_fields == []
+    assert outcome.writeback_needs_confirm == []
+
+
+def test_ac_520_function_desc_same_value_dedupes(db: Session):
+    """`function_desc` 归一化后相同 → 去重（不写字段、不建 revision、无审计）。"""
+    chain, analysis, function, _ = _setup(db, point=False)
+    function.function_desc = AC_520_ORIGINAL
+    db.flush()
+    _seed_match(
+        db,
+        chain,
+        analysis,
+        target_type="function",
+        target_id=function.id,
+        entity_name="登录失败",
+    )
+    existing = H.make_revision(
+        db, chain["project"], status="submitted", version_no=None
+    )
+    payload = _payload(
+        field_name="function_desc",
+        value=f"  {AC_520_ORIGINAL} \r\n\r\n",
+        target_id=function.id,
+    )
+
+    outcome = _run(
+        db,
+        chain,
+        analysis,
+        [_item("function", function.id)],
+        _provider(payload),
+    )
+
+    db.refresh(function)
+    assert function.function_desc == AC_520_ORIGINAL
+    assert function.version_no == 1
+    assert outcome.writeback_written_fields == []
+    assert outcome.writeback_truncated_fields == []
+    assert outcome.revision_id == existing.id
+    assert _audits(db, "baseline.function.update") == []
+    assert _audits(db, "incremental.match.writeback") == []
+
+
+def test_ac_540_truncation_keeps_original_and_clips_appended_tail(db: Session):
+    """AC-540：原值逐字保留优先、只从追加尾部截到 500；字段名进 truncated_fields。"""
+    chain, analysis, function, _ = _setup(db, point=False)
+    original = "甲" * 480
+    function.constraints = original
+    db.flush()
+    _seed_match(
+        db,
+        chain,
+        analysis,
+        target_type="function",
+        target_id=function.id,
+        entity_name="登录失败",
+    )
+    items = [_item("function", function.id)]
+    appended_text = f"{'乙' * 10}\n{'丙' * 10}"
+    payload = _payload(
+        field_name="constraints",
+        value=appended_text,
+        target_id=function.id,
+    )
+
+    with pytest.raises(apply_engine.MatchWritebackConflict):
+        _run(db, chain, analysis, items, _provider(payload))
+
+    outcome = _run(
+        db,
+        chain,
+        analysis,
+        items,
+        _provider(payload),
+        confirm=True,
+        confirm_fields=["constraints"],
+    )
+
+    db.refresh(function)
+    final = function.constraints
+    # 原值 480 字逐字保留（一个字符都没动）
+    assert final[:480] == original
+    # 追加部分从尾部截到 500：480 + 1（换行）+ 19 = 500
+    assert len(final) == apply_engine._WRITEBACK_FIELD_MAX_LENGTH == 500
+    assert final == f"{original}\n{appended_text[:19]}"
+    assert final != f"{original}\n{appended_text}"
+    assert outcome.writeback_written_fields == ["constraints"]
+    assert outcome.writeback_truncated_fields == ["constraints"]
+
+
+def test_ac_540_original_full_keeps_original_and_reports_truncated(db: Session):
+    """原值已占满 500 → 追加整段丢弃、原值逐字保留、仍回报被截断字段名。"""
+    chain, analysis, function, _ = _setup(db, point=False)
+    original = "丁" * 500
+    function.expected_results = original
+    db.flush()
+    _seed_match(
+        db,
+        chain,
+        analysis,
+        target_type="function",
+        target_id=function.id,
+        entity_name="登录失败",
+    )
+    items = [_item("function", function.id)]
+    payload = _payload(
+        field_name="expected_results",
+        value="新增预期结果",
+        target_id=function.id,
+    )
+
+    outcome = _run(
+        db,
+        chain,
+        analysis,
+        items,
+        _provider(payload),
+        confirm=True,
+        confirm_fields=["expected_results"],
+    )
+
+    db.refresh(function)
+    assert function.expected_results == original
+    assert outcome.writeback_truncated_fields == ["expected_results"]
+
+
+def test_ac_523_api_info_four_segment_appends_after_confirm(db: Session):
+    """AC-523：存量四段 vs 新四段不同 → 409 CONFLICT；确认后追加、原四段保留。"""
+    chain, analysis, function, _ = _setup(db, point=False)
+    function.api_info = VALID_API_INFO
+    db.flush()
+    _seed_match(
+        db,
+        chain,
+        analysis,
+        target_type="function",
+        target_id=function.id,
+        entity_name="登录失败",
+    )
+    items = [_item("function", function.id)]
+    payload = _payload(
+        field_name="api_info", value=API_INFO_B, target_id=function.id
+    )
+
+    with pytest.raises(apply_engine.MatchWritebackConflict) as excinfo:
+        _run(db, chain, analysis, items, _provider(payload))
+
+    exc = excinfo.value
+    assert exc.code == "MATCH_WRITEBACK_CONFLICT"
+    assert exc.extra["detail"] == [
+        {
+            "field": "api_info",
+            "existing": VALID_API_INFO,
+            "incoming": API_INFO_B,
+            "reason": "append_conflict",
+        }
+    ]
+    db.refresh(function)
+    assert function.api_info == VALID_API_INFO
+    assert function.version_no == 1
+    assert _count(db, BaselineLabel) == 0
+
+    outcome = _run(
+        db,
+        chain,
+        analysis,
+        items,
+        _provider(payload),
+        confirm=True,
+        confirm_fields=["api_info"],
+    )
+
+    db.refresh(function)
+    assert function.api_info == f"{VALID_API_INFO}\n{API_INFO_B}"
+    # 原四段逐字保留在前
+    assert function.api_info.split("\n")[:4] == VALID_API_INFO.split("\n")
+    assert outcome.writeback_written_fields == ["api_info"]
+    assert outcome.writeback_truncated_fields == []
+    assert outcome.writeback_needs_confirm == []
+
+
+def test_t307_confirm_required_retired(db: Session):
+    """`MATCH_WRITEBACK_CONFIRM_REQUIRED` 退役：错误类已删、模块内无该码。"""
+    assert not hasattr(apply_engine, "MatchWritebackConfirmRequired")
+    codes = {
+        value.code
+        for value in vars(apply_engine).values()
+        if isinstance(value, type)
+        and issubclass(value, AppError)
+        and value is not AppError
+    }
+    assert "MATCH_WRITEBACK_CONFIRM_REQUIRED" not in codes
+    assert "MATCH_WRITEBACK_CONFLICT" in codes
+    assert "MATCH_WRITEBACK_FIELD_MISMATCH" in codes

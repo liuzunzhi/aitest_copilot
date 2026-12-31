@@ -3178,6 +3178,9 @@ class MatchApplyOutcome:
 
     保留 `reviewed_count` / `skipped_missing` 与 `__iter__`，兼容既有
     二元组解包；T303c 契约层直接消费 4 个 `writeback_*` 顶层字段。
+
+    T307：新增 `writeback_truncated_fields`（被 500 截断的字段名）。
+    **内部字段**——API 暴露在 T310b，本任务不动响应 schema。
     """
 
     reviewed_count: int = 0
@@ -3186,6 +3189,7 @@ class MatchApplyOutcome:
     writeback_conflicts: list[dict] = field(default_factory=list)
     writeback_needs_confirm: list[dict] = field(default_factory=list)
     writeback_model_call_count: int = 0
+    writeback_truncated_fields: list[str] = field(default_factory=list)
     revision_id: int | None = None
 
     def __iter__(self):
@@ -3212,7 +3216,8 @@ def apply_match_results(
     T303a 新增：传入 `provider` 时对有效目标做**1 次聚合抽取**（B1=C），
     只写四字段白名单 `constraints/expected_results/function_desc/api_info`；
     归一化比较相同去重、不同 409 整批不写；`confirm=true` 后
-    `function_desc` 覆盖、其余三字段换行追加（逐行去重）；有实际回写时用
+    **四字段统一「保留原值 + 换行追加 + 逐行去重」**（T307 起 `function_desc`
+    不再整段覆盖，500 截断保原值优先）；有实际回写时用
     `force_new=True` 新建 submitted revision，回写 + 标签 + 新 revision
     同一事务，双审计并存（`baseline.*.update` + `incremental.match.writeback`）。
 
@@ -3316,20 +3321,17 @@ def apply_match_results(
             "回写字段语义校验不通过，请检查抽取结果", detail=mismatches
         )
 
-    planned, conflicts, needs_confirm = apply_engine.plan_writeback(
+    planned, conflicts, truncated_fields = apply_engine.plan_writeback(
         targets,
         extracted,
         confirm=confirm,
         confirm_fields=confirm_fields,
     )
-    if conflicts or needs_confirm:
-        blocked = conflicts + needs_confirm
-        if conflicts:
-            raise apply_engine.MatchWritebackConflict(
-                "回写内容与现有内容不同，请确认后重试", detail=blocked
-            )
-        raise apply_engine.MatchWritebackConfirmRequired(
-            "回写将覆盖现有内容，请确认后重试", detail=blocked
+    # T307：`MATCH_WRITEBACK_CONFIRM_REQUIRED` 退役——四字段统一「保留原值 +
+    # 追加」，没有「覆盖确认」语义，冲突一律走 `MATCH_WRITEBACK_CONFLICT`。
+    if conflicts:
+        raise apply_engine.MatchWritebackConflict(
+            "回写内容与现有内容不同，请确认后重试", detail=conflicts
         )
 
     if not planned:
@@ -3352,6 +3354,7 @@ def apply_match_results(
             reviewed_count=reviewed,
             skipped_missing=skipped,
             writeback_model_call_count=model_call_count,
+            writeback_truncated_fields=truncated_fields,
             revision_id=revision.id,
         )
 
@@ -3456,6 +3459,7 @@ def apply_match_results(
         skipped_missing=skipped,
         writeback_written_fields=written_fields,
         writeback_model_call_count=model_call_count,
+        writeback_truncated_fields=truncated_fields,
         revision_id=revision.id,
     )
 
