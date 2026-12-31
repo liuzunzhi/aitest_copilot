@@ -19,18 +19,29 @@
 
 import { Descriptions, Empty, Space, Tag, Typography } from 'antd'
 import type { DescriptionsItemType } from 'antd/es/descriptions'
+import { useEffect, useMemo, useState } from 'react'
+import { useParams } from 'react-router-dom'
+import { fetchFieldProvenance, listDocuments } from '../api'
 import type {
   BaselineFeaturePoint,
   BaselineFunction,
   BaselineModule,
+  FieldProvenance,
   LabelType,
 } from '../api'
 import { LABEL_TYPE_META } from './baselineMeta'
 import { formatSnapshotVersion } from './baselineShared'
 import StructuredPointList from './StructuredPointList'
+import type { ProvenanceLineAnnotation } from './StructuredPointList'
 import BaselineSourceTraceButton from './BaselineSourceTraceButton'
 import { pickSourceTrace } from './baselineSourceTrace'
 import type { SourceTraceFields } from './baselineSourceTrace'
+
+/** 按字段分组的行级来源标注（键 = 行文本，值 = 来源）。 */
+type ProvenanceByField = Record<
+  string,
+  Record<string, ProvenanceLineAnnotation>
+>
 
 /** 被选中的树节点。
  *
@@ -121,13 +132,27 @@ function StructuredText({
   value,
   testId,
   slug,
+  field,
+  annotations,
 }: {
   value: string
   testId: string
   /** 字段短名，用于拼分点容器的 testid。 */
   slug: string
+  /** 后端字段名（`field_name`），用于拼 provenance testid。 */
+  field: string
+  /** 19 期 T311：该字段的行级来源标注；无 provenance 时为 undefined。 */
+  annotations?: Record<string, ProvenanceLineAnnotation>
 }) {
-  return <StructuredPointList value={value} testId={testId} slug={slug} />
+  return (
+    <StructuredPointList
+      value={value}
+      testId={testId}
+      slug={slug}
+      field={field}
+      annotations={annotations}
+    />
+  )
 }
 
 /** 结构化字段的 label 与 testid 后缀。
@@ -196,6 +221,7 @@ interface CommonDetailFields {
 function commonItems(
   entity: CommonDetailFields,
   revisionVersionNo: number | null | undefined,
+  provenanceByField: ProvenanceByField,
 ): DescriptionsItemType[] {
   const items: DescriptionsItemType[] = []
   for (const meta of STRUCTURED_META) {
@@ -204,7 +230,15 @@ function commonItems(
     items.push({
       key: meta.key,
       label: meta.label,
-      children: <StructuredText value={value} testId={meta.testId} slug={meta.slug} />,
+      children: (
+        <StructuredText
+          value={value}
+          testId={meta.testId}
+          slug={meta.slug}
+          field={meta.key}
+          annotations={provenanceByField[meta.key]}
+        />
+      ),
     })
   }
   // 补充说明（整行）：奇偶补齐，避免 antd Descriptions 的 span 行错位告警
@@ -271,8 +305,9 @@ function LabelTags({ types }: { types: LabelType[] }) {
 function moduleItems(
   module: BaselineModule,
   revisionVersionNo: number | null | undefined,
+  provenanceByField: ProvenanceByField,
 ): DescriptionsItemType[] {
-  const items = commonItems(module, revisionVersionNo)
+  const items = commonItems(module, revisionVersionNo, provenanceByField)
   items.push(
     { key: 'count', label: '功能数', children: module.function_count },
     { key: 'sort', label: '排序', children: module.sort_order },
@@ -334,8 +369,9 @@ function functionItems(
   documentNames: Record<number, string>,
   movedFromName: string | undefined,
   revisionVersionNo: number | null | undefined,
+  provenanceByField: ProvenanceByField,
 ): DescriptionsItemType[] {
-  const items = commonItems(fn, revisionVersionNo)
+  const items = commonItems(fn, revisionVersionNo, provenanceByField)
   items.push({ key: 'module', label: '所属模块', children: fn.module_name })
   if (movedFromName) {
     items.push({ key: 'moved', label: '来自模块', children: movedFromName })
@@ -349,8 +385,9 @@ function pointItems(
   point: BaselineFeaturePoint,
   functionName: string | undefined,
   revisionVersionNo: number | null | undefined,
+  provenanceByField: ProvenanceByField,
 ): DescriptionsItemType[] {
-  const items = commonItems(point, revisionVersionNo)
+  const items = commonItems(point, revisionVersionNo, provenanceByField)
   items.push({ key: 'function', label: '所属功能', children: functionName ?? '—' })
   return items
 }
@@ -360,6 +397,110 @@ export default function BaselineDetailPanel({
   documentNames,
   revisionVersionNo,
 }: Props) {
+  // ---- 19 期 T311 · 字段级来源（AC-525）----
+  // 选中 function / feature_point 时查 `field-provenance`（模块层没有 provenance）。
+  // `projectId` 取自路由 `/projects/:id`（本面板只在该路由下渲染，不改 props 契约）。
+  const routeParams = useParams()
+  const projectId = Number(routeParams.id)
+  const targetType: 'function' | 'feature_point' | null =
+    selected === null || selected.kind === 'module'
+      ? null
+      : selected.kind === 'function'
+        ? 'function'
+        : 'feature_point'
+  const targetId =
+    selected === null || selected.kind === 'module'
+      ? null
+      : selected.kind === 'function'
+        ? selected.fn.id
+        : selected.point.id
+  const targetKey =
+    targetType !== null && targetId !== null
+      ? `${targetType}:${targetId}`
+      : null
+  /** 已取回的 provenance —— 按目标键存，切换实体时旧数据不会闪到新实体上。 */
+  const [provenanceState, setProvenanceState] = useState<{
+    key: string
+    rows: FieldProvenance[]
+  } | null>(null)
+
+  useEffect(() => {
+    if (!projectId || targetType === null || targetId === null) return
+    let cancelled = false
+    const key = `${targetType}:${targetId}`
+    fetchFieldProvenance(projectId, targetType, targetId)
+      .then((rows) => {
+        if (!cancelled) setProvenanceState({ key, rows })
+      })
+      .catch(() => {
+        // 读失败不阻断详情展示：按「无 provenance」处理（不显示来源标）
+        if (!cancelled) setProvenanceState({ key, rows: [] })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [projectId, targetType, targetId])
+
+  /**
+   * 回写 provenance 的文档 id → 文档名（本地补查）。
+   *
+   * 父组件的 `documentNames` 只在「存在文档推导来源」时才拉
+   * （手工建的功能 + 回写 provenance 的组合下它是空的）——
+   * 这里按 provenance 里实际出现的 `source_document_id` 补查一次，
+   * 查不到就不显示文档名（**不显示裸 id、不显示「未知文档」**）。
+   */
+  const [provenanceDocNames, setProvenanceDocNames] = useState<
+    Record<number, string>
+  >({})
+
+  useEffect(() => {
+    if (provenanceState === null || !projectId) return
+    const missing = provenanceState.rows.some(
+      (row) =>
+        row.source_document_id !== null &&
+        documentNames[row.source_document_id] === undefined,
+    )
+    if (!missing) return
+    let cancelled = false
+    listDocuments(projectId)
+      .then((docs) => {
+        if (cancelled) return
+        const resolved: Record<number, string> = {}
+        for (const doc of docs) resolved[doc.id] = doc.name
+        setProvenanceDocNames(resolved)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [provenanceState, documentNames, projectId])
+
+  const provenanceByField = useMemo<ProvenanceByField>(() => {
+    const out: ProvenanceByField = {}
+    if (provenanceState === null || provenanceState.key !== targetKey) return out
+    const docNames = { ...documentNames, ...provenanceDocNames }
+    for (const row of provenanceState.rows) {
+      // 19 期只写回写来源；推导 / 人工不写行级 provenance（沿用实体级来源气泡）
+      if (row.source_type !== 'incremental_writeback') continue
+      const lines = String(row.content_fragment ?? '')
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0)
+      if (!lines.length) continue
+      const annotation: ProvenanceLineAnnotation = {
+        documentName:
+          row.source_document_id !== null
+            ? (docNames[row.source_document_id] ?? null)
+            : null,
+        analysisId: row.source_analysis_id,
+        writtenAt: row.written_at,
+      }
+      const bucket = (out[row.field_name] ??= {})
+      for (const line of lines) bucket[line] = annotation
+    }
+    return out
+  }, [provenanceState, targetKey, documentNames, provenanceDocNames])
+
   if (!selected) {
     return (
       <div data-testid="baseline-detail-panel">
@@ -378,7 +519,7 @@ export default function BaselineDetailPanel({
   let traceFields: SourceTraceFields
   if (selected.kind === 'module') {
     title = selected.module.name
-    items = moduleItems(selected.module, revisionVersionNo)
+    items = moduleItems(selected.module, revisionVersionNo, provenanceByField)
     traceFields = pickSourceTrace(selected.module)
   } else if (selected.kind === 'function') {
     title = selected.fn.name
@@ -387,11 +528,17 @@ export default function BaselineDetailPanel({
       documentNames,
       selected.movedFromName,
       revisionVersionNo,
+      provenanceByField,
     )
     traceFields = pickSourceTrace(selected.fn)
   } else {
     title = selected.point.name
-    items = pointItems(selected.point, selected.functionName, revisionVersionNo)
+    items = pointItems(
+      selected.point,
+      selected.functionName,
+      revisionVersionNo,
+      provenanceByField,
+    )
     traceFields = pickSourceTrace(selected.point)
   }
 
