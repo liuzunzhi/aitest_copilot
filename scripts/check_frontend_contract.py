@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # ---- 期望数量锚点（§3.7 铁律二）----
 # 解析数少于这个值说明解析器瞎了，而不是「恰好都对」。
 # **本期新增端点 / 类型时必须同步改这两个常量。**
-EXPECTED_ENDPOINTS = 21  # 13 期 T197~T199：impact / review / changed-entities
+EXPECTED_ENDPOINTS = 22  # 13 期 T197~T199：impact / review / changed-entities
 #                        / new-drafts / patch / adopt / skip / settle
 #                        + 14 期 T227 补引用边：PATCH links/{id}、GET links/{id}/history
 #                        + 15 期 T243 补新链路 5 个：scope-run / scope-progress
@@ -40,7 +40,11 @@ EXPECTED_ENDPOINTS = 21  # 13 期 T197~T199：impact / review / changed-entities
 #                        + 17 期 T291 补【人工改判】：POST match-results/{id}/override
 #                        （【撤销改判】是同路径的 DELETE——`frontend_calls` 只抓
 #                        `client.get/post/patch`，DELETE 不计入本常量，仍是「同一资源」）
-EXPECTED_PAIRS = 38  # + **18 期 T303c 补 1 对**：ImpactReviewOut ↔ ImpactReviewResult 的 4 个
+#                        + **19 期 T310b 补 1 个**：GET /projects/{id}/baselines/field-provenance
+#                        （字段级来源读端点；`is_tracked_endpoint` 已纳管，21 → 22）
+EXPECTED_PAIRS = 39  # + **19 期 T310b 补 1 对**：FieldProvenanceOut ↔ FieldProvenance（9 键）
+#                      （PAIRS 38→39；端点 21→22 见 EXPECTED_ENDPOINTS）
+#                      + **18 期 T303c 补 1 对**：ImpactReviewOut ↔ ImpactReviewResult 的 4 个
 #                      `writeback_*` 顶层扁平字段（PAIRS 37→38；端点仍 21）
 #                      + **17 期 T285b 补 4 对基线实体**：ModuleOut ↔ BaselineModule /
 #                      FunctionOut ↔ BaselineFunction / FeaturePointOut ↔ BaselineFeaturePoint /
@@ -167,6 +171,10 @@ PAIRS = [
         "writeback_conflicts",
         "writeback_needs_confirm",
         "writeback_model_call_count",
+        # 19 期 T310b：apply 响应再追加 3 个具名字段（spec §5.1 ⑧）
+        "writeback_provenance_count",
+        "writeback_source_analysis_id",
+        "writeback_truncated_fields",
     ),
     (
         "ImpactSettleOut",
@@ -472,6 +480,25 @@ PAIRS = [
         "writeback_conflicts",
         "writeback_needs_confirm",
         "writeback_model_call_count",
+        # 19 期 T310b：apply 响应再追加 3 个具名字段（本对锚点同步补 3 键）
+        "writeback_provenance_count",
+        "writeback_source_analysis_id",
+        "writeback_truncated_fields",
+    ),
+    # 19 期 T310b：字段级来源读端点（`GET /projects/{id}/baselines/field-provenance`）。
+    # 9 键逐字相等（PAIRS 38 → 39）；删任一键（前端 TS 写错名）立刻报红。
+    (
+        "FieldProvenanceOut",
+        "FieldProvenance",
+        "target_type",
+        "target_id",
+        "field_name",
+        "content_fragment",
+        "source_type",
+        "source_document_id",
+        "source_document_version_id",
+        "source_analysis_id",
+        "written_at",
     ),
 ]
 
@@ -700,6 +727,12 @@ _MATCH_PROJECT_PATH = re.compile(
     r"^/api/projects/\{X\}/incremental/"
     r"(match-batches|match-aggregate|match-analyzed-chapters)$"
 )
+# 19 期 T310b：字段级来源读端点——挂在 `/baselines/` 下（**不是 incremental**）。
+# 基线其它端点不在契约核对范围，**只收这一个**；不纳管 → 前后端双双漏收 →
+# 集合比对「一致」但一个都没查（假绿）。
+_FIELD_PROVENANCE_PATH = re.compile(
+    r"^/api/projects/\{X\}/baselines/field-provenance$"
+)
 
 
 def is_tracked_endpoint(method: str, path: str) -> bool:
@@ -718,6 +751,9 @@ def is_tracked_endpoint(method: str, path: str) -> bool:
         return True
     # 15.5 期 T248/T249/T251：批次 / 累加 / 已分析章节（**项目级**，不在 analyses 下）
     if _MATCH_PROJECT_PATH.match(normalized):
+        return True
+    # 19 期 T310b：字段级来源读端点（**挂在 /baselines/ 下，不在 incremental 下**）
+    if _FIELD_PROVENANCE_PATH.match(normalized):
         return True
     if method == "PATCH":
         return bool(_CHAPTER_LINK_EDIT.match(normalized))

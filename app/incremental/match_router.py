@@ -389,8 +389,11 @@ def apply_match_results(
 
     T303c：接入 `provider` 走 B1=C 抽取与字段级回写（T303a 服务层）；响应带
     4 个顶层扁平 `writeback_*` 字段；`confirm` / `confirm_fields` 透传。
+    T310b：响应再追加 3 个具名字段（`writeback_provenance_count` /
+    `writeback_source_analysis_id` / `writeback_truncated_fields`，spec §5.1 ⑧）。
     任一条撞重复 → 409 `DUPLICATE_LABEL`；回写内容不同未确认 → 409
-    `MATCH_WRITEBACK_CONFLICT` / `MATCH_WRITEBACK_CONFIRM_REQUIRED`；
+    `MATCH_WRITEBACK_CONFLICT`；字段语义校验不过 → 409
+    `MATCH_WRITEBACK_FIELD_MISMATCH`（`CONFIRM_REQUIRED` 已退役）；
     异常浮出后请求会话关闭 → 本批整批回滚（服务层不手动 commit）。
     """
     service.ensure_match_member_writable(
@@ -417,6 +420,9 @@ def apply_match_results(
         writeback_conflicts=outcome.writeback_conflicts,
         writeback_needs_confirm=outcome.writeback_needs_confirm,
         writeback_model_call_count=outcome.writeback_model_call_count,
+        writeback_provenance_count=outcome.writeback_provenance_count,
+        writeback_source_analysis_id=outcome.writeback_source_analysis_id,
+        writeback_truncated_fields=outcome.writeback_truncated_fields,
     )
 
 

@@ -619,6 +619,10 @@ _IMPACT_REVIEW_WRITEBACK_FIELDS = (
     "writeback_conflicts",
     "writeback_needs_confirm",
     "writeback_model_call_count",
+    # 19 期 T310b：apply 响应追加的 3 个具名字段（旧 /impact/review 仍省略）
+    "writeback_provenance_count",
+    "writeback_source_analysis_id",
+    "writeback_truncated_fields",
 )
 
 
@@ -632,7 +636,12 @@ class ImpactReviewOut(BaseModel):
     18 期 T303c：【应用变更】追加 4 个顶层扁平回写字段（T303a 服务层产出）。
     旧 `/impact/review` 端点与既有极简响应契约仍只返回前两键——构造时未
     显式传 `writeback_*` 时由序列化器省略，避免既有精确 body 断言漂移；
-    `match-results/apply` 显式传全 6 键，响应包含完整 4 个回写字段。
+    `match-results/apply` 显式传全键，响应包含完整回写字段。
+
+    19 期 T310b：再追加 3 个具名字段（spec §5.1 ⑧）——
+    `writeback_provenance_count`（本次写入的字段级来源行数）/
+    `writeback_source_analysis_id`（有写入时的来源分析批次 id，否则 None）/
+    `writeback_truncated_fields`（被 500 截断的字段名，空数组 = 未截断）。
     """
 
     reviewed_count: int
@@ -641,6 +650,9 @@ class ImpactReviewOut(BaseModel):
     writeback_conflicts: list[dict] = Field(default_factory=list)
     writeback_needs_confirm: list[dict] = Field(default_factory=list)
     writeback_model_call_count: int = 0
+    writeback_provenance_count: int = 0
+    writeback_source_analysis_id: int | None = None
+    writeback_truncated_fields: list[str] = Field(default_factory=list)
 
     @model_serializer(mode="wrap")
     def _omit_writeback_for_legacy_review(self, handler):

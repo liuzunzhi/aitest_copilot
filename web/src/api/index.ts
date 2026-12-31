@@ -511,6 +511,41 @@ export async function listBaselineModules(
   return data
 }
 
+/**
+ * 字段级来源一条（19 期 T310b；后端 `FieldProvenanceOut` 9 键逐字相等）。
+ *
+ * `content_fragment` = 本次实际写入的片段（截断后），不是字段全量；
+ * `source_type` 19 期只出现 `incremental_writeback`。
+ */
+export interface FieldProvenance {
+  target_type: string
+  target_id: number
+  field_name: string
+  content_fragment: string
+  source_type: string
+  source_document_id: number | null
+  source_document_version_id: number | null
+  source_analysis_id: number | null
+  written_at: string
+}
+
+/**
+ * 字段级来源列表（`GET .../baselines/field-provenance`，19 期 T310a 读端点）。
+ *
+ * **不套分页信封**：直接返回数组；后端按 `written_at` / `id` 升序。
+ */
+export async function fetchFieldProvenance(
+  projectId: number,
+  targetType: 'function' | 'feature_point',
+  targetId: number,
+): Promise<FieldProvenance[]> {
+  const { data } = await client.get<FieldProvenance[]>(
+    `${BASELINES(projectId)}/field-provenance`,
+    { params: { target_type: targetType, target_id: targetId } },
+  )
+  return data
+}
+
 export async function createBaselineModule(
   projectId: number,
   body: {
@@ -1983,6 +2018,12 @@ export interface ImpactReviewResult {
   writeback_needs_confirm: WritebackConflictItem[]
   /** 本次 apply 的模型抽取调用次数（≤1；0 变更 0 次）。 */
   writeback_model_call_count: number
+  /** 本次写入的字段级来源行数（19 期 T310b；0 = 未写入任何字段）。 */
+  writeback_provenance_count: number
+  /** 有写入时的来源分析批次 id；无写入为 null。 */
+  writeback_source_analysis_id: number | null
+  /** 被 500 字符截断的字段名（空数组 = 未截断）。 */
+  writeback_truncated_fields: string[]
 }
 
 /** 结清本轮变更的结果。 */
@@ -2719,8 +2760,10 @@ export async function fetchAnalyzedChapters(
  * 【应用变更】：把勾选的匹配行写成基线标签 + 字段级回写。
  *
  * **不幂等**：同一目标重复固化 → 409 `DUPLICATE_LABEL`。
- * 回写内容与现有内容不同 → 409 `MATCH_WRITEBACK_CONFLICT` /
- * `MATCH_WRITEBACK_CONFIRM_REQUIRED`（带 `confirm=true` 重提确认）。
+ * 回写内容与现有内容不同 → 409 `MATCH_WRITEBACK_CONFLICT`（带 `confirm=true` 重提确认）；
+ * 字段语义校验不过 → 409 `MATCH_WRITEBACK_FIELD_MISMATCH`（整批不写，无二次确认）。
+ * 响应含 7 个 `writeback_*` 字段（19 期 T310b 再追加 provenance 计数 / 来源分析批次 /
+ * 被截断字段名）。
  */
 export async function applyMatchResults(
   projectId: number,

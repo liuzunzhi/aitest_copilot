@@ -1456,3 +1456,129 @@ def test_t307_confirm_required_retired(db: Session):
     assert "MATCH_WRITEBACK_CONFIRM_REQUIRED" not in codes
     assert "MATCH_WRITEBACK_CONFLICT" in codes
     assert "MATCH_WRITEBACK_FIELD_MISMATCH" in codes
+
+
+# ---------------------------------------------------------------- T310b 响应 3 字段
+#
+# spec §5.1 ⑧：apply 响应 = 既有 4 个 writeback_* + 3 个具名字段
+# （writeback_provenance_count / writeback_source_analysis_id /
+# writeback_truncated_fields）。
+
+_T310B_RESPONSE_KEYS = {
+    "reviewed_count",
+    "skipped_missing",
+    "writeback_written_fields",
+    "writeback_conflicts",
+    "writeback_needs_confirm",
+    "writeback_model_call_count",
+    "writeback_provenance_count",
+    "writeback_source_analysis_id",
+    "writeback_truncated_fields",
+}
+
+
+def _apply_http(client, chain, analysis, provider, *, items, confirm: bool = False):
+    """走真实 HTTP 栈调 `match-results/apply`（provider 由夹具注入）。"""
+    return client.post(
+        f"{H.BASE.format(project_id=chain['project'].id)}"
+        f"/analyses/{analysis.id}/match-results/apply",
+        json={"items": items, "confirm": confirm, "confirm_fields": ["constraints"]}
+        if confirm
+        else {"items": items},
+        headers=H.login(client, chain["admin"]),
+    )
+
+
+def test_t310b_apply_response_has_three_new_fields(client, db: Session, provider):
+    """AC-524（响应段）：HTTP 响应含 3 个具名字段且值正确（键集 9 键）。"""
+    chain, analysis, function, _ = _setup(db, point=False)
+    function.constraints = "原有约束"
+    db.flush()
+    _seed_match(
+        db,
+        chain,
+        analysis,
+        target_type="function",
+        target_id=function.id,
+        entity_name="登录失败",
+    )
+    provider.queue.append(
+        json.dumps(
+            [
+                {
+                    "target_type": "function",
+                    "target_id": function.id,
+                    "fields": {"constraints": "新增约束"},
+                }
+            ],
+            ensure_ascii=False,
+        )
+    )
+
+    response = _apply_http(
+        client,
+        chain,
+        analysis,
+        provider,
+        items=[_item("function", function.id)],
+        confirm=True,
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert set(body) == _T310B_RESPONSE_KEYS, f"响应键集不符：{sorted(body)}"
+    assert body["writeback_provenance_count"] == 1
+    assert body["writeback_source_analysis_id"] == analysis.id
+    assert body["writeback_truncated_fields"] == []
+    # 既有字段仍然正确
+    assert body["writeback_written_fields"] == ["constraints"]
+    assert body["writeback_model_call_count"] == 1
+    assert body["writeback_conflicts"] == []
+    assert body["writeback_needs_confirm"] == []
+    db.refresh(function)
+    assert function.constraints == "原有约束\n新增约束"
+
+
+def test_t310b_apply_response_reports_truncated_fields(client, db: Session, provider):
+    """AC-540（响应段）：被 500 截断的字段名出现在响应 `writeback_truncated_fields`。"""
+    chain, analysis, function, _ = _setup(db, point=False)
+    function.constraints = "甲" * 480
+    db.flush()
+    _seed_match(
+        db,
+        chain,
+        analysis,
+        target_type="function",
+        target_id=function.id,
+        entity_name="登录失败",
+    )
+    appended_text = f"{'乙' * 10}\n{'丙' * 10}"
+    provider.queue.append(
+        json.dumps(
+            [
+                {
+                    "target_type": "function",
+                    "target_id": function.id,
+                    "fields": {"constraints": appended_text},
+                }
+            ],
+            ensure_ascii=False,
+        )
+    )
+
+    response = _apply_http(
+        client,
+        chain,
+        analysis,
+        provider,
+        items=[_item("function", function.id)],
+        confirm=True,
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["writeback_truncated_fields"] == ["constraints"]
+    assert body["writeback_provenance_count"] == 1
+    assert body["writeback_source_analysis_id"] == analysis.id
+    db.refresh(function)
+    assert len(function.constraints) == 500
