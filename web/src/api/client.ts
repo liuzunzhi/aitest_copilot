@@ -177,9 +177,15 @@ const CODE_TEXT: Record<string, string> = {
   NEW_DRAFT_NOT_FOUND: '新增草稿不存在或已被删除',
   NEW_DRAFT_NOT_EDITABLE: '该新增草稿已处理，不能再修改',
   NEW_DRAFT_DUPLICATE: '同名实体已存在，请先在草稿上调整名称',
-  /* 18 期 T303b：字段级回写冲突 / 覆盖确认（409） */
+  /*
+   * 19 期 T308：回写 409 两码（B5 / §5.2.1）。
+   * - `MATCH_WRITEBACK_CONFLICT`：内容与现有不同，确认后可追加；
+   * - `MATCH_WRITEBACK_FIELD_MISMATCH`：字段语义校验不过（整批不写）；
+   * - `MATCH_WRITEBACK_CONFIRM_REQUIRED` **已退役**（后端不再返回）——
+   *   旧版本若仍返回该码，走下面的未知码中文兜底（不露原码，R19）。
+   */
   MATCH_WRITEBACK_CONFLICT: '回写内容与现有内容不同，请确认后再应用',
-  MATCH_WRITEBACK_CONFIRM_REQUIRED: '回写将覆盖现有内容，请确认后再应用',
+  MATCH_WRITEBACK_FIELD_MISMATCH: '回写内容不符合字段要求，本次未写入任何内容',
 }
 
 /**

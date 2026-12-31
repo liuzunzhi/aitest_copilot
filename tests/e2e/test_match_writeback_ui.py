@@ -8,8 +8,11 @@
      「已应用 N 条变更并回写字段 X（模型调用 N 次）」；
    - 基线详情（`baseline-detail-constraints` / `baseline-detail-function-desc`）
      可见回写后的内容；approved revision 数不变（不自动批准）。
-2. `function_desc` 覆盖确认（409 `MATCH_WRITEBACK_CONFIRM_REQUIRED`）。
-3. 409 无 detail 时，`client.ts` 的 `CODE_TEXT` 两码中文兜底（不露原码）。
+2. `function_desc` 确认后**保留原值 + 追加**（19 期 T307 起不再整段覆盖；
+   409 码由 `CONFIRM_REQUIRED` 改为 `CONFLICT`，用例保留、断言按新口径）。
+3. 409 无 detail 时，`client.ts` 的 `CODE_TEXT` 中文兜底（不露原码）。
+4. **19 期 T308**：两码分支（`CONFLICT` 二次确认弹窗 / `FIELD_MISMATCH`
+   单列说明块）；`MATCH_WRITEBACK_CONFIRM_REQUIRED` 退役（未知码中文兜底）。
 
 造数：项目 / 模块 / 功能 / 文档 / 快照 / 分析记录走真实接口；匹配结果行按真实
 表结构补写；模型供应商用临时默认配置指向本进程起的一次性 HTTP mock 服务，
@@ -391,9 +394,13 @@ def test_ac_516_writeback_ui_conflict_confirm_and_baseline_detail(
             wide_admin_page.get_by_test_id("match-writeback-conflict-existing-0")
         ).to_have_text("旧约束")
         expect(
-            wide_admin_page.get_by_test_id("match-writeback-conflict-incoming-0")
-        ).to_have_text("新约束")
+            wide_admin_page.get_by_test_id("match-writeback-confirm-added-0")
+        ).to_contain_text("+ 新约束")
+        expect(
+            wide_admin_page.get_by_test_id("match-writeback-confirm-keep-original").first
+        ).to_be_visible()
         expect(modal).to_contain_text("追加")
+        expect(modal).not_to_contain_text("确认覆盖")
         # 等弹窗动画结束再截图（否则半透明/位置偏移）
         wide_admin_page.wait_for_timeout(400)
         shot(wide_admin_page, "t303b-conflict-confirm-modal", full_page=False)
@@ -447,7 +454,11 @@ def test_ac_516_writeback_ui_conflict_confirm_and_baseline_detail(
 def test_ac_516_writeback_ui_function_desc_overwrite_confirm(
     wide_admin_page: Page, api, make_user, shot
 ) -> None:
-    """function_desc 覆盖确认（409 CONFIRM_REQUIRED）→ 确认后覆盖并基线详情可见。"""
+    """`function_desc` 确认后**保留原值 + 追加**（T307 起不再覆盖）。
+
+    用例名保留（改断言不删用例）：409 码由 `CONFIRM_REQUIRED` 改为
+    `CONFLICT`（`reason=append_conflict`），确认后字段值 = 原值 + 换行 + 新句。
+    """
     with _mock_provider() as mock:
         ctx = _prepare(api, make_user, fields={"function_desc": "旧描述"})
         function_id = ctx["function_id"]
@@ -479,11 +490,15 @@ def test_ac_516_writeback_ui_function_desc_overwrite_confirm(
             wide_admin_page.get_by_test_id("match-writeback-conflict-existing-0")
         ).to_have_text("旧描述")
         expect(
-            wide_admin_page.get_by_test_id("match-writeback-conflict-incoming-0")
-        ).to_have_text("新描述")
-        expect(modal).to_contain_text("覆盖")
+            wide_admin_page.get_by_test_id("match-writeback-confirm-added-0")
+        ).to_contain_text("+ 新描述")
+        expect(
+            wide_admin_page.get_by_test_id("match-writeback-confirm-keep-original").first
+        ).to_be_visible()
+        expect(modal).to_contain_text("追加")
+        expect(modal).not_to_contain_text("确认覆盖")
         wide_admin_page.wait_for_timeout(400)
-        shot(wide_admin_page, "t303b-overwrite-confirm-modal", full_page=False)
+        shot(wide_admin_page, "t303b-function-desc-append-confirm-modal", full_page=False)
 
         wide_admin_page.get_by_test_id("match-writeback-confirm-ok").click()
         message = wide_admin_page.locator(".ant-message")
@@ -491,10 +506,12 @@ def test_ac_516_writeback_ui_function_desc_overwrite_confirm(
             "已应用 1 条变更并回写字段 功能描述（模型调用 1 次）", timeout=60_000
         )
         wide_admin_page.wait_for_timeout(350)
-        shot(wide_admin_page, "t303b-overwrite-confirm-success", full_page=False)
+        shot(wide_admin_page, "t303b-function-desc-append-confirm-success", full_page=False)
 
         function_after = _read_function(api, ctx)
-        assert function_after["function_desc"] == "新描述", "function_desc 确认后应覆盖而非追加"
+        assert function_after["function_desc"] == "旧描述\n新描述", (
+            "T307 起 function_desc 确认后是「保留原值 + 追加」，不再整段覆盖"
+        )
         assert count_labels(ctx["project_id"], "function", function_id) == 1
         counts = _revision_counts(ctx["project_id"])
         assert counts.get("submitted", 0) == 1
@@ -502,21 +519,26 @@ def test_ac_516_writeback_ui_function_desc_overwrite_confirm(
 
         _open_baseline_function(wide_admin_page, ctx["project_id"], function_id)
         desc = wide_admin_page.get_by_test_id("baseline-detail-function-desc")
+        expect(desc).to_contain_text("旧描述")
         expect(desc).to_contain_text("新描述")
-        expect(desc).not_to_contain_text("旧描述")
         shot(wide_admin_page, "t303b-baseline-detail-function-desc")
-        print("[断言] AC-516（前端）：function_desc 覆盖确认 → 覆盖写入 + 基线详情可见新描述")
+        print("[断言] AC-516/AC-520（前端）：function_desc 确认后保留原值 + 追加，基线详情两者皆可见")
 
 
 @pytest.mark.task("T303b")
 def test_ac_516_writeback_ui_code_text_chinese(
     wide_admin_page: Page, api, make_user, shot
 ) -> None:
-    """两 409 码无 detail 时走 `CODE_TEXT` 中文兜底，界面不露原码、不弹确认框。"""
+    """409 无 detail 时 `CODE_TEXT` 中文兜底；退役码走未知码中文兜底（不露原码）。"""
     ctx = _prepare(api, make_user, fields={"constraints": "旧约束"})
     responses = [
         {"code": "MATCH_WRITEBACK_CONFLICT", "message": "MATCH_WRITEBACK_CONFLICT"},
         {
+            "code": "MATCH_WRITEBACK_FIELD_MISMATCH",
+            "message": "MATCH_WRITEBACK_FIELD_MISMATCH",
+        },
+        {
+            # T308：已退役的码（旧版本可能仍返回）→ 未知码中文兜底
             "code": "MATCH_WRITEBACK_CONFIRM_REQUIRED",
             "message": "MATCH_WRITEBACK_CONFIRM_REQUIRED",
         },
@@ -542,6 +564,7 @@ def test_ac_516_writeback_ui_code_text_chinese(
     _select_row(wide_admin_page, ctx["row_id"])
     apply_btn = wide_admin_page.get_by_test_id("match-apply-btn")
 
+    # ① CONFLICT 无 detail → CODE_TEXT 中文；不弹二次确认弹窗
     apply_btn.click()
     message = wide_admin_page.locator(".ant-message")
     expect(message).to_contain_text(
@@ -550,14 +573,259 @@ def test_ac_516_writeback_ui_code_text_chinese(
     expect(wide_admin_page.get_by_test_id("match-writeback-confirm-modal")).to_have_count(0)
     assert "MATCH_WRITEBACK_CONFLICT" not in wide_admin_page.locator("body").inner_text()
 
+    # ② FIELD_MISMATCH 无 detail → 仍走 CODE_TEXT 中文；不弹二次确认、也不出说明块
     apply_btn.click()
     expect(message).to_contain_text(
-        "回写将覆盖现有内容，请确认后再应用", timeout=30_000
+        "回写内容不符合字段要求，本次未写入任何内容", timeout=30_000
     )
+    expect(wide_admin_page.get_by_test_id("match-writeback-confirm-modal")).to_have_count(0)
+    expect(wide_admin_page.get_by_test_id("match-writeback-mismatch-block")).to_have_count(0)
+    assert (
+        "MATCH_WRITEBACK_FIELD_MISMATCH"
+        not in wide_admin_page.locator("body").inner_text()
+    )
+
+    # ③ 已退役的 CONFIRM_REQUIRED → 未知码中文兜底，界面不露原码
+    apply_btn.click()
+    expect(message).to_contain_text("请求失败", timeout=30_000)
     assert (
         "MATCH_WRITEBACK_CONFIRM_REQUIRED"
         not in wide_admin_page.locator("body").inner_text()
     )
-    assert calls["count"] == 2
+    assert calls["count"] == 3
     shot(wide_admin_page, "t303b-code-text-chinese")
-    print("[断言] T303b：两 409 码无 detail 时显示中文兜底文案，不露原码")
+    print("[断言] T308：409 无 detail 时中文兜底，退役码走未知码兜底，不露原码")
+
+
+# ---------------------------------------------------------------- 19 期 T308 两码分支
+
+# AC-523：两段内容不同的合法四段结构
+API_INFO_A = (
+    "接口路径：/api/auth/login\n"
+    "请求方式：POST\n"
+    "请求数据：username、password\n"
+    "返回数据：code、data"
+)
+API_INFO_B = (
+    "接口路径：/api/auth/login/v2\n"
+    "请求方式：PUT\n"
+    "请求数据：username、password、captcha\n"
+    "返回数据：code、data、token"
+)
+# AC-522：被写进 api_info 的约束类句子（非四段结构）
+CONSTRAINT_SENTENCE = "登录失败响应应包含剩余失败次数"
+
+
+@pytest.mark.task("T308")
+def test_ac_520_writeback_ui_confirm_modal_appends_keep_original(
+    wide_admin_page: Page, api, make_user, shot
+) -> None:
+    """AC-520 前端段：CONFLICT 弹二次确认 — 新增行 `+` 前缀 + 原有内容保留 + 无覆盖文案。"""
+    with _mock_provider() as mock:
+        ctx = _prepare(
+            api, make_user, fields={"function_desc": "用户输入账号和密码完成登录。"}
+        )
+        function_id = ctx["function_id"]
+        mock.content = json.dumps(
+            [
+                {
+                    "target_type": "function",
+                    "target_id": function_id,
+                    "fields": {"function_desc": "处理账号密码登录失败，返回剩余可尝试次数提示。"},
+                }
+            ],
+            ensure_ascii=False,
+        )
+
+        wide_admin_page.reload()
+        open_match_panel(wide_admin_page, ctx["project"]["name"])
+        expect(wide_admin_page.get_by_test_id("match-entity-table")).to_be_visible(
+            timeout=60_000
+        )
+        _select_row(wide_admin_page, ctx["row_id"])
+        wide_admin_page.get_by_test_id("match-apply-btn").click()
+
+        modal = wide_admin_page.get_by_test_id("match-writeback-confirm-modal")
+        expect(modal).to_be_visible(timeout=60_000)
+        expect(
+            wide_admin_page.locator(".ant-modal-title").filter(
+                has_text="确认追加回写内容并应用？"
+            )
+        ).to_be_visible()
+        expect(wide_admin_page.get_by_test_id("match-writeback-conflict-field-0")).to_have_text(
+            "功能描述"
+        )
+        expect(
+            wide_admin_page.get_by_test_id("match-writeback-confirm-keep-original").first
+        ).to_be_visible()
+        expect(
+            wide_admin_page.get_by_test_id("match-writeback-confirm-keep-original").first
+        ).to_have_text("原有内容保留")
+        expect(
+            wide_admin_page.get_by_test_id("match-writeback-conflict-existing-0")
+        ).to_have_text("用户输入账号和密码完成登录。")
+        expect(
+            wide_admin_page.get_by_test_id("match-writeback-confirm-added-0")
+        ).to_contain_text("+ 处理账号密码登录失败，返回剩余可尝试次数提示。")
+        expect(modal).to_contain_text("新增 1 行")
+        expect(modal).not_to_contain_text("确认覆盖")
+        expect(modal).not_to_contain_text("覆盖现有")
+        wide_admin_page.wait_for_timeout(400)
+        shot(wide_admin_page, "AC-520-confirm-modal", full_page=False)
+
+        # 1024 视口：弹窗不溢出（不折行、不横向滚动）
+        wide_admin_page.set_viewport_size({"width": 1024, "height": 768})
+        expect(modal).to_be_visible()
+        box = modal.bounding_box()
+        assert box is not None, "弹窗应有可见包围盒"
+        assert box["x"] >= -1 and box["x"] + box["width"] <= 1024 + 16
+        assert modal.evaluate("(el) => el.scrollWidth > el.clientWidth + 1") is False
+        shot(wide_admin_page, "AC-520-confirm-modal-1024", full_page=False)
+        wide_admin_page.set_viewport_size(VIEWPORT)
+
+        # 未确认前整批不写
+        assert _read_function(api, ctx)["function_desc"] == "用户输入账号和密码完成登录。"
+        assert count_labels(ctx["project_id"], "function", function_id) == 0
+
+        wide_admin_page.get_by_test_id("match-writeback-confirm-ok").click()
+        message = wide_admin_page.locator(".ant-message")
+        expect(message).to_contain_text(
+            "已应用 1 条变更并回写字段 功能描述（模型调用 1 次）", timeout=60_000
+        )
+        wide_admin_page.wait_for_timeout(350)
+        shot(wide_admin_page, "AC-520-confirm-appended", full_page=False)
+
+        function_after = _read_function(api, ctx)
+        assert function_after["function_desc"] == (
+            "用户输入账号和密码完成登录。\n处理账号密码登录失败，返回剩余可尝试次数提示。"
+        ), "原值仍在（逐字）+ 换行追加新句"
+        print("[断言] AC-520（前端）：确认弹窗新增行 `+` 前缀 + 原有内容保留，确认后原值逐字保留并追加")
+
+
+@pytest.mark.task("T308")
+def test_ac_523_writeback_ui_api_info_append_confirm(
+    wide_admin_page: Page, api, make_user, shot
+) -> None:
+    """AC-523 前端段：存量四段 vs 新四段 → CONFLICT 弹二次确认 → 确认后追加（原四段保留）。"""
+    with _mock_provider() as mock:
+        ctx = _prepare(api, make_user, fields={"api_info": API_INFO_A})
+        function_id = ctx["function_id"]
+        mock.content = json.dumps(
+            [
+                {
+                    "target_type": "function",
+                    "target_id": function_id,
+                    "fields": {"api_info": API_INFO_B},
+                }
+            ],
+            ensure_ascii=False,
+        )
+
+        wide_admin_page.reload()
+        open_match_panel(wide_admin_page, ctx["project"]["name"])
+        expect(wide_admin_page.get_by_test_id("match-entity-table")).to_be_visible(
+            timeout=60_000
+        )
+        _select_row(wide_admin_page, ctx["row_id"])
+        wide_admin_page.get_by_test_id("match-apply-btn").click()
+
+        modal = wide_admin_page.get_by_test_id("match-writeback-confirm-modal")
+        expect(modal).to_be_visible(timeout=60_000)
+        expect(wide_admin_page.get_by_test_id("match-writeback-conflict-field-0")).to_have_text(
+            "接口信息"
+        )
+        expect(
+            wide_admin_page.get_by_test_id("match-writeback-conflict-existing-0")
+        ).to_contain_text("接口路径：/api/auth/login")
+        added = wide_admin_page.get_by_test_id("match-writeback-confirm-added-0")
+        expect(added).to_contain_text("+ 接口路径：/api/auth/login/v2")
+        expect(added).to_contain_text("+ 请求方式：PUT")
+        expect(modal).to_contain_text("新增 4 行")
+        wide_admin_page.wait_for_timeout(400)
+        shot(wide_admin_page, "AC-523-api-info-confirm", full_page=False)
+
+        assert _read_function(api, ctx)["api_info"] == API_INFO_A, "未确认前不得写入"
+        assert count_labels(ctx["project_id"], "function", function_id) == 0
+
+        wide_admin_page.get_by_test_id("match-writeback-confirm-ok").click()
+        message = wide_admin_page.locator(".ant-message")
+        expect(message).to_contain_text(
+            "已应用 1 条变更并回写字段 接口信息（模型调用 1 次）", timeout=60_000
+        )
+        wide_admin_page.wait_for_timeout(350)
+        shot(wide_admin_page, "AC-523-api-info-appended", full_page=False)
+
+        function_after = _read_function(api, ctx)
+        assert function_after["api_info"] == f"{API_INFO_A}\n{API_INFO_B}", (
+            "确认后追加；原四段逐字保留在前"
+        )
+        print("[断言] AC-523（前端）：两段四段结构不同 → CONFLICT 确认后追加，原四段保留")
+
+
+@pytest.mark.task("T308")
+def test_ac_522_writeback_ui_field_mismatch_block(
+    wide_admin_page: Page, api, make_user, shot
+) -> None:
+    """AC-522 前端段：FIELD_MISMATCH → 单列说明块（不弹二次确认、无「确认写入」）。"""
+    with _mock_provider() as mock:
+        ctx = _prepare(api, make_user, fields={"constraints": "旧约束"})
+        function_id = ctx["function_id"]
+        mock.content = json.dumps(
+            [
+                {
+                    "target_type": "function",
+                    "target_id": function_id,
+                    "fields": {"api_info": CONSTRAINT_SENTENCE},
+                }
+            ],
+            ensure_ascii=False,
+        )
+
+        wide_admin_page.reload()
+        open_match_panel(wide_admin_page, ctx["project"]["name"])
+        expect(wide_admin_page.get_by_test_id("match-entity-table")).to_be_visible(
+            timeout=60_000
+        )
+        _select_row(wide_admin_page, ctx["row_id"])
+        wide_admin_page.get_by_test_id("match-apply-btn").click()
+
+        block = wide_admin_page.get_by_test_id("match-writeback-mismatch-block")
+        expect(block).to_be_visible(timeout=60_000)
+        expect(
+            wide_admin_page.get_by_test_id("match-writeback-mismatch-field-0")
+        ).to_have_text("接口信息")
+        expect(
+            wide_admin_page.get_by_test_id("match-writeback-mismatch-reason-0")
+        ).to_contain_text("四段结构")
+        expect(
+            wide_admin_page.get_by_test_id("match-writeback-mismatch-text-0")
+        ).to_have_text(CONSTRAINT_SENTENCE)
+        # 不弹二次确认、不出现「确认写入」按钮
+        expect(wide_admin_page.get_by_test_id("match-writeback-confirm-modal")).to_have_count(0)
+        expect(wide_admin_page.get_by_role("button", name="确认写入")).to_have_count(0)
+        wide_admin_page.wait_for_timeout(400)
+        shot(wide_admin_page, "AC-522-mismatch-block", full_page=False)
+
+        # 整批不写：一个字段都不写、标签不写、revision 不建、审计不写
+        function_after = _read_function(api, ctx)
+        assert function_after["api_info"] is None
+        assert function_after["constraints"] == "旧约束"
+        assert count_labels(ctx["project_id"], "function", function_id) == 0
+        assert count_label_mappings(ctx["analysis_id"]) == 0
+        counts = _revision_counts(ctx["project_id"])
+        assert counts.get("submitted", 0) == 0, "整批不写：不建新 revision"
+        assert counts.get("approved", 0) == 1
+        assert _audit_count(ctx["project_id"], "incremental.match.writeback") == 0
+
+        # 页面不出现原码（R19）
+        body_text = wide_admin_page.locator("body").inner_text()
+        assert "MATCH_WRITEBACK" not in body_text
+        assert "api_info" not in body_text
+
+        # 「知道了」关闭说明块
+        wide_admin_page.get_by_test_id("match-writeback-mismatch-block-ok").click()
+        expect(block).to_have_count(0)
+        print(
+            "[断言] AC-522（前端）：FIELD_MISMATCH → 单列说明块（字段/原因/原句），"
+            "不弹二次确认、无确认写入、整批不写"
+        )
