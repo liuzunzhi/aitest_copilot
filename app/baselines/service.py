@@ -74,6 +74,7 @@ from app.documents import service as documents_service
 from app.llm.provider import LLMProvider
 from app.models.baseline import (
     BaselineFeaturePoint,
+    BaselineFieldProvenance,
     BaselineFunction,
     BaselineLabel,
     BaselineModule,
@@ -1148,6 +1149,78 @@ def _apply_feature_point_fields(
     if commit:
         session.commit()
     return point
+
+
+# ------------------------------------------------- 字段级来源（19 期 T310a · 迁移 0046）
+
+
+# 19 期只写回写来源（D6）；`derive` / `manual` 的值留给后续期（DB CHECK 已允许）。
+PROVENANCE_SOURCE_WRITEBACK = "incremental_writeback"
+
+
+def record_field_provenance(
+    session: Session,
+    *,
+    project_id: int,
+    target_type: str,
+    target_id: int,
+    field_name: str,
+    content_fragment: str,
+    source_document_id: int | None,
+    source_document_version_id: int | None,
+    source_analysis_id: int | None,
+) -> BaselineFieldProvenance:
+    """记一行字段级来源（AC-524）。
+
+    **只 INSERT、不改不删**（R20 / R47）；`content_fragment` 是**本次实际写入
+    的片段**（截断后），不存字段全量。
+    """
+    row = BaselineFieldProvenance(
+        project_id=project_id,
+        target_type=target_type,
+        target_id=target_id,
+        field_name=field_name,
+        content_fragment=content_fragment,
+        source_type=PROVENANCE_SOURCE_WRITEBACK,
+        source_document_id=source_document_id,
+        source_document_version_id=source_document_version_id,
+        source_analysis_id=source_analysis_id,
+    )
+    session.add(row)
+    session.flush()
+    return row
+
+
+def list_field_provenance(
+    session: Session,
+    *,
+    project_id: int,
+    target_type: str,
+    target_id: int,
+) -> list[BaselineFieldProvenance]:
+    """某实体的字段级来源列表（AC-525 读接口段）。
+
+    按 `written_at` / `id` 升序（同一毫秒写入的按 id 稳定排序）；
+    **不套分页信封**（契约 PAIRS 只加 1 对）。目标实体不存在抛既有 404。
+    """
+    if target_type == "function":
+        _load_function(session, project_id, target_id)
+    else:
+        _load_feature_point(session, project_id, target_id)
+    return list(
+        session.scalars(
+            select(BaselineFieldProvenance)
+            .where(
+                BaselineFieldProvenance.project_id == project_id,
+                BaselineFieldProvenance.target_type == target_type,
+                BaselineFieldProvenance.target_id == target_id,
+            )
+            .order_by(
+                BaselineFieldProvenance.written_at,
+                BaselineFieldProvenance.id,
+            )
+        ).all()
+    )
 
 
 def delete_feature_point(

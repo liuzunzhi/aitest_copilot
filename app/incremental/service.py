@@ -3180,6 +3180,8 @@ class MatchApplyOutcome:
     二元组解包；T303c 契约层直接消费 4 个 `writeback_*` 顶层字段。
 
     T307：新增 `writeback_truncated_fields`（被 500 截断的字段名）。
+    T310a：新增 `writeback_provenance_count`（本次写入的 provenance 行数）与
+    `writeback_source_analysis_id`（有写入时的来源分析批次 id，否则 None）。
     **内部字段**——API 暴露在 T310b，本任务不动响应 schema。
     """
 
@@ -3190,11 +3192,32 @@ class MatchApplyOutcome:
     writeback_needs_confirm: list[dict] = field(default_factory=list)
     writeback_model_call_count: int = 0
     writeback_truncated_fields: list[str] = field(default_factory=list)
+    writeback_provenance_count: int = 0
+    writeback_source_analysis_id: int | None = None
     revision_id: int | None = None
 
     def __iter__(self):
         yield self.reviewed_count
         yield self.skipped_missing
+
+
+def _appended_writeback_fragment(existing: str | None, final: str) -> str:
+    """从「写入前 / 写入后」反推**本次实际追加的片段**（T310a · AC-524 / R47）。
+
+    T307 起四字段都是「保留原值 + 追加」（`plan_writeback_field` /
+    `_clip_keep_original`），所以 `final` 形如 ``原值 + 分隔 + 追加片段``：
+    去掉原值前缀即得追加片段（截断后的实际写入内容）。
+    """
+    existing_text = existing or ""
+    if not existing_text:
+        return final
+    if not final.startswith(existing_text):
+        # 存量是纯空白（被归一化视为无原值）→ 整段都是本次新写入
+        return final
+    remainder = final[len(existing_text):]
+    if remainder.startswith("\n"):
+        remainder = remainder[1:]
+    return remainder
 
 
 def apply_match_results(
@@ -3368,6 +3391,7 @@ def apply_match_results(
 
     written_fields: list[str] = []
     records: list[dict] = []
+    provenance_count = 0
     for item in cleaned:
         key = (item["target_type"], item["target_id"])
         field_updates = planned.get(key)
@@ -3400,6 +3424,30 @@ def apply_match_results(
             field_name: getattr(target, field_name)
             for field_name in field_updates
         }
+
+        # ★ T310a：逐字段写 provenance（AC-524 / R47）——
+        #   每字段每片段一行：**只写本次实际追加的片段（截断后）**，不写原有行、
+        #   不写字段全量；只 INSERT，不改不删（R20）。
+        for field_name, new_value in after.items():
+            old_value = before.get(field_name)
+            if new_value == old_value:
+                continue
+            fragment = _appended_writeback_fragment(old_value, new_value)
+            if not fragment:
+                continue
+            baseline_service.record_field_provenance(
+                session,
+                project_id=project_id,
+                target_type=key[0],
+                target_id=key[1],
+                field_name=field_name,
+                content_fragment=fragment,
+                source_document_id=analysis.document_id,
+                source_document_version_id=analysis.document_version_id,
+                source_analysis_id=analysis.id,
+            )
+            provenance_count += 1
+
         records.append(
             {
                 "target_type": key[0],
@@ -3460,6 +3508,8 @@ def apply_match_results(
         writeback_written_fields=written_fields,
         writeback_model_call_count=model_call_count,
         writeback_truncated_fields=truncated_fields,
+        writeback_provenance_count=provenance_count,
+        writeback_source_analysis_id=analysis.id if provenance_count else None,
         revision_id=revision.id,
     )
 

@@ -506,3 +506,24 @@ class AdoptOut(BaseModel):
     reused: AdoptCounts
     skipped: AdoptCounts
     items: list[AdoptItemResult] = Field(default_factory=list)
+
+
+# ------------------------------------------------- 字段级来源（19 期 T310a · 0046）
+
+
+class FieldProvenanceOut(BaseModel):
+    """字段级来源一条（9 键，与前端 TS `FieldProvenance` 逐字相等）。
+
+    19 期只写回写来源（`source_type='incremental_writeback'`）；`content_fragment`
+    是**本次实际写入的片段**（截断后），不是字段全量（R47）。
+    """
+
+    target_type: str
+    target_id: int
+    field_name: str
+    content_fragment: str
+    source_type: str
+    source_document_id: int | None = None
+    source_document_version_id: int | None = None
+    source_analysis_id: int | None = None
+    written_at: datetime

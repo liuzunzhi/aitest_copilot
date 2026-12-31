@@ -18,6 +18,7 @@ from app.baselines.schemas import (
     FeaturePointCreate,
     FeaturePointOut,
     FeaturePointUpdate,
+    FieldProvenanceOut,
     FunctionCreate,
     FunctionOut,
     FunctionUpdate,
@@ -245,6 +246,46 @@ def list_functions(
         page=result["page"],
         page_size=result["page_size"],
     )
+
+
+@router.get(
+    "/{project_id}/baselines/field-provenance",
+    response_model=list[FieldProvenanceOut],
+)
+def list_field_provenance(
+    project_id: int,
+    target_type: str = Query(pattern="^(function|feature_point)$"),
+    target_id: int = Query(),
+    session: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> list[FieldProvenanceOut]:
+    """字段级来源列表（19 期 T310a · AC-525 读接口段）。
+
+    **不套分页信封**（返回 `list[FieldProvenanceOut]`，保持契约 PAIRS 只加 1 对）。
+    权限沿用 `ensure_readable`（`_ensure_member` 口径：成员含访客可读，非成员
+    403 `NOT_PROJECT_MEMBER`）；目标实体不存在 → 既有 404。
+    """
+    service.ensure_readable(session, project_id=project_id, actor=user)
+    rows = service.list_field_provenance(
+        session,
+        project_id=project_id,
+        target_type=target_type,
+        target_id=target_id,
+    )
+    return [
+        FieldProvenanceOut(
+            target_type=row.target_type,
+            target_id=row.target_id,
+            field_name=row.field_name,
+            content_fragment=row.content_fragment,
+            source_type=row.source_type,
+            source_document_id=row.source_document_id,
+            source_document_version_id=row.source_document_version_id,
+            source_analysis_id=row.source_analysis_id,
+            written_at=row.written_at,
+        )
+        for row in rows
+    ]
 
 
 @router.post(
