@@ -20,11 +20,16 @@
 - 固化 / 撤销 **走真实端点**，断言只针对端点写出的结果。
 """
 
+import re
+
 import pytest
 from playwright.sync_api import Page, expect
+from sqlalchemy import text
 
+from tests.e2e.helpers import baseline_node
 from tests.e2e.helpers import unique_name as _name
 from tests.e2e.support import (
+    _session,
     count_label_mappings,
     mark_analysis_succeeded,
     seed_match_results,
@@ -253,13 +258,15 @@ def test_ac_447_reviewed_banner_matches_active_labels_ui(
     expect(banner).to_contain_text("本轮已评审 2 条 / 共 3 条")
     print("[断言] AC-447：提示条「本轮已评审 2 条 / 共 3 条」= 接口 active 2 条 + 主表 3 行")
 
-    # ---- ② 行级【已固化】Tag：只挂在已固化的两行 ----
+    # ---- ② 行级【已应用】Tag：只挂在已应用的（有 active 标签的）两行 ----
+    # 19 期 T313a/b（AC-528 / D8）：渲染文案由「已固化」改为「已应用」；
+    # **命中口径不变**（仍按 `applied-labels` 的 `status === 'active'`）。
     expect(
         wide_admin_page.get_by_test_id(f"match-entity-reviewed-{row_x}")
     ).to_be_visible()
     expect(
         wide_admin_page.get_by_test_id(f"match-entity-reviewed-{row_x}")
-    ).to_have_text("已固化")
+    ).to_have_text("已应用")
     expect(
         wide_admin_page.get_by_test_id(f"match-entity-reviewed-{row_y}")
     ).to_be_visible()
@@ -267,7 +274,7 @@ def test_ac_447_reviewed_banner_matches_active_labels_ui(
     expect(
         wide_admin_page.get_by_test_id(f"match-entity-reviewed-{row_z}")
     ).to_have_count(0)
-    print("[断言] 行级 Tag：两条已固化行有「已固化」，未固化行没有")
+    print("[断言] 行级 Tag：两条已应用行有「已应用」，未固化行没有")
 
     # ---- 红线专项：加了 Tag 后行高仍 ≤ 40px（不许被 Tag 撑成两行）----
     heights = wide_admin_page.evaluate(
@@ -319,7 +326,7 @@ def test_ac_447_reviewed_banner_matches_active_labels_ui(
     expect(
         wide_admin_page.get_by_test_id(f"match-entity-reviewed-{row_z}")
     ).to_be_visible()
-    print("[断言] 固化后（不刷新）：提示条变「2 条 / 共 2 条」、该行出现【已固化】Tag")
+    print("[断言] 固化后（不刷新）：提示条变「2 条 / 共 2 条」、该行出现【已应用】Tag")
     shot(wide_admin_page, "ac447-after-apply")
 
 
@@ -351,7 +358,7 @@ def test_ac_448_reviewed_not_shown_in_accumulated_view_ui(
     expect(
         wide_admin_page.get_by_test_id("match-aggregate-stats")
     ).to_have_count(0)
-    print("[断言] 批次视图：提示条 + 2 个已固化 Tag + 批次统计条（无聚合统计条）")
+    print("[断言] 批次视图：提示条 + 2 个已应用 Tag + 批次统计条（无聚合统计条）")
 
     # ---- 切到累加视图 ----
     _switch_view(wide_admin_page, "累加视图")
@@ -390,5 +397,166 @@ def test_ac_448_reviewed_not_shown_in_accumulated_view_ui(
     expect(
         wide_admin_page.get_by_test_id(f"match-entity-reviewed-{row_y}")
     ).to_be_visible()
-    print("[断言] 切回批次视图：提示条与两个已固化 Tag 恢复")
+    print("[断言] 切回批次视图：提示条与两个已应用 Tag 恢复")
     shot(wide_admin_page, "ac448-back-to-batch")
+
+
+# ------------------------------------------------------------------ 19 期 T313b
+
+
+def _seed_writeback_provenance(
+    *,
+    project_id: int,
+    function_id: int,
+    field_name: str,
+    content_fragment: str,
+    document_id: int,
+    document_version_id: int,
+    analysis_id: int,
+) -> None:
+    """直写一行 `baseline_field_provenance`（19 期增量回写来源口径，与 T311 同款）。
+
+    只为本文件「详情面板有 provenance 字段标『已回写』」造数；写库直写、读走
+    真实接口 + 真实页面。
+    """
+    session = _session()
+    try:
+        session.execute(
+            text(
+                "INSERT INTO baseline_field_provenance "
+                "(project_id, target_type, target_id, field_name, content_fragment, "
+                " source_type, source_document_id, source_document_version_id, "
+                " source_analysis_id) "
+                "VALUES (:pid, 'function', :fid, :fn, :frag, 'incremental_writeback', "
+                " :doc, :ver, :aid)"
+            ),
+            {
+                "pid": project_id,
+                "fid": function_id,
+                "fn": field_name,
+                "frag": content_fragment,
+                "doc": document_id,
+                "ver": document_version_id,
+                "aid": analysis_id,
+            },
+        )
+        session.commit()
+    finally:
+        session.close()
+
+
+@pytest.mark.task("T313b")
+def test_ac_528_applied_tag_tooltip_and_written_back_mark_ui(
+    wide_admin_page: Page, api, make_user, shot
+) -> None:
+    """AC-528（e2e 段）：「已应用」Tag + 中文 Tooltip + 详情面板「已回写」标。
+
+    1. 行级 Tag 文案「已应用」（不再是「已固化」），hover 出中文 Tooltip
+       （「匹配结论已应用（标签生效）；字段内容是否回写见基线详情」；无原码 / 无裸 id）；
+    2. **命中口径不变**：仅 active 标签的两行有标，第三行没有；顶部提示条 X/Y 仍 2 / 3；
+    3. 详情面板：有 provenance 的字段（约束条件）标「已回写」；无 provenance 的字段
+       （功能描述）不标；不出现「未知来源」；
+    4. 增量分析页与基线详情页均无「已固化」渲染文本残留。
+    """
+    ctx = _prepare(api, make_user)
+    row_x, row_y, row_z = ctx["row_ids"]
+    project_id = int(ctx["project"]["id"])
+    function_id = int(ctx["function_x"]["id"])
+
+    # 功能「账号密码登录」补两字段值 + **只给「约束条件」**写回写 provenance
+    # （功能描述无 provenance → 作对照，验证「仅 provenance 字段标『已回写』」）
+    patched = api.ctx.patch(
+        f"/api/projects/{project_id}/baselines/functions/{function_id}",
+        data={"constraints": "旧约束\n新约束", "function_desc": "登录功能描述"},
+        headers=_headers(api),
+    )
+    assert patched.status == 200, patched.text()
+    _seed_writeback_provenance(
+        project_id=project_id,
+        function_id=function_id,
+        field_name="constraints",
+        content_fragment="新约束",
+        document_id=int(ctx["uploaded"]["document"]["id"]),
+        document_version_id=int(ctx["uploaded"]["version"]["id"]),
+        analysis_id=int(ctx["analysis_id"]),
+    )
+
+    wide_admin_page.reload()
+    _open_match_panel(wide_admin_page, ctx["project"]["name"])
+    expect(wide_admin_page.get_by_test_id("match-entity-table")).to_be_visible(
+        timeout=60_000
+    )
+    expect(_main_table_rows(wide_admin_page)).to_have_count(3, timeout=60_000)
+
+    # ---- ① 进度条 X/Y 断言保持原样（口径不动）：2 / 3 ----
+    banner = wide_admin_page.get_by_test_id("match-reviewed-banner")
+    expect(banner).to_be_visible(timeout=30_000)
+    expect(banner).to_contain_text("本轮已评审 2 条 / 共 3 条")
+
+    # ---- ② 行级 Tag：「已应用」；命中口径不变（未固化的第三行无标）----
+    reviewed_x = wide_admin_page.get_by_test_id(f"match-entity-reviewed-{row_x}")
+    expect(reviewed_x).to_be_visible(timeout=30_000)
+    expect(reviewed_x).to_have_text("已应用")
+    expect(
+        wide_admin_page.get_by_test_id(f"match-entity-reviewed-{row_y}")
+    ).to_have_text("已应用")
+    expect(
+        wide_admin_page.get_by_test_id(f"match-entity-reviewed-{row_z}")
+    ).to_have_count(0)
+
+    # ---- ③ hover → 中文 Tooltip（无原码 / 无裸 id）----
+    reviewed_x.hover()
+    tooltip = wide_admin_page.locator(".ant-tooltip:visible")
+    expect(tooltip).to_be_visible(timeout=15_000)
+    expect(tooltip).to_contain_text(
+        "匹配结论已应用（标签生效）；字段内容是否回写见基线详情"
+    )
+    tooltip_text = tooltip.inner_text()
+    assert re.search(r"MATCH_WRITEBACK|#\d+", tooltip_text) is None, (
+        f"Tooltip 出现原码 / 裸 id：{tooltip_text!r}"
+    )
+    assert "incremental_writeback" not in tooltip_text, (
+        f"Tooltip 出现来源原码：{tooltip_text!r}"
+    )
+    # 页面渲染文本无「已固化」残留
+    assert "已固化" not in wide_admin_page.locator("body").inner_text(), (
+        "增量分析页仍有「已固化」渲染文本"
+    )
+    wide_admin_page.wait_for_timeout(350)
+    shot(wide_admin_page, "ac-528-tag-tooltip", full_page=False)
+
+    # ---- ④ 基线管理 → 功能详情：有 provenance 的字段标「已回写」，无 provenance 不标 ----
+    wide_admin_page.get_by_role("tab", name="基线管理").click()
+    expect(wide_admin_page.get_by_test_id("baseline-keyword")).to_be_visible(
+        timeout=60_000
+    )
+    node = baseline_node(wide_admin_page, "function", function_id)
+    expect(node).to_be_visible(timeout=60_000)
+    node.click()
+    expect(wide_admin_page.get_by_test_id("baseline-detail-title")).to_have_text(
+        "账号密码登录"
+    )
+
+    written_back = wide_admin_page.get_by_test_id(
+        "baseline-detail-written-back-constraints"
+    )
+    expect(written_back).to_be_visible(timeout=15_000)
+    expect(written_back).to_have_text("已回写")
+    expect(
+        wide_admin_page.get_by_test_id("baseline-detail-written-back-function_desc")
+    ).to_have_count(0)
+    expect(
+        wide_admin_page.get_by_test_id("baseline-detail-written-back-api_info")
+    ).to_have_count(0)
+
+    panel = wide_admin_page.get_by_test_id("baseline-detail-panel")
+    assert "未知来源" not in panel.inner_text()
+    assert "已固化" not in wide_admin_page.locator("body").inner_text(), (
+        "基线详情页仍有「已固化」渲染文本"
+    )
+    wide_admin_page.wait_for_timeout(300)
+    shot(wide_admin_page, "ac-528-written-back", full_page=False)
+    print(
+        "[断言] AC-528：行级 Tag「已应用」+ 中文 Tooltip（无原码/裸 id）+ "
+        "详情仅 provenance 字段标「已回写」，页面无「已固化」"
+    )
