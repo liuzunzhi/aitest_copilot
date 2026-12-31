@@ -57,6 +57,18 @@ import type {
   PointDialogState,
 } from './ProjectBaselineTreeDialogs'
 
+/**
+ * 19 期 T312（AC-527 / D7）：增量分析【应用变更】成功后派发的事件名。
+ *
+ * 与 `MatchAnalysisPanel.tsx` 派发处一致（3 文件限额内不新增共享模块）。
+ */
+const BASELINE_WRITEBACK_EVENT = 'baseline:writeback-applied'
+
+interface BaselineWritebackDetail {
+  projectId?: number
+  analysisId?: number
+}
+
 interface Props {
   projectId: number
   /** 写操作限项目管理员（后端 403 NOT_PROJECT_ADMIN）。 */
@@ -223,6 +235,59 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
     },
     [projectId, points],
   )
+
+  /**
+   * 回写成功后的静默刷新（19 期 T312 · AC-527 / D7 / R48）。
+   *
+   * 三步缺一不可：
+   * ① `setPoints({})` 清空功能点缓存——`loadPoints` 命中 `points[fnId]` 即 return，
+   *    不清的话已展开功能点永远停在旧值；
+   * ② `reload()` 重取模块 / 功能（标签、字段随接口刷新）；
+   * ③ 只为**已展开**的功能节点重取功能点（未展开的不拉，不扩请求量）。
+   *
+   * **不整页 reload、不轮询、不 remount**：树组件与展开状态原地保留，刷新静默。
+   */
+  const refreshAfterWriteback = useCallback(async () => {
+    setPoints({})
+    await reload()
+    const expandedFunctionIds = expandedKeys
+      .filter((key) => key.startsWith('f-'))
+      .map((key) => Number(key.slice(2)))
+      .filter((id) => Number.isFinite(id))
+    if (!expandedFunctionIds.length) return
+    try {
+      const lists = await Promise.all(
+        expandedFunctionIds.map(async (functionId) => {
+          const list = await listBaselineFeaturePoints(projectId, functionId)
+          return [functionId, list] as const
+        }),
+      )
+      setPoints((prev) => {
+        const next = { ...prev }
+        for (const [functionId, list] of lists) {
+          // 缓存已被清空 → 回填新值；若期间已有新数据（用户刚展开 / 先到的刷新）
+          // 则不覆盖，避免旧响应盖掉新值。
+          if (!next[functionId]) next[functionId] = list
+        }
+        return next
+      })
+    } catch (error) {
+      message.error(errorMessage(error))
+    }
+  }, [projectId, reload, expandedKeys])
+
+  /** 订阅回写成功事件：只认本项目的，卸载 / 切项目时清掉监听（R48）。 */
+  useEffect(() => {
+    const onWritebackApplied = (event: Event) => {
+      const detail = (event as CustomEvent<BaselineWritebackDetail>).detail
+      if (detail?.projectId !== projectId) return
+      void refreshAfterWriteback()
+    }
+    window.addEventListener(BASELINE_WRITEBACK_EVENT, onWritebackApplied)
+    return () => {
+      window.removeEventListener(BASELINE_WRITEBACK_EVENT, onWritebackApplied)
+    }
+  }, [projectId, refreshAfterWriteback])
 
   /* ------------------------------------------------------------ 标签面板 */
 

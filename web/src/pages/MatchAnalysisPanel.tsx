@@ -1281,6 +1281,14 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
         text += `并回写字段 ${labels.join('、')}（模型调用 ${result.writeback_model_call_count} 次）`
       }
       message.success(text)
+      // 19 期 T312（AC-527 / D7）：**写入成功**后通知基线页静默刷新。
+      // 事件名与 `ProjectBaselineTree.tsx` 的订阅常量一致（3 文件限额内不新增共享模块）。
+      // 409 冲突（上面 return 的 conflicts 分支）/ 失败（catch）都不派发。
+      window.dispatchEvent(
+        new CustomEvent('baseline:writeback-applied', {
+          detail: { projectId, analysisId },
+        }),
+      )
       // 固化成功后清空主表勾选：同一批再点一次必然 409（标签已存在），
       // 留着勾选只会诱导用户点出冲突。
       setSelectedRowIds([])
