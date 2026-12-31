@@ -3305,6 +3305,17 @@ def apply_match_results(
 
     extracted = apply_engine.extract_writeback_fields(provider, inputs=inputs)
     model_call_count = 1
+
+    # ★ T306：语义校验**必须在比较（plan_writeback）之前**——
+    #   结构不合法的值若先进比较，会被误报成「内容冲突」（AC-522）。
+    #   校验不过 → 整批不写（不写字段 / 不写标签 / 不建 revision）：
+    #   本函数在此之前**没有任何写操作**，直接抛错即可保证零写入。
+    mismatches = apply_engine.find_writeback_field_mismatches(extracted)
+    if mismatches:
+        raise apply_engine.MatchWritebackFieldMismatch(
+            "回写字段语义校验不通过，请检查抽取结果", detail=mismatches
+        )
+
     planned, conflicts, needs_confirm = apply_engine.plan_writeback(
         targets,
         extracted,

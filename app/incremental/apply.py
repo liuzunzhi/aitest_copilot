@@ -20,6 +20,7 @@
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -109,6 +110,34 @@ WRITEBACK_SYSTEM_PREFIX = "[MATCH_SEMANTIC] [MATCH_WRITEBACK]"
 WRITEBACK_REASON_OVERWRITE = "function_desc_overwrite"
 WRITEBACK_REASON_CONFLICT = "append_conflict"
 
+# ------------------------------------------------------------ T306 语义校验
+#
+# `api_info` 的四段结构（接口路径 / 请求方式 / 请求数据 / 返回数据）是
+# **抽取契约与校验判据的同一处定义**（19 期 F2）：
+#   - `API_INFO_SEGMENTS` 喂给 `WRITEBACK_SYSTEM_PROMPT` → 模型知道要输出什么；
+#   - 同一组段名喂给 `_is_api_info_block` → 代码判定「是不是这个结构」。
+# 两处分开写就会出现「模型自由输出 → 校验大面积不过 → 整批 409 不可用」。
+API_INFO_SEGMENTS: tuple[str, ...] = (
+    "接口路径",
+    "请求方式",
+    "请求数据",
+    "返回数据",
+)
+
+# 各段的示例值（只进 prompt，不参与判定）。
+_API_INFO_SEGMENT_EXAMPLES: dict[str, str] = {
+    "接口路径": "/api/user/login",
+    "请求方式": "POST",
+    "请求数据": "username、password",
+    "返回数据": "code、data",
+}
+
+# prompt 里那段「四段结构」正文——由上面的常量生成，与判据同源。
+_API_INFO_CONTRACT_LINES: str = "\n".join(
+    f"  {segment}：{_API_INFO_SEGMENT_EXAMPLES[segment]}"
+    for segment in API_INFO_SEGMENTS
+)
+
 WRITEBACK_SYSTEM_PROMPT = f"""{WRITEBACK_SYSTEM_PREFIX} 你是需求变更字段回写抽取助手。给定一批本次【应用变更】的目标实体、原文上下文、diff 增删行与目标当前四字段，抽取本次变更确实需要写回基线的字段。
 
 要求：
@@ -116,6 +145,9 @@ WRITEBACK_SYSTEM_PROMPT = f"""{WRITEBACK_SYSTEM_PREFIX} 你是需求变更字段
 - **只输出本次变更确实涉及的字段**；未涉及的字段不要输出，不要整条覆盖；不要输出 description / ui_elements / name 等其他字段；
 - 字段值必须是非空字符串；不要把现有值原样抄回来凑数；
 - 不要修改目标类型与 id，只能使用输入清单中出现的 target_type / target_id；
+- **api_info 必须是「接口信息四段结构」：四段各占一行、顺序不限，但四段必须齐全**，格式逐字如下：
+{_API_INFO_CONTRACT_LINES}
+  四段之外不要写任何其它文字（不要写说明、不要写 Markdown 代码块）；**约束类句子不要写进 api_info**（如「登录失败响应应包含剩余失败次数」这类句子应写进 constraints）；
 - 只输出 JSON 数组，不要输出任何解释或 Markdown；没有可回写字段时输出空数组 []。
 
 输出格式：
@@ -129,6 +161,124 @@ class MatchWritebackConflict(AppError):
 
     status_code = 409
     code = "MATCH_WRITEBACK_CONFLICT"
+
+
+class MatchWritebackFieldMismatch(AppError):
+    """回写字段语义校验不过（`api_info` 不是四段结构），整批不写（409）。
+
+    **与 `MATCH_WRITEBACK_CONFLICT` 是两回事**：那条是「内容与现有值不同，
+    确认后可追加」；这条是「内容根本不是这个字段该有的结构」——没有可追加
+    的语义，确认多少次都没用，所以**不给二次确认**（前端呈单列说明块）。
+    """
+
+    status_code = 409
+    code = "MATCH_WRITEBACK_FIELD_MISMATCH"
+
+
+# 语义校验不过时的原因文案（直接进 409 detail，前端单列说明块展示）。
+# **用中文整句而不是机器码**：这条原因是「结构不对」的完整解释，
+# 不是一个可枚举的小集合，前端不需要再维护一张映射表。
+WRITEBACK_REASON_FIELD_MISMATCH = (
+    "接口信息必须是四段结构（接口路径 / 请求方式 / 请求数据 / 返回数据），"
+    "本次抽取的内容不是该结构"
+)
+
+# 一行里的「段名 + 分隔符」：
+# - 段名**由 `API_INFO_SEGMENTS` 生成**（与抽取契约同源，改一处两处一起变）；
+# - 分隔符容忍全角冒号 / 半角冒号 / 全角等号 / 半角等号。
+_API_INFO_LABEL_RE = re.compile(
+    rf"(?P<label>{'|'.join(API_INFO_SEGMENTS)})\s*[：:=＝]"
+)
+
+# 行首允许的项目符号 / 序号前缀（模型常加 `-` / `1.` / `•`）。
+_API_INFO_LINE_PREFIX_RE = re.compile(r"(?:[-*•]|\d+[.、)])$")
+
+
+def _is_api_info_block(text: str | None) -> bool:
+    """判断一段文本是不是 `api_info` 的四段结构（纯函数、零模型调用）。
+
+    判据（与 `WRITEBACK_SYSTEM_PROMPT` 里的抽取契约同源 —— spec §3.2 F2）：
+    - **四段齐全**：接口路径 / 请求方式 / 请求数据 / 返回数据 各出现一次，
+      缺一不可；
+    - **容忍顺序**：四段的先后次序不限；
+    - **容忍全半角标点**：段名后的分隔符可以是 `：` / `:` / `＝` / `=`；
+    - **四段之外不许有别的文字**：约束类句子（如「登录失败响应应包含剩余
+      失败次数」）不是四段结构，因此被判否。
+
+    **只判结构，不判语义**（验证约定 §8：模型负责语义判断与内容生成，
+    代码只做边界校验与兜底）。任何一条不满足 → 判否 → 调用方整批 409
+    不写（见 `MatchWritebackFieldMismatch`）。
+    """
+    if not text or not str(text).strip():
+        return False
+    normalized = str(text).replace("\r\n", "\n").replace("\r", "\n")
+    labels: list[str] = []
+    for raw_line in normalized.split("\n"):
+        line = raw_line.strip()
+        if not line:
+            continue
+        matches = list(_API_INFO_LABEL_RE.finditer(line))
+        if not matches:
+            # 段外文字（约束类句子 / 说明文字）→ 不是四段结构
+            return False
+        head = line[: matches[0].start()].strip()
+        if head and not _API_INFO_LINE_PREFIX_RE.fullmatch(head):
+            # 段名之前还有别的字 → 不是四段结构
+            return False
+        for index, match in enumerate(matches):
+            label = match.group("label")
+            if label in labels:
+                # 同段重复 → 结构不唯一，判否
+                return False
+            tail = (
+                matches[index + 1].start()
+                if index + 1 < len(matches)
+                else len(line)
+            )
+            value = line[match.end() : tail].strip().strip("；;，,、").strip()
+            if not value:
+                # 段内容为空 → 四段不齐全，判否
+                return False
+            labels.append(label)
+    return sorted(labels) == sorted(API_INFO_SEGMENTS)
+
+
+# 字段级语义校验规则：**只对 `api_info` 有结构判据**（D4 / D5）。
+# 其余三个字段是自由文本，代码不做语义主判（验证约定 §8：模型负责语义
+# 判断与内容生成，代码只做边界校验与兜底）。
+WRITEBACK_SEMANTIC_RULES: dict[str, Callable[[str], bool]] = {
+    "api_info": _is_api_info_block,
+}
+
+
+def find_writeback_field_mismatches(
+    extracted: dict[tuple[str, int], dict[str, str]],
+) -> list[dict]:
+    """逐 target 逐字段做语义校验，返回被拦明细（空列表 = 全部通过）。
+
+    **只校验本次抽取出来的待写值**（存量值不校验 —— 存量自由文本不该被
+    本期规则打回，D5 ③）。明细三键：`field`（被拦字段）/ `reason`（原因，
+    中文）/ `text`（原句），前端按单列说明块展示。
+    """
+    blocked: list[dict] = []
+    for fields in extracted.values():
+        for field_name in WRITEBACK_FIELDS:
+            value = fields.get(field_name)
+            if value is None:
+                continue
+            rule = WRITEBACK_SEMANTIC_RULES.get(field_name)
+            if rule is None:
+                continue
+            if rule(value):
+                continue
+            blocked.append(
+                {
+                    "field": field_name,
+                    "reason": WRITEBACK_REASON_FIELD_MISMATCH,
+                    "text": value,
+                }
+            )
+    return blocked
 
 
 class MatchWritebackConfirmRequired(AppError):
@@ -751,17 +901,21 @@ def write_labels(
 
 
 __all__ = [
+    "API_INFO_SEGMENTS",
     "CLEAR_REASON",
     "WRITEBACK_FIELDS",
+    "WRITEBACK_SEMANTIC_RULES",
     "LabelableTarget",
     "MatchWritebackConflict",
     "MatchWritebackConfirmRequired",
+    "MatchWritebackFieldMismatch",
     "WriteResult",
     "clear_previous",
     "collect_labelable",
     "extract_diff_added_removed",
     "extract_raw_context",
     "extract_writeback_fields",
+    "find_writeback_field_mismatches",
     "load_active_targets",
     "normalize_writeback_lines",
     "parse_writeback_output",

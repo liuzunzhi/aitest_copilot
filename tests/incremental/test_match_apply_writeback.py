@@ -212,7 +212,13 @@ def test_ac_516_writeback_four_fields_only_changed_and_both_audits(db: Session):
                 "fields": {
                     "constraints": "同一账号连续失败5次锁定15分钟",
                     "function_desc": "账号密码登录功能",
-                    "api_info": "POST /api/auth/login",
+                    # T306：`api_info` 只收四段结构（契约与判据同源）
+                    "api_info": (
+                        "接口路径：/api/auth/login\n"
+                        "请求方式：POST\n"
+                        "请求数据：username、password\n"
+                        "返回数据：code、data"
+                    ),
                 },
             },
             {
@@ -246,7 +252,12 @@ def test_ac_516_writeback_four_fields_only_changed_and_both_audits(db: Session):
     db.refresh(point)
     assert function.constraints == "同一账号连续失败5次锁定15分钟"
     assert function.function_desc == "账号密码登录功能"
-    assert function.api_info == "POST /api/auth/login"
+    assert function.api_info == (
+        "接口路径：/api/auth/login\n"
+        "请求方式：POST\n"
+        "请求数据：username、password\n"
+        "返回数据：code、data"
+    )
     assert function.expected_results == "原有预期结果"
     assert function.version_no == 2
     assert point.constraints == "全站启用HTTPS并强制跳转"
@@ -907,3 +918,252 @@ def test_ac_516_member_can_writeback_guest_forbidden(db: Session):
     assert outcome.reviewed_count == 1
     assert function.constraints == "成员回写约束"
     assert function.version_no == 2
+
+
+# ---------------------------------------------------------------- T306 语义校验
+#
+# AC-522：抽取把**约束类句子**写进 `api_info` → 整批 409
+# `MATCH_WRITEBACK_FIELD_MISMATCH`、零写入（不写字段 / 不写标签 / 不建 revision）。
+#
+# AC-521：`api_info` 为空、抽取返回**四段结构** → 写入成功且四段各占一行。
+#
+# F2（契约与校验判据同源）：抽取 prompt 里写明的四段，与代码判据认的四段
+# 是**同一份定义**——否则模型自由输出 → 校验大面积不过 → 整批 409 不可用。
+
+# 合法的四段结构（与 `apply_engine.API_INFO_SEGMENTS` 逐字一致）。
+VALID_API_INFO = (
+    "接口路径：/api/auth/login\n"
+    "请求方式：POST\n"
+    "请求数据：username、password\n"
+    "返回数据：code、data"
+)
+
+# 约束类句子——AC-522 里的原句。
+CONSTRAINT_SENTENCE = "登录失败响应应包含剩余失败次数"
+
+
+def test_ac_522_constraint_sentence_in_api_info_blocks_whole_batch(db: Session):
+    """约束句写进 api_info → 409 FIELD_MISMATCH；整批零写入；只调 1 次模型。"""
+    chain, analysis, function, point = _setup(db, point=True)
+    function.constraints = "原有约束"
+    db.flush()
+    _seed_match(
+        db,
+        chain,
+        analysis,
+        target_type="function",
+        target_id=function.id,
+        entity_name="登录失败",
+    )
+    _seed_match(
+        db,
+        chain,
+        analysis,
+        target_type="feature_point",
+        target_id=point.id,
+        entity_name="传输层",
+    )
+    revisions_before = _count(
+        db, BaselineRevision, BaselineRevision.project_id == chain["project"].id
+    )
+    items = [
+        _item("function", function.id),
+        _item("feature_point", point.id),
+    ]
+    # 功能点那条是**完全合法**的 constraints：若语义校验发生在比较之后，
+    # 它会被写成；只有「整批不写」才说明被拦的是整个批次。
+    provider = _provider(
+        [
+            {
+                "target_type": "function",
+                "target_id": function.id,
+                "fields": {"api_info": CONSTRAINT_SENTENCE},
+            },
+            {
+                "target_type": "feature_point",
+                "target_id": point.id,
+                "fields": {"constraints": "合法约束"},
+            },
+        ]
+    )
+
+    with pytest.raises(apply_engine.MatchWritebackFieldMismatch) as excinfo:
+        _run(db, chain, analysis, items, provider)
+
+    exc = excinfo.value
+    assert exc.code == "MATCH_WRITEBACK_FIELD_MISMATCH"
+    assert exc.status_code == 409
+    detail = exc.extra["detail"]
+    assert len(detail) == 1
+    assert detail[0]["field"] == "api_info"
+    assert detail[0]["text"] == CONSTRAINT_SENTENCE
+    assert detail[0]["reason"]
+
+    # 整批不写：一个字段都不写、标签不写、revision 不建、审计不写
+    db.refresh(function)
+    db.refresh(point)
+    assert function.api_info is None
+    assert function.constraints == "原有约束"
+    assert function.version_no == 1
+    assert point.constraints is None
+    assert _count(db, BaselineLabel) == 0
+    assert _count(
+        db,
+        BaselineRevision,
+        BaselineRevision.project_id == chain["project"].id,
+    ) == revisions_before
+    assert _audits(db, "baseline.function.update") == []
+    assert _audits(db, "baseline.feature_point.update") == []
+    assert _audits(db, "incremental.match.writeback") == []
+
+    # R42：≤1 次模型调用、不重试
+    assert len(provider.calls) == 1
+
+
+def test_ac_522_api_info_four_segment_block_passes(db: Session):
+    """四段结构 → 校验通过，正常写入（四段各占一行）。"""
+    chain, analysis, function, _ = _setup(db, point=False)
+    _seed_match(
+        db,
+        chain,
+        analysis,
+        target_type="function",
+        target_id=function.id,
+        entity_name="登录失败",
+    )
+    provider = _provider(
+        [
+            {
+                "target_type": "function",
+                "target_id": function.id,
+                "fields": {"api_info": VALID_API_INFO},
+            }
+        ]
+    )
+
+    outcome = _run(db, chain, analysis, [_item("function", function.id)], provider)
+
+    db.refresh(function)
+    assert function.api_info == VALID_API_INFO
+    assert function.api_info.split("\n") == [
+        "接口路径：/api/auth/login",
+        "请求方式：POST",
+        "请求数据：username、password",
+        "返回数据：code、data",
+    ]
+    assert outcome.writeback_written_fields == ["api_info"]
+    assert outcome.writeback_model_call_count == 1
+
+
+def test_ac_522_semantic_check_runs_before_comparison(db: Session):
+    """校验顺序不可颠倒：结构不合法 → 报 MISMATCH，不报 CONFLICT。
+
+    AC-522 断言「结构不合法不被报成冲突」：这里的存量 `api_info` 与待写值
+    **内容也不同**（若校验在比较之后，会先撞 CONFLICT）。
+    """
+    chain, analysis, function, _ = _setup(db, point=False)
+    function.api_info = "接口路径：/api/old\n请求方式：GET"
+    db.flush()
+    _seed_match(
+        db,
+        chain,
+        analysis,
+        target_type="function",
+        target_id=function.id,
+        entity_name="登录失败",
+    )
+    provider = _provider(
+        [
+            {
+                "target_type": "function",
+                "target_id": function.id,
+                "fields": {"api_info": CONSTRAINT_SENTENCE},
+            }
+        ]
+    )
+
+    with pytest.raises(apply_engine.MatchWritebackFieldMismatch) as excinfo:
+        _run(db, chain, analysis, [_item("function", function.id)], provider)
+
+    assert excinfo.value.code == "MATCH_WRITEBACK_FIELD_MISMATCH"
+    db.refresh(function)
+    assert function.api_info == "接口路径：/api/old\n请求方式：GET"
+    assert function.version_no == 1
+
+
+def test_ac_522_existing_free_text_api_info_is_not_validated(db: Session):
+    """存量自由文本不校验：只校验本次新写入值（D5 ③）。"""
+    chain, analysis, function, _ = _setup(db, point=False)
+    function.api_info = "登录接口 POST /api/auth/login"
+    db.flush()
+    _seed_match(
+        db,
+        chain,
+        analysis,
+        target_type="function",
+        target_id=function.id,
+        entity_name="登录失败",
+    )
+    # 待写值合法四段 → 语义校验放行；存量自由文本不参与判定
+    provider = _provider(
+        [
+            {
+                "target_type": "function",
+                "target_id": function.id,
+                "fields": {"api_info": VALID_API_INFO},
+            }
+        ]
+    )
+
+    with pytest.raises(apply_engine.MatchWritebackConflict) as excinfo:
+        _run(db, chain, analysis, [_item("function", function.id)], provider)
+
+    # 存量自由文本 vs 新四段 → 内容不同 → CONFLICT（不是 MISMATCH）
+    assert excinfo.value.code == "MATCH_WRITEBACK_CONFLICT"
+    db.refresh(function)
+    assert function.api_info == "登录接口 POST /api/auth/login"
+    assert function.version_no == 1
+
+
+def test_t306_prompt_and_judge_share_same_segments(db: Session):
+    """F2：抽取 prompt 写明的四段 = 校验判据认的四段（同源）。"""
+    prompt = apply_engine.WRITEBACK_SYSTEM_PROMPT
+    for segment in apply_engine.API_INFO_SEGMENTS:
+        assert segment in prompt, f"prompt 缺四段之一：{segment}"
+
+    # 判据认的四段就是常量里的四段（改一处必两处一起变）
+    assert set(apply_engine.API_INFO_SEGMENTS) == {
+        "接口路径",
+        "请求方式",
+        "请求数据",
+        "返回数据",
+    }
+    # prompt 里给模型看的示例格式，本地判据也认
+    assert apply_engine._is_api_info_block(VALID_API_INFO) is True
+    assert apply_engine._is_api_info_block(CONSTRAINT_SENTENCE) is False
+
+
+def test_t306_is_api_info_block_tolerates_order_and_punctuation(db: Session):
+    """判据容忍四段顺序与全半角标点，但四段必须齐全。"""
+    judge = apply_engine._is_api_info_block
+
+    # 顺序不限
+    assert (
+        judge(
+            "返回数据：code\n请求数据：username\n接口路径：/api/x\n请求方式：POST"
+        )
+        is True
+    )
+    # 半角冒号 / 等号也认
+    assert (
+        judge("接口路径: /api/x\n请求方式=POST\n请求数据: username\n返回数据: code")
+        is True
+    )
+    # 缺一段 → 判否
+    assert judge("接口路径：/api/x\n请求方式：POST\n请求数据：username") is False
+    # 约束类句子 → 判否
+    assert judge(CONSTRAINT_SENTENCE) is False
+    # 段外还有别的文字 → 判否
+    assert judge(f"{VALID_API_INFO}\n补充一句说明") is False
+    # 空值 → 判否
+    assert judge("接口路径：\n请求方式：POST\n请求数据：a\n返回数据：b") is False
