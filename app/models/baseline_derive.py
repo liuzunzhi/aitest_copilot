@@ -77,6 +77,14 @@ class BaselineDerive(Base):
     template_version: Mapped[int] = mapped_column(
         INTEGER(unsigned=True), nullable=False, comment="模板版本快照"
     )
+    # 19 期 T309（迁移 0046）：一次推导的模型调用总数（阶段1 章数 + 阶段2 归并 1 次）。
+    # 历史记录默认 0（不回填，R20）。
+    call_count: Mapped[int] = mapped_column(
+        INTEGER(unsigned=True),
+        nullable=False,
+        server_default=text("0"),
+        comment="一次推导的模型调用总数（阶段1 章数 + 阶段2 归并 1 次）",
+    )
     provider: Mapped[str] = mapped_column(
         String(32), nullable=False, server_default=text("'mock'")
     )

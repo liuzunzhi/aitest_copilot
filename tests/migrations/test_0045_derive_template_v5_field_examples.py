@@ -276,11 +276,19 @@ def test_derive_downgrade_refuses_when_prompt_was_edited(m0045):
 
 
 def test_ac_508_db_head_derive_is_v5_and_match_template_unchanged(m0045, m0044):
-    """AC-508：head 上推导模板 `version_no == 5` 且正文 == V5；匹配模板仍是 V4。"""
+    """AC-508：匹配模板在 head 仍是 V4；推导模板保留 V5 的成果（18 期 T297）。
+
+    19 期 T309 新增 `0046`（推导模板 V5→V6，只追加两句）后，head 上的
+    推导模板是 V6、版本号 6 —— 本用例改为断言 0045 的成果（匹配模板 V4 +
+    推导模板仍含 V5 输出 JSON 示例与字段分工段），精确 V5 逐字由
+    `test_0046` 的 `downgrade 0045` 往返与本文件的 `upgrade 0045` 钉住。
+    """
     derive = _read_template_from_db(DERIVE_TEMPLATE_NAME)
     assert derive is not None, f"模板 {DERIVE_TEMPLATE_NAME!r} 不存在"
-    assert derive[0] == 5, f"推导模板 version_no 应为 5，实际 {derive[0]}"
-    assert derive[1] == m0045.DERIVE_SYSTEM_PROMPT_V5
+    assert derive[0] >= 5, f"推导模板 version_no 应 ≥ 5，实际 {derive[0]}"
+    assert m0045.V5_OUTPUT_EXAMPLE in derive[1], "推导模板丢了 V5 输出 JSON 示例"
+    assert "12. 【字段分工】" in derive[1]
+    assert "13. 【接口信息】" in derive[1]
 
     match = _read_template_from_db(MATCH_TEMPLATE_NAME)
     assert match is not None, f"模板 {MATCH_TEMPLATE_NAME!r} 不存在"
@@ -295,7 +303,8 @@ def test_ac_508_db_head_derive_is_v5_and_match_template_unchanged(m0045, m0044):
 
 def test_ac_508_round_trip_restores_v4_then_v5(m0045, m0044):
     """真跑 `downgrade 0044` → 推导模板逐字还原 V4（匹配模板仍是 V4）
-    → `upgrade head` → 推导模板回到 V5。"""
+    → `upgrade 0045` → 推导模板逐字回到 V5 → `upgrade head` → 推导模板 >= V5
+    （19 期 `0046` 只追加两句，V5 成果保留）。"""
     try:
         down = _alembic("downgrade", "0044")
         assert down.returncode == 0, f"downgrade 失败：\n{down.stdout}\n{down.stderr}"
@@ -312,18 +321,31 @@ def test_ac_508_round_trip_restores_v4_then_v5(m0045, m0044):
         assert match[0] == 4 and match[1] == m0044.MATCH_SYSTEM_PROMPT_V4
         print("[断言] downgrade 0044：推导模板逐字还原 V4，匹配模板保持 V4")
 
-        up = _alembic("upgrade", "head")
-        assert up.returncode == 0, f"upgrade 失败：\n{up.stdout}\n{up.stderr}"
+        # 精确 V5：升到 0045（不直接 head —— head 已是 0046 的 V6）
+        up = _alembic("upgrade", "0045")
+        assert up.returncode == 0, f"upgrade 0045 失败：\n{up.stdout}\n{up.stderr}"
 
         derive = _read_template_from_db(DERIVE_TEMPLATE_NAME)
         assert derive is not None
-        assert derive[0] == 5, f"升级 head 后推导模板 version_no 应为 5，实际 {derive[0]}"
+        assert derive[0] == 5, f"升级 0045 后推导模板 version_no 应为 5，实际 {derive[0]}"
         assert derive[1] == m0045.DERIVE_SYSTEM_PROMPT_V5
 
         match = _read_template_from_db(MATCH_TEMPLATE_NAME)
         assert match is not None
         assert match[0] == 4 and match[1] == m0044.MATCH_SYSTEM_PROMPT_V4
-        print("[断言] upgrade head：推导模板回到 V5（version_no=5），匹配模板仍为 V4")
+        print("[断言] upgrade 0045：推导模板逐字回到 V5（version_no=5），匹配模板仍为 V4")
+
+        # 再升到 head（19 期 0046：V5→V6 只追加两句，V5 成果保留）
+        head = _alembic("upgrade", "head")
+        assert head.returncode == 0, f"upgrade head 失败：\n{head.stdout}\n{head.stderr}"
+        derive = _read_template_from_db(DERIVE_TEMPLATE_NAME)
+        assert derive is not None
+        assert derive[0] >= 5, f"升级 head 后推导模板 version_no 应 ≥ 5，实际 {derive[0]}"
+        assert m0045.V5_OUTPUT_EXAMPLE in derive[1]
+        match = _read_template_from_db(MATCH_TEMPLATE_NAME)
+        assert match is not None
+        assert match[0] == 4 and match[1] == m0044.MATCH_SYSTEM_PROMPT_V4
+        print("[断言] upgrade head：推导模板 >= V5（V5 成果保留），匹配模板仍为 V4")
     finally:
         # 无论断言成不成都把库拉回 head（中途失败不能让后续用例跑在 0044 上）
         _alembic("upgrade", "head")

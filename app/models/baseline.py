@@ -324,8 +324,87 @@ class BaselineLabel(Base):
     )
 
 
+class BaselineFieldProvenance(Base):
+    """基线字段级来源：每次字段写入的文本片段与来源（19 期 T309 · 迁移 `0046`）。
+
+    **只增不改**（R20 / R47）：每次回写 / 推导 / 人工写入**只 INSERT 一行**；
+    只记**本次实际写入的片段**（截断后），不存字段全量。
+
+    **不加外键、不加软删列、不绑 `revision_id`**：实体归档 / 快照更替后
+    历史来源仍要可读（外键会让删文档版本被 provenance 行挡住）。
+    """
+
+    __tablename__ = "baseline_field_provenance"
+    __table_args__ = (
+        Index("idx_bfp_target", "project_id", "target_type", "target_id"),
+        Index("idx_bfp_analysis", "source_analysis_id"),
+        CheckConstraint(
+            "target_type IN ('function','feature_point')",
+            name="ck_bfp_target_type",
+        ),
+        CheckConstraint(
+            "field_name IN "
+            "('constraints','expected_results','function_desc','api_info','description')",
+            name="ck_bfp_field",
+        ),
+        CheckConstraint(
+            "source_type IN ('derive','incremental_writeback','manual')",
+            name="ck_bfp_source_type",
+        ),
+        {
+            **_TABLE_OPTS,
+            "comment": "基线字段级来源：每次字段写入的文本片段与来源",
+        },
+    )
+
+    id: Mapped[int] = mapped_column(
+        BIGINT(unsigned=True),
+        primary_key=True,
+        autoincrement=True,
+        comment="主键",
+    )
+    project_id: Mapped[int] = mapped_column(
+        BIGINT(unsigned=True), nullable=False, comment="所属项目"
+    )
+    target_type: Mapped[str] = mapped_column(
+        String(16), nullable=False, comment="目标实体类型 function/feature_point"
+    )
+    target_id: Mapped[int] = mapped_column(
+        BIGINT(unsigned=True), nullable=False, comment="目标实体主键"
+    )
+    field_name: Mapped[str] = mapped_column(
+        String(32), nullable=False, comment="被写入字段"
+    )
+    content_fragment: Mapped[str] = mapped_column(
+        String(500), nullable=False, comment="本次实际写入的文本片段（截断后）"
+    )
+    source_type: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        comment="来源类型 incremental_writeback/derive/manual",
+    )
+    source_document_id: Mapped[int | None] = mapped_column(
+        BIGINT(unsigned=True), nullable=True, comment="来源文档"
+    )
+    source_document_version_id: Mapped[int | None] = mapped_column(
+        BIGINT(unsigned=True), nullable=True, comment="来源文档版本"
+    )
+    source_analysis_id: Mapped[int | None] = mapped_column(
+        BIGINT(unsigned=True),
+        nullable=True,
+        comment="来源增量分析批次（回写填）",
+    )
+    written_at: Mapped[datetime] = mapped_column(
+        DATETIME(fsp=3),
+        nullable=False,
+        server_default=text("CURRENT_TIMESTAMP(3)"),
+        comment="写入时间",
+    )
+
+
 __all__ = [
     "BaselineFeaturePoint",
+    "BaselineFieldProvenance",
     "BaselineFunction",
     "BaselineLabel",
     "BaselineModule",
