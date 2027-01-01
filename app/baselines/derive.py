@@ -956,6 +956,112 @@ def merge_same_domain_functions(
     return modules
 
 
+# ---------------------------------------------------------------- 19 期 T319：空模块剪枝（内容先下沉）
+
+# 19 期 T319（AC-535 / S1 / B2 / R20 / R44）：代码兜底只做两件事——
+# ① 空模块剪枝：完全空模块不落库；有模块级内容的空模块先把内容下沉到同域 / 同名
+#    目标功能（同字段换行追加去重），找不到承接目标则保留并标「空模块待处理」；
+# ② 既有 `merge_same_domain_functions` 的同名 / 明确映射窄兜底保持原样
+#    （**不扩 `is_interface_function` 做中文接口功能归并**、不引入相似度枚举）。
+EMPTY_MODULE_PENDING_PREFIX = "【空模块待处理】"
+
+# 模块级可承载内容的字段（`ui_elements` 一并纳入：只含它的模块同样不能静默丢内容）。
+_EMPTY_MODULE_CONTENT_FIELDS: tuple[str, ...] = (
+    "description",
+    "ui_elements",
+    "function_desc",
+    "api_info",
+    "constraints",
+    "expected_results",
+)
+
+
+def _module_has_content(module: CandidateNode) -> bool:
+    return any(
+        not _is_blank(getattr(module, field_name, None))
+        for field_name in _EMPTY_MODULE_CONTENT_FIELDS
+    )
+
+
+def _find_module_sink_target(
+    module: CandidateNode, modules: Sequence[CandidateNode]
+) -> CandidateNode | None:
+    """为空模块找「同域 / 同名」承接功能。
+
+    判据**复用 `merge_same_domain_functions` 的同域判据**（不新造相似度枚举）：
+    - 判据 ①（同名 · 最严）：目标功能核心名 == 模块核心名（`normalize_name`）；
+    - 判据 ②（明确映射）：模块名按路径键命中 `DOMAIN_ALIAS`，目标功能核心名包含
+      映射到的业务名（与 `_find_business_function` 判据 ② 同口径）。
+    """
+    module_core = normalize_name(module.name)
+    if not module_core:
+        return None
+    targets = [
+        child
+        for other in modules
+        if other is not module
+        for child in other.children
+        if child.entity_type == "function"
+    ]
+    # 判据 ①：同名（核心名逐字相等）
+    for function in targets:
+        if normalize_name(function.name) == module_core:
+            return function
+    # 判据 ②：明确映射（仅查既有有限枚举 DOMAIN_ALIAS，不做任意包含 / 相似度）
+    mapped = DOMAIN_ALIAS.get(_path_key(module.name))
+    if mapped:
+        for function in targets:
+            if mapped in normalize_name(function.name):
+                return function
+    return None
+
+
+def _sink_module_content(module: CandidateNode, target: CandidateNode) -> None:
+    """模块级字段逐字段换行追加到目标功能（逐行去重，保留原有内容）。"""
+    for field_name in _EMPTY_MODULE_CONTENT_FIELDS:
+        value = getattr(module, field_name, None)
+        if _is_blank(value):
+            continue
+        lines = [line for line in (value or "").splitlines() if line.strip()]
+        if not lines:
+            continue
+        setattr(
+            target,
+            field_name,
+            _append_unique_lines(getattr(target, field_name, None), lines),
+        )
+
+
+def prune_empty_modules(modules: list[CandidateNode]) -> list[CandidateNode]:
+    """19 期 T319（AC-535 / S1 / B2）：空模块剪枝（内容先下沉，不静默丢内容）。
+
+    - 完全空模块（无功能且模块级字段全空）→ 不落库（剪掉）；
+    - 有模块级内容的空模块 → 先下沉到同域 / 同名目标功能（同字段换行追加去重），
+      成功则剪枝；
+    - 找不到承接目标 → 保留模块并标「空模块待处理」（`rationale` 前缀）；
+    - 有功能的模块**逐字不变**。
+    """
+    kept: list[CandidateNode] = []
+    for module in modules:
+        if module.children:
+            kept.append(module)
+            continue
+        if not _module_has_content(module):
+            # 完全空模块：不落库（不产生空模块行）
+            continue
+        target = _find_module_sink_target(module, modules)
+        if target is not None:
+            _sink_module_content(module, target)
+            continue
+        original = module.rationale or ""
+        if not original.startswith(EMPTY_MODULE_PENDING_PREFIX):
+            module.rationale = (
+                f"{EMPTY_MODULE_PENDING_PREFIX}{original}"[:MAX_RATIONALE_LEN]
+            )
+        kept.append(module)
+    return kept
+
+
 # ---------------------------------------------------------------- 17 期 T288：疑似跳转标记（D9）
 
 
@@ -1534,6 +1640,9 @@ def run_derive(
     else:
         modules = stage1_modules
 
+    # 19 期 T319（AC-535 / S1 / B2）：空模块剪枝（有模块级内容先下沉，不静默丢内容）。
+    # 位置：阶段 2 之后、既有后处理之前（spec §5.3 ④）。
+    modules = prune_empty_modules(modules)
     # 17 期 T287：跨章节合并后做同域归并（兜底）；模板规则 13 仍是主路径。
     # 19 期 T318：代码兜底**仍在阶段 2 之后**。
     modules = merge_same_domain_functions(modules)
@@ -1561,6 +1670,7 @@ __all__ = [
     "DOMAIN_ALIAS",
     "DeriveResult",
     "EMPTY_CHAPTER_REASON",
+    "EMPTY_MODULE_PENDING_PREFIX",
     "LLM_OUTPUT_INVALID_REASON",
     "MERGE_INPUT_BUDGET_RATIO",
     "MERGE_SKIP_FUNCTION_COUNT_EXCEEDED",
@@ -1580,6 +1690,7 @@ __all__ = [
     "normalize_name",
     "parse_merge_output",
     "parse_modules",
+    "prune_empty_modules",
     "render_existing_brief",
     "run_derive",
     "sink_jump_expectations",
