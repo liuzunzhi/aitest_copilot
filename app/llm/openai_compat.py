@@ -9,8 +9,11 @@
   我们只要「一次 POST + 一次 JSON 解析」，SDK 太重；
 - **超时必填**：`httpx.Timeout(connect=5.0, read=timeout_seconds, ...)`，
   绝不允许出现无超时的网络调用；
-- **不传 `temperature`**：不同供应商的默认值差异大，
-  传固定值反而制造行为不一致；
+- **默认不传 `temperature`**（12.11 期取舍）：不同供应商的默认值差异大，
+  传固定值反而制造行为不一致。**19 期 T316a（AC-541 / D13）局部例外**：
+  仅「文档推导基线」链路（逐章分析 + 阶段 2 全局归并）**显式传 `temperature=0`**
+  以换取可复现（R49）；其余调用方保持 `LLMRequest.temperature=None`（不发该键），
+  请求体与改造前逐字节一致。**不要把全局默认改回固定值**——那会推翻 12.11 期取舍；
 - **`max_tokens` 可选**（12.11 期）：不传就**不发**这个键——请求体与改造前
   逐字节一致；传了就带上，给输出兜一个上界（见 `DEFAULT_MAX_TOKENS`）；
 - **思维链按模型族分派**（12.11 期）：`disable_thinking` 开启时按**模型名**
@@ -260,6 +263,11 @@ class OpenAICompatProvider:
                 {"role": "user", "content": req.user},
             ],
         }
+        # 19 期 T316a（AC-541 / D13）：**只有显式给了 `temperature` 才写进 body**。
+        # 默认 `None` 不发该键——请求体与 12.11 期现状逐字节一致；
+        # 仅推导链路显式传 0（可复现，R49）。
+        if req.temperature is not None:
+            payload["temperature"] = req.temperature
         # 12.11 期：关闭思维链（**按模型族分派**，匹配不到就不注入——
         # 发错参数供应商会直接 400，比慢更糟）。
         if self.disable_thinking:

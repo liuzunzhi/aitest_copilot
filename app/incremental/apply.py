@@ -585,7 +585,8 @@ def extract_writeback_fields(
     request = LLMRequest(
         system=WRITEBACK_SYSTEM_PROMPT,
         user=json.dumps(inputs, ensure_ascii=False),
-        temperature=0.0,
+        # 19 期 T316a（AC-541 / D13）：去掉显式 `temperature=0.0` —— 默认 `None` =
+        # 不传该键（「仅推导链路显式传 0」），回写抽取请求体与改造前逐字节一致。
     )
     try:
         response = provider.chat(request)

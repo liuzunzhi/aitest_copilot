@@ -131,17 +131,39 @@ def test_ac_111_body_shape():
 
 
 def test_ac_111_body_has_no_temperature_or_max_tokens():
-    """本期不传 temperature / max_tokens——不同供应商默认值差异大。"""
+    """默认不传 temperature（`LLMRequest.temperature` 默认 `None`）/ max_tokens。
+
+    19 期 T316a（AC-541 / D13）：只有显式给值（推导链路传 0）才写 `temperature`；
+    默认请求体仍不含该键——与 12.11 期现状逐字节一致（不推翻既有取舍）。
+    """
     seen: dict = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen["body"] = json.loads(request.content)
         return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
 
-    _provider(handler).chat(LLMRequest(system="s", user="u"))
+    request = LLMRequest(system="s", user="u")
+    assert request.temperature is None, "默认 temperature 应为 None（不传）"
+    _provider(handler).chat(request)
 
     assert "temperature" not in seen["body"]
     assert "max_tokens" not in seen["body"]
+
+
+def test_ac_541_explicit_temperature_zero_is_sent():
+    """19 期 T316a（AC-541 / D13）：显式 `temperature=0` → 请求体含 `temperature: 0`。"""
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
+
+    request = LLMRequest(system="s", user="u", temperature=0)
+    assert request.temperature == 0
+    _provider(handler).chat(request)
+
+    assert "temperature" in seen["body"]
+    assert seen["body"]["temperature"] == 0
 
 
 def test_ac_111_content_is_passed_through_verbatim():
@@ -474,7 +496,11 @@ def test_ac_297_unknown_model_family_injects_nothing():
 
 
 def test_ac_297_no_thinking_params_means_no_400():
-    """未知模型 + 开关开 → 请求体没有任何思考参数（不会因参数名不对而 400）。"""
+    """未知模型 + 开关开 → 请求体没有任何思考参数（不会因参数名不对而 400）。
+
+    19 期 T316a（AC-541 / D13）：默认 `temperature=None` 不发该键 → 默认 body 仍只有
+    `model` + `messages` 两个键（逐字节一致）。
+    """
     body = _capture_body(model="mystery-model-x", disable_thinking=True)
 
     assert set(body) == {"model", "messages"}

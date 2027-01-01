@@ -11,7 +11,9 @@ class LLMRequest(BaseModel):
 
     system: str
     user: str
-    temperature: float = 0.0
+    # 19 期 T316a（AC-541 / D13）：默认 `None` = **不传 temperature**（请求体与 12.11 期
+    # 现状逐字节一致）；只有显式给值（推导链路传 0）时 provider 才写进 body。
+    temperature: float | None = None
     max_tokens: int | None = None
 
 
