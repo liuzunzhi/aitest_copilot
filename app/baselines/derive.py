@@ -56,6 +56,31 @@ DERIVE_TEMPERATURE = 0
 # 剩余预算保底给章节正文（「正文优先」口径保持现状不变）。
 CONTEXT_BUDGET_RATIO = 0.25
 
+# 19 期 T318（AC-533 / D1 / D14 / R45）：阶段 2「全局归并」（固定 +1 次调用，R45 豁免）。
+# 输入是阶段 1 的结构摘要（不含章节正文），上限 = `max_chars` 的 40%；
+# 超限按模块逐级截断（先省功能点、再省尾部模块 + 省略说明）后**仍调用**。
+# system prompt 用独立前缀 `[DERIVE_MERGE_SYSTEM]`（与阶段 1 的 `[DERIVE_SYSTEM]` 区分，
+# MockProvider 无此分支 → 默认响应判非法 → 走 D14 降级，既有默认单测/e2e 阶段 1 结果不受影响）。
+MERGE_SYSTEM_PROMPT = (
+    "[DERIVE_MERGE_SYSTEM]\n"
+    "你是需求文档功能基线推导的「全局归并」阶段。\n"
+    "输入是阶段 1 逐章抽取得到的结构化结果摘要（模块 → 功能 → 功能点，不含章节正文）。\n"
+    "请对整份结果做一次全局归并：\n"
+    "1. 只允许**合并**（同一业务概念被拆成多个模块 / 功能时合并为一）与**重命名**"
+    "（统一为更准确的名字）；\n"
+    "2. **不允许新增功能**：输出的功能总数必须 ≤ 输入的功能总数；\n"
+    "3. 输出必须是合法 JSON，根结构为 {\"modules\": [...]}；模块含 name / description / "
+    "functions，功能含 name / description / feature_points，功能点含 name / description；\n"
+    "4. 可附带 \"merge_notes\" 说明归并了哪些内容（字符串数组），不需要时留空数组。\n"
+    "只输出 JSON，不要输出任何解释性文字。"
+)
+MERGE_INPUT_BUDGET_RATIO = 0.40
+
+# D14 降级原因（落 `baseline_derives.stats.merge_skip_reason` / API；前端做中文映射）。
+MERGE_SKIP_LLM_OUTPUT_INVALID = "llm_output_invalid"
+MERGE_SKIP_PROVIDER_ERROR = "provider_error"
+MERGE_SKIP_FUNCTION_COUNT_EXCEEDED = "function_count_exceeded"
+
 # 17 期 T288（D9）：疑似跳转标记（只落 rationale 文本前缀；不加列、不进契约）。
 SUSPECTED_JUMP_PREFIX = "【疑似跳转】"
 SUSPECTED_JUMP_EXPECTED_PREFIXES = ("跳转至", "跳转到", "进入")
@@ -169,6 +194,10 @@ class DeriveResult:
     # 19 期 T317（AC-531 / S7）：本次推导是否有任一章的跨章上下文被预算截断
     # （落到 `baseline_derives.stats` / `baseline.derive.run` 审计，可核；不破坏既有字段）。
     context_truncated: bool = False
+    # 19 期 T318（AC-533 / D14）：阶段 2 全局归并是否被跳过（降级保留阶段 1）
+    # 与跳过原因（`llm_output_invalid` / `provider_error` / `function_count_exceeded`）。
+    merge_skipped: bool = False
+    merge_skip_reason: str | None = None
 
     @property
     def module_count(self) -> int:
@@ -1095,6 +1124,210 @@ def _tree_size(tree: _MergedTree) -> tuple[int, int, int]:
     return modules, functions, points
 
 
+# ---------------------------------------------------------------- 19 期 T318：阶段 2 全局归并
+
+
+class MergeFunctionCountExceeded(LLMOutputInvalid):
+    """阶段 2 归并输出的功能数 > 阶段 1（D14：丢弃阶段 2，保留阶段 1）。"""
+
+    __test__ = False
+
+    code = "MERGE_FUNCTION_COUNT_EXCEEDED"
+
+
+def build_merge_prompt(
+    modules: list[CandidateNode],
+    *,
+    max_chars: int | None = None,
+) -> str:
+    """阶段 2 全局归并的 user prompt：阶段 1 结构摘要（不含章节正文）。
+
+    19 期 T318（AC-533 / D1 / S5）：
+    - 上限 `int(max_chars * MERGE_INPUT_BUDGET_RATIO)`（`max_chars=None` 不截）；
+    - 超限**按模块逐级截断**：先省功能点，再省尾部模块 + 省略说明；
+    - 截断后**仍调用**（不因输入超预算跳过阶段 2）。
+    """
+    function_count = sum(len(module.children) for module in modules)
+    header = (
+        "## 阶段 1 结构摘要（模块 → 功能 → 功能点；"
+        f"共 {len(modules)} 个模块 / {function_count} 个功能）"
+    )
+    cap = (
+        int(max_chars * MERGE_INPUT_BUDGET_RATIO)
+        if max_chars is not None
+        else None
+    )
+
+    def _render(include_points: bool, kept_modules: list[CandidateNode]) -> str:
+        lines = [header]
+        for module in kept_modules:
+            lines.append(f"- 模块：{module.name}")
+            for function in module.children:
+                lines.append(f"  - 功能：{function.name}")
+                if include_points:
+                    for point in function.children:
+                        lines.append(f"    - 功能点：{point.name}")
+        return "\n".join(lines)
+
+    full = _render(True, modules)
+    if cap is None or len(full) <= cap:
+        return full
+
+    # 第 1 级截断：省掉全部功能点
+    without_points = _render(False, modules)
+    if len(without_points) <= cap:
+        return f"{without_points}\n- （功能点已省略）"
+
+    # 第 2 级截断：从尾部省模块（保留头部模块），并标注省略数量
+    kept: list[CandidateNode] = []
+    for module in modules:
+        candidate = kept + [module]
+        omitted = len(modules) - len(candidate)
+        note = f"\n- （其余 {omitted} 个模块已省略）"
+        if len(_render(False, candidate) + note) > cap:
+            break
+        kept = candidate
+    omitted = len(modules) - len(kept)
+    body = _render(False, kept)
+    note = f"\n- （其余 {omitted} 个模块已省略）"
+    if len(body + note) <= cap:
+        return body + note
+    # 预算极紧：连头部都放不下 → 按上限硬截（仍调用）
+    return (body + note)[:cap]
+
+
+def parse_merge_output(
+    content: str,
+    *,
+    stage1_function_count: int,
+) -> list[dict]:
+    """解析并硬校验阶段 2 归并输出（19 期 T318 / AC-533 / D14）。
+
+    - 非法 JSON / 根结构不是 `{"modules": [...]}` → `LLMOutputInvalid`；
+    - **功能数 > 阶段 1** → `MergeFunctionCountExceeded`（丢弃阶段 2，保留阶段 1）；
+    - 阶段 1 有功能而归并结果清空全部功能 → `LLMOutputInvalid`（归并只允许合并 / 重命名，
+      不允许把阶段 1 结果清空）。
+    """
+    modules = parse_modules(content)
+    function_count = sum(len(module.get("functions") or []) for module in modules)
+    if function_count > stage1_function_count:
+        raise MergeFunctionCountExceeded(
+            f"归并后功能数 {function_count} 超过阶段 1 的 {stage1_function_count}"
+        )
+    if stage1_function_count > 0 and function_count == 0:
+        raise LLMOutputInvalid("归并结果不能清空阶段 1 的功能")
+    return modules
+
+
+_INHERITABLE_FIELDS = (
+    "description",
+    "ui_elements",
+    "constraints",
+    "expected_results",
+    "function_desc",
+    "api_info",
+    "confidence",
+    "rationale",
+    "source_chapter_id",
+    "source_chapter_title",
+)
+
+
+def _inherit_missing(node: CandidateNode, donor: CandidateNode | None) -> None:
+    """归并节点缺字段时，从阶段 1 同名节点补空缺（第一次出现的内容优先）。"""
+    if donor is None:
+        return
+    for name in _INHERITABLE_FIELDS:
+        if getattr(node, name) is None:
+            setattr(node, name, getattr(donor, name))
+
+
+def _merge_candidates(
+    modules: list[dict],
+    stage1_modules: list[CandidateNode],
+) -> list[CandidateNode]:
+    """把阶段 2 归并输出（`parse_merge_output` 的 dict 结构）转成候选树。
+
+    阶段 2 输入是名称摘要，模型通常只回名称 → 同名节点从阶段 1 继承字段与章节来源，
+    避免「归并成功反而丢掉阶段 1 的字段」。
+    """
+    module_by_name = {module.name: module for module in stage1_modules}
+    function_by_name: dict[str, list[CandidateNode]] = {}
+    point_by_name: dict[str, list[CandidateNode]] = {}
+    for module in stage1_modules:
+        for function in module.children:
+            function_by_name.setdefault(function.name, []).append(function)
+            for point in function.children:
+                point_by_name.setdefault(point.name, []).append(point)
+
+    result: list[CandidateNode] = []
+    for raw_module in modules:
+        donor_module = module_by_name.get(raw_module["name"])
+        module = CandidateNode(
+            entity_type="module",
+            name=raw_module["name"],
+            description=raw_module["description"],
+            ui_elements=raw_module["ui_elements"],
+            constraints=raw_module["constraints"],
+            expected_results=raw_module["expected_results"],
+            function_desc=raw_module["function_desc"],
+            api_info=raw_module["api_info"],
+            confidence=raw_module["confidence"],
+            rationale=raw_module["rationale"],
+        )
+        _inherit_missing(module, donor_module)
+        donor_functions = (
+            {child.name: child for child in donor_module.children}
+            if donor_module is not None
+            else {}
+        )
+        for raw_function in raw_module.get("functions") or []:
+            donor_function = donor_functions.get(raw_function["name"])
+            if donor_function is None:
+                global_matches = function_by_name.get(raw_function["name"]) or []
+                donor_function = global_matches[0] if global_matches else None
+            function = CandidateNode(
+                entity_type="function",
+                name=raw_function["name"],
+                description=raw_function["description"],
+                ui_elements=raw_function["ui_elements"],
+                constraints=raw_function["constraints"],
+                expected_results=raw_function["expected_results"],
+                function_desc=raw_function["function_desc"],
+                api_info=raw_function["api_info"],
+                confidence=raw_function["confidence"],
+                rationale=raw_function["rationale"],
+            )
+            _inherit_missing(function, donor_function)
+            donor_points = (
+                {child.name: child for child in donor_function.children}
+                if donor_function is not None
+                else {}
+            )
+            for raw_point in raw_function.get("feature_points") or []:
+                donor_point = donor_points.get(raw_point["name"])
+                if donor_point is None:
+                    global_matches = point_by_name.get(raw_point["name"]) or []
+                    donor_point = global_matches[0] if global_matches else None
+                point = CandidateNode(
+                    entity_type="feature_point",
+                    name=raw_point["name"],
+                    description=raw_point["description"],
+                    ui_elements=raw_point["ui_elements"],
+                    constraints=raw_point["constraints"],
+                    expected_results=raw_point["expected_results"],
+                    function_desc=raw_point["function_desc"],
+                    api_info=raw_point["api_info"],
+                    confidence=raw_point["confidence"],
+                    rationale=raw_point["rationale"],
+                )
+                _inherit_missing(point, donor_point)
+                function.children.append(point)
+            module.children.append(function)
+        result.append(module)
+    return result
+
+
 def run_derive(
     *,
     provider: LLMProvider,
@@ -1260,8 +1493,50 @@ def run_derive(
     if has_invalid_output and not tree.modules:
         raise LLMOutputInvalid("模型返回不是合法的推导结果")
 
+    # 19 期 T318（AC-533 / D1 / D14 / R45）：阶段 2 全局归并（固定 +1 次调用，R45 豁免）。
+    # 放在既有代码兜底之前；只允许合并 / 重命名、不允许新增功能；
+    # 输出非法 / provider 异常 / 功能数 > 阶段 1 → 保留阶段 1 + merge_skipped（不重试）。
+    stage1_modules = tree.to_list()
+    stage1_function_count = sum(len(module.children) for module in stage1_modules)
+    merge_skipped = False
+    merge_skip_reason: str | None = None
+    merged_modules: list[CandidateNode] | None = None
+    merge_prompt = build_merge_prompt(stage1_modules, max_chars=max_chars)
+    merge_request = LLMRequest(
+        system=MERGE_SYSTEM_PROMPT,
+        user=merge_prompt,
+        # 19 期 T316b（AC-541 / D13 / R49）：阶段 2 同样显式固定 temperature=0；不重试。
+        temperature=DERIVE_TEMPERATURE,
+    )
+    try:
+        merge_response = provider.chat(merge_request)
+    except Exception:
+        # D14：provider 异常不重试、不整轮失败 → 保留阶段 1
+        merge_skipped = True
+        merge_skip_reason = MERGE_SKIP_PROVIDER_ERROR
+    else:
+        try:
+            merged = parse_merge_output(
+                merge_response.content,
+                stage1_function_count=stage1_function_count,
+            )
+        except MergeFunctionCountExceeded:
+            merge_skipped = True
+            merge_skip_reason = MERGE_SKIP_FUNCTION_COUNT_EXCEEDED
+        except LLMOutputInvalid:
+            merge_skipped = True
+            merge_skip_reason = MERGE_SKIP_LLM_OUTPUT_INVALID
+        else:
+            merged_modules = _merge_candidates(merged, stage1_modules)
+
+    if merged_modules is not None:
+        modules = merged_modules
+    else:
+        modules = stage1_modules
+
     # 17 期 T287：跨章节合并后做同域归并（兜底）；模板规则 13 仍是主路径。
-    modules = merge_same_domain_functions(tree.to_list())
+    # 19 期 T318：代码兜底**仍在阶段 2 之后**。
+    modules = merge_same_domain_functions(modules)
     # 17 期 T288（D9）：归并后处理——疑似跳转只给 rationale 加前缀（不自动归并 / 不丢弃）
     modules = mark_suspected_jumps(modules)
     # 18 期 T300（AC-513）：模型主判（模板规则 10）+ 代码兜底——模块级跳转预期
@@ -1273,6 +1548,8 @@ def run_derive(
         skipped_chapters=skipped,
         modules=modules,
         context_truncated=context_truncated,
+        merge_skipped=merge_skipped,
+        merge_skip_reason=merge_skip_reason,
     )
 
 
@@ -1285,15 +1562,23 @@ __all__ = [
     "DeriveResult",
     "EMPTY_CHAPTER_REASON",
     "LLM_OUTPUT_INVALID_REASON",
+    "MERGE_INPUT_BUDGET_RATIO",
+    "MERGE_SKIP_FUNCTION_COUNT_EXCEEDED",
+    "MERGE_SKIP_LLM_OUTPUT_INVALID",
+    "MERGE_SKIP_PROVIDER_ERROR",
+    "MERGE_SYSTEM_PROMPT",
+    "MergeFunctionCountExceeded",
     "NO_STRUCTURE_REASON",
     "SUSPECTED_JUMP_PREFIX",
     "TYPE_SUFFIXES",
+    "build_merge_prompt",
     "build_user_prompt",
     "flatten_chapters",
     "is_interface_function",
     "mark_suspected_jumps",
     "merge_same_domain_functions",
     "normalize_name",
+    "parse_merge_output",
     "parse_modules",
     "render_existing_brief",
     "run_derive",
