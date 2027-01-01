@@ -535,19 +535,19 @@ export default function MatchTraceDrawer({
                 <Descriptions.Item label="需求实体">
                   <Space size={4}>
                     <Tag color="geekblue">
-                      {MATCH_ENTITY_TYPE_LABEL[data.entity_type] ?? data.entity_type}
+                      {MATCH_ENTITY_TYPE_LABEL[data.entity_type] ?? '其他'}
                     </Tag>
                     {data.entity_name}
                   </Space>
                 </Descriptions.Item>
                 <Descriptions.Item label="匹配类别">
                   <Tag color={MATCH_CATEGORY_META[data.category]?.color ?? 'default'}>
-                    {MATCH_CATEGORY_META[data.category]?.label ?? data.category}
+                    {MATCH_CATEGORY_META[data.category]?.label ?? '未知类别'}
                   </Tag>
                 </Descriptions.Item>
                 <Descriptions.Item label="影响等级">
                   <Tag color={MATCH_IMPACT_META[data.impact_level]?.color ?? 'default'}>
-                    {MATCH_IMPACT_META[data.impact_level]?.label ?? data.impact_level}
+                    {MATCH_IMPACT_META[data.impact_level]?.label ?? '未知等级'}
                   </Tag>
                 </Descriptions.Item>
                 <Descriptions.Item label="置信度">

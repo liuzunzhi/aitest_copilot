@@ -604,6 +604,13 @@
 | **🖥 前台验证** | **路径**：`登录 admin → 项目 → 增量分析 Tab 主表 / 详情抽屉 / 抽屉区`（与 `test_readability_audit_ui.py` 同路径）。<br>**截图落哪**：`.screenshots/T321b/`（`readability-match-side.png`）。<br>**断言哪几处**：页面无 `[A-Z][A-Z0-9]*_[A-Z0-9_]+` 原码；未知兜底为中文；既有中文枚举不变。 |
 | **红线自检** | R19 · R29 · R30（4 文件） |
 
+- **执行记录（2027-01-01 · ✅）**：
+  - **文件清单（4 文件，≤5）**：改 `web/src/pages/MatchEntityTable.tsx`（3 处 `?? 原值` 兜底改中文：实体类型 → 「其他」、类别 → 「未知类别」、影响等级 → 「未知等级」）；改 `web/src/pages/MatchTraceDrawer.tsx`（①段判定摘要 3 处：`MATCH_ENTITY_TYPE_LABEL[...] ?? data.entity_type` → 「其他」、`MATCH_CATEGORY_META[...]?.label ?? data.category` → 「未知类别」、`MATCH_IMPACT_META[...]?.label ?? data.impact_level` → 「未知等级」；候选清单既有「其他 · 未知实体」与证据降级既有中文兜底未动）；改 `web/src/pages/MatchAnalysisPanel.tsx`（2 处 `MATCH_BATCH_STATUS_LABEL[...] ?? batch.status` → 「未知状态」：批次下拉选项 + 顶部当前批次状态 Tag）；改 `tests/e2e/test_readability_audit_ui.py`（既有 2 条机器码 / 裸 ID 正则扫描保留作回归（改断言不删用例）；**新增** `test_t321b_unknown_enum_chinese_fallback_ui`（`@pytest.mark.task("T321b")`）：先用 API 预取真实 `match-batches` / `match-results` / `match-results/{id}` 响应并改写为未知枚举（`mystery_*`）再 `page.route` 返回（DB CHECK 约束无法落未知值；不用 `route.fetch()`——本环境会报 Route is already handled），断言主表与抽屉实体类型「其他」/ 类别「未知类别」/ 影响等级「未知等级」、批次 Tag 与下拉「未知状态」，未知英文原值不上屏）。**未改**：`matchMeta.ts` 已识别映射文案、后端枚举码、既有 testid。
+  - **命令与结果**：`npm run build` ✓；`npm run lint` → **33 warnings / 0 errors**（零新增）；`python scripts/run_e2e.py -- -k "readability_audit_ui"` → **3 passed / 0 failed**（既有 2 条回归 + 新增 1 条 T321b）。
+  - **17-10 该组（枚举未识别兜底中文化 · 匹配侧）逐条证据**：① 未知枚举中文兜底：`test_t321b_unknown_enum_chinese_fallback_ui` 主表两行实体类型 Tag「其他」、类别「未知类别」、影响等级「未知等级」；抽屉①段同样三项中文兜底；批次状态 Tag 与批次下拉选项「未知状态」；② 不露原值 / 原码：主面板与抽屉文本不含 `mystery_entity_kind` / `mystery_category_kind` / `mystery_level_kind` / `mystery_batch_status`，既有 `_assert_clean_text` 正则扫无大写枚举 / 下划线机器码 / 裸 ID；③ 既有可识别枚举中文不变：既有 `test_ac_500_match_surfaces_no_machine_code_ui` / `test_ac_500_baseline_detail_no_machine_code_ui` 原样绿；既有 testid 零改名。
+  - **截图核对（`.screenshots/T321b/` 1 张）**：`test_t321b_unknown_enum_chinese_fallback_ui[chromium]-readability-match-side.png`（目检：顶部批次 Tag「未知状态」、批次下拉「B1 · 未知状态 · 2 个」；主表两行实体类型 Tag「其他」、类别「未知类别」、影响等级「未知等级」；无英文原值 / 机器码）。
+  - **红线自检**：R19（未知枚举全中文兜底，不露英文原值 / 机器码 / 裸 id）✓；R29（既有 testid 零改名；既有 2 条用例保留作回归）✓；R30（**4 文件**，≤5）✓。
+
 ---
 
 ### T321c · 17-10 其余 5 组（c）：用例 / 测试点抽屉与名称兜底去 `#id`
@@ -845,7 +852,7 @@ T325a → T325b ─────────────────────�
 | T319 | `pytest tests/baselines/test_derive_empty_module_prune.py`（9 passed）+ `pytest tests/baselines`（367 passed）+ 变异 2/2（M-a 跳过下沉直接删空模块 → 3 failed；M-b 去掉剪枝调用 → 2 failed；均还原后 9 / 367 passed） | 9 passed / 0 failed；367 passed / 0 failed；M-a / M-b 均捕获；中文接口功能归并负例保持不归并（登记 P2-3） | — |
 | T320 | `pytest tests/incremental/test_graph_path_decouple.py + test_match_evidence.py + test_match_scope.py`（57 passed）+ `pytest tests/incremental`（1492 passed / 1 failed 存量 T312 正则误报）+ e2e 回归 `-k "test_match_analysis_ui or test_match_hop_confidence_ui"`（15 passed）+ 变异 2/2（M-a graph_path 恒 NULL → 4 failed；M-b 落点仍归属章 → 4 failed；均还原后 57 passed） | 定向 57 passed / 0 failed；全量 1492 passed / 1 failed（存量 `test_ac_84_tests_never_use_real_socket` 误报，非 T320）；e2e 回归 15 passed；M-a / M-b 均捕获 | — |
 | T321a | `npm run build` ✓ + `npm run lint`（33 warnings / 0 errors）+ `run_e2e.py -- -k "test_match_analysis_ui or readability"`（16 passed / 0 failed） | build ✓；lint 33/0（零新增）；e2e 16 passed（既有改断言不删用例 + 新增 3 条 T321a + readability 回归） | `.screenshots/T321a/` 2 张（readability-trace-fallback / readability-project-header） |
-| T321b | 待执行：build + lint + `run_e2e.py -k readability_audit_ui` | 待填 | `.screenshots/T321b/` 待补 |
+| T321b | `npm run build` ✓ + `npm run lint`（33 warnings / 0 errors）+ `run_e2e.py -- -k "readability_audit_ui"`（3 passed / 0 failed） | build ✓；lint 33/0（零新增）；e2e 3 passed（既有 2 条回归 + 新增 T321b 未知枚举中文兜底 1 条） | `.screenshots/T321b/` 1 张（readability-match-side） |
 | T321c | 待执行：build + lint + 既有测试点 / 用例 e2e 回归 | 待填 | — |
 | T321d | 待执行：build + lint + 既有自动化 / 流程 / 推导 e2e 回归 | 待填 | — |
 | T321e | 待执行：build + lint + 既有测试点 / 用例 e2e 回归 | 待填 | — |

@@ -252,7 +252,7 @@ export default function MatchEntityTable({
         return (
           <Space size={4}>
             <Tag color="geekblue">
-              {MATCH_ENTITY_TYPE_LABEL[row.entity_type] ?? row.entity_type}
+              {MATCH_ENTITY_TYPE_LABEL[row.entity_type] ?? '其他'}
             </Tag>
             <span data-testid={`match-entity-name-${row.id}`}>{value}</span>
             {/*
@@ -282,7 +282,7 @@ export default function MatchEntityTable({
           color={MATCH_CATEGORY_META[category]?.color ?? 'default'}
           data-testid={`match-entity-category-${category}`}
         >
-          {MATCH_CATEGORY_META[category]?.label ?? category}
+          {MATCH_CATEGORY_META[category]?.label ?? '未知类别'}
         </Tag>
       ),
     },
@@ -297,7 +297,7 @@ export default function MatchEntityTable({
         (MATCH_IMPACT_ORDER[b.impact_level] ?? 0),
       render: (level: string) => (
         <Tag color={MATCH_IMPACT_META[level]?.color ?? 'default'}>
-          {MATCH_IMPACT_META[level]?.label ?? level}
+          {MATCH_IMPACT_META[level]?.label ?? '未知等级'}
         </Tag>
       ),
     },

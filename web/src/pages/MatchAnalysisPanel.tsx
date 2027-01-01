@@ -999,7 +999,7 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
     () =>
       batches.map((batch) => ({
         value: batch.analysis_id,
-        label: `B${batch.batch_no} · ${MATCH_BATCH_STATUS_LABEL[batch.status] ?? batch.status} · ${batch.active_count} 个`,
+        label: `B${batch.batch_no} · ${MATCH_BATCH_STATUS_LABEL[batch.status] ?? '未知状态'} · ${batch.active_count} 个`,
       })),
     [batches],
   )
@@ -1613,7 +1613,7 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
                     color={MATCH_BATCH_STATUS_COLOR[currentBatch.status] ?? 'default'}
                     data-testid="match-status"
                   >
-                    {MATCH_BATCH_STATUS_LABEL[currentBatch.status] ?? currentBatch.status}
+                    {MATCH_BATCH_STATUS_LABEL[currentBatch.status] ?? '未知状态'}
                   </Tag>
                 </Tooltip>
               ) : null}

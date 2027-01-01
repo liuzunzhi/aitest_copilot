@@ -21,7 +21,7 @@ import json
 import re
 
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Page, Route, expect
 
 from tests.e2e.helpers import baseline_node, unique_name as _name
 from tests.e2e.support import (
@@ -401,3 +401,147 @@ def test_ac_500_baseline_detail_no_machine_code_ui(
     _assert_clean_text(wide_admin_page, panel, "基线详情面板")
     shot(wide_admin_page, "ac-500-baseline-detail")
     print("[断言] AC-500（基线侧）：详情面板无机器码 / 无裸 ID；基线版本「待分配」")
+
+
+# ------------------------------------------------ 19 期 T321b（17-10 匹配侧）：未知枚举中文兜底
+
+
+@pytest.mark.task("T321b")
+def test_t321b_unknown_enum_chinese_fallback_ui(
+    wide_admin_page: Page, api, make_user, shot
+) -> None:
+    """17-10 匹配侧：未知类别 / 影响等级 / 实体类型 / 批次状态 → 中文兜底，不露原值原码。
+
+    **为什么用路由改写响应**：`incremental_match_results.category` / `impact_level` /
+    `entity_type` 与 `incremental_analyses.status` 都有 DB CHECK 约束，无法落库
+    「未知枚举」的真实行；这里在真实响应上把枚举值替换成未知原值，
+    验证前端 `?? 原值` 的兜底分支显示中文（R19）。
+    """
+    ctx = _prepare_match(api, make_user)
+    unknown_entity = "mystery_entity_kind"
+    unknown_category = "mystery_category_kind"
+    unknown_level = "mystery_level_kind"
+    unknown_batch_status = "mystery_batch_status"
+    project_id = int(ctx["project"]["id"])
+    analysis_id = int(ctx["analysis_id"])
+    headers = _headers(api)
+
+    # 先取真实响应再改写（Playwright `route.fetch()` 在本环境会与 route 生命周期冲突）
+    batches_resp = api.ctx.get(
+        f"/api/projects/{project_id}/incremental/match-batches",
+        headers=headers,
+    )
+    assert batches_resp.status == 200, batches_resp.text()
+    batches_body = batches_resp.json()
+    for item in batches_body.get("items") or []:
+        item["status"] = unknown_batch_status
+
+    results_resp = api.ctx.get(
+        f"/api/projects/{project_id}/incremental/analyses/{analysis_id}/match-results",
+        params={"page_size": 200},
+        headers=headers,
+    )
+    assert results_resp.status == 200, results_resp.text()
+    results_body = results_resp.json()
+    for item in results_body.get("items") or []:
+        item["entity_type"] = unknown_entity
+        item["category"] = unknown_category
+        item["impact_level"] = unknown_level
+
+    first_row_id = int(ctx["row_ids"][0])
+    detail_resp = api.ctx.get(
+        f"/api/projects/{project_id}/incremental/analyses/{analysis_id}"
+        f"/match-results/{first_row_id}",
+        headers=headers,
+    )
+    assert detail_resp.status == 200, detail_resp.text()
+    detail_body = detail_resp.json()
+    detail_body["entity_type"] = unknown_entity
+    detail_body["category"] = unknown_category
+    detail_body["impact_level"] = unknown_level
+
+    def _handler(route: Route) -> None:
+        path = route.request.url.split("?", 1)[0]
+        if path.endswith("/match-batches"):
+            body = batches_body
+        elif re.search(r"/match-results/\d+$", path):
+            body = detail_body
+        elif path.endswith("/match-results"):
+            body = results_body
+        else:
+            route.continue_()
+            return
+        route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps(body, ensure_ascii=False),
+        )
+
+    pattern = re.compile(r".*/incremental/(match-batches|analyses/\d+/match-results.*)$")
+    wide_admin_page.route(pattern, _handler)
+    try:
+        wide_admin_page.reload()
+        _open_match_panel(wide_admin_page, ctx["project"]["name"])
+        panel = wide_admin_page.get_by_test_id("match-panel")
+        expect(wide_admin_page.get_by_test_id("match-entity-table")).to_be_visible(
+            timeout=60_000
+        )
+        expect(
+            wide_admin_page.locator(
+                "[data-testid='match-entity-table'] tbody tr.ant-table-row"
+            )
+        ).to_have_count(2, timeout=60_000)
+
+        # 主表：未知实体类型 / 类别 / 影响等级都显示中文兜底，不露英文原值
+        table_text = wide_admin_page.get_by_test_id("match-entity-table").inner_text()
+        for expected_label in ("其他", "未知类别", "未知等级"):
+            assert expected_label in table_text, (
+                f"主表缺少中文兜底「{expected_label}」：{table_text!r}"
+            )
+        panel_text = panel.inner_text()
+        for raw in (
+            unknown_entity,
+            unknown_category,
+            unknown_level,
+            unknown_batch_status,
+        ):
+            assert raw not in panel_text, f"界面露未知枚举原值 {raw!r}：{panel_text!r}"
+        _assert_clean_text(wide_admin_page, panel, "增量分析主面板（未知枚举兜底）")
+
+        # 批次状态：Tag 与批次下拉选项都显示「未知状态」
+        status_tag = wide_admin_page.get_by_test_id("match-status")
+        expect(status_tag).to_be_visible(timeout=30_000)
+        expect(status_tag).to_contain_text("未知状态")
+        wide_admin_page.get_by_test_id("match-batch-select").click()
+        dropdown = wide_admin_page.locator(".ant-select-dropdown:visible")
+        expect(dropdown).to_be_visible(timeout=10_000)
+        dropdown_text = dropdown.inner_text()
+        assert "未知状态" in dropdown_text, f"批次下拉缺中文兜底：{dropdown_text!r}"
+        assert unknown_batch_status not in dropdown_text, dropdown_text
+        wide_admin_page.keyboard.press("Escape")
+        expect(wide_admin_page.locator(".ant-select-dropdown:visible")).to_have_count(0)
+
+        wide_admin_page.wait_for_timeout(300)
+        shot(wide_admin_page, "readability-match-side")
+
+        # 详情抽屉：未知实体类型 / 类别 / 影响等级同样中文兜底
+        wide_admin_page.get_by_test_id(f"match-entity-detail-{ctx['row_ids'][0]}").click()
+        drawer = wide_admin_page.get_by_test_id("match-trace-drawer")
+        expect(drawer).to_be_visible(timeout=30_000)
+        summary = wide_admin_page.get_by_test_id("match-trace-section-summary")
+        summary_text = summary.inner_text()
+        for expected_label in ("其他", "未知类别", "未知等级"):
+            assert expected_label in summary_text, (
+                f"抽屉①段缺少中文兜底「{expected_label}」：{summary_text!r}"
+            )
+        for raw in (unknown_entity, unknown_category, unknown_level):
+            assert raw not in summary_text, (
+                f"抽屉①段露未知枚举原值 {raw!r}：{summary_text!r}"
+            )
+        _assert_clean_text(wide_admin_page, drawer, "详情抽屉（未知枚举兜底）")
+        print(
+            "[断言] T321b 未知枚举兜底：主表/抽屉 实体类型→其他、类别→未知类别、"
+            "影响等级→未知等级；批次 Tag 与下拉→未知状态；无英文原值 / 无机器码"
+        )
+    finally:
+        wide_admin_page.unroute(pattern)
