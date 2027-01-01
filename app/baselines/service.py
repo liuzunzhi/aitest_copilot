@@ -2964,6 +2964,8 @@ def run_document_derive(
         # 18 期 T299a / AC-512：部分失败统计（仅计数，不含原始响应正文）。
         "failed_chapters": failed_chapters,
         "partial_failure": failed_chapters > 0,
+        # 19 期 T317（AC-531 / S7）：跨章上下文是否被预算（25% 独立上限）截断
+        "context_truncated": result.context_truncated,
     }
     derive.stats = stats
     derive.status = "succeeded"

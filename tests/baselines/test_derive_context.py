@@ -136,7 +136,10 @@ def test_build_user_prompt_without_context_keeps_legacy_truncation():
 
 
 def test_ac_488_prompt_contains_two_context_sections():
-    """user prompt 含【相邻章标题】+【已产出的模块名】两段，且在 `## 章节：` 之前。"""
+    """user prompt 含【相邻章标题】+【已产出的功能结构（三层）】两段，且在 `## 章节：` 之前。
+
+    19 期 T317（AC-531）改断言：原「已产出的模块名」升级为**模块 → 功能 → 功能点三层**。
+    """
     prompt = derive_engine.build_user_prompt(
         _template("[USER_PROMPT]"),
         document_name="需求说明书",
@@ -146,18 +149,31 @@ def test_ac_488_prompt_contains_two_context_sections():
         chapter_content="章节正文",
         prev_chapter_title="2.3 登录功能模块",
         next_chapter_title="2.5 文件管理",
-        produced_module_names=["登录", "上传"],
+        produced_structure=[
+            {
+                "name": "登录",
+                "functions": [
+                    {
+                        "name": "账号密码登录",
+                        "feature_points": ["错误次数限制"],
+                    }
+                ],
+            },
+            {"name": "上传", "functions": []},
+        ],
     )
     assert "## 相邻章标题" in prompt
     assert "- 上一章：2.3 登录功能模块" in prompt
     assert "- 本章：2.4 功能描述" in prompt
     assert "- 下一章：2.5 文件管理" in prompt
-    assert "## 已产出的模块名" in prompt
-    assert "- 登录" in prompt
-    assert "- 上传" in prompt
-    # 段落顺序：相邻章标题 → 已产出的模块名 → ## 章节：
-    assert prompt.index("## 相邻章标题") < prompt.index("## 已产出的模块名")
-    assert prompt.index("## 已产出的模块名") < prompt.index("## 章节：2.4 功能描述")
+    assert "## 已产出的功能结构" in prompt
+    assert "- 模块：登录" in prompt
+    assert "  - 功能：账号密码登录" in prompt
+    assert "    - 功能点：错误次数限制" in prompt
+    assert "- 模块：上传" in prompt
+    # 段落顺序：相邻章标题 → 已产出的功能结构 → ## 章节：
+    assert prompt.index("## 相邻章标题") < prompt.index("## 已产出的功能结构")
+    assert prompt.index("## 已产出的功能结构") < prompt.index("## 章节：2.4 功能描述")
     assert prompt.endswith("章节正文")
 
 
@@ -169,29 +185,58 @@ def test_ac_488_missing_neighbors_and_empty_modules_are_rendered_as_none():
         existing_brief="（无）",
         chapter_title="第一章",
         chapter_content="正文",
-        produced_module_names=[],
+        produced_structure=[],
     )
     assert "- 上一章：（无）" in prompt
     assert "- 下一章：（无）" in prompt
-    assert "## 已产出的模块名" in prompt
+    assert "## 已产出的功能结构" in prompt
     assert "- （无）" in prompt
 
 
 def test_ac_488_produced_module_names_capped_at_20_with_omitted_note():
-    names = [f"业务域{index:02d}" for index in range(25)]
+    """19 期 T317 改口径（函数名保留追溯）：上下文有 25% 独立预算上限，超限尾部截断 + 省略标注。
+
+    原 17 期 T288「模块名最多 20 个」改为**预算上限** `int(total * 0.25)`（AC-531）。
+    """
+    max_chars = 800
+    context_cap = int(max_chars * derive_engine.CONTEXT_BUDGET_RATIO)
+    structure = [
+        {
+            "name": f"业务域{index:02d}",
+            "functions": [{"name": "功能", "feature_points": []}],
+        }
+        for index in range(25)
+    ]
+    content = "正文"
+    base_prompt = derive_engine.build_user_prompt(
+        _template("[USER_PROMPT]"),
+        document_name="需求说明书",
+        version_no=1,
+        existing_brief="（无）",
+        chapter_title="章节",
+        chapter_content=content,
+    )
     prompt = derive_engine.build_user_prompt(
         _template("[USER_PROMPT]"),
         document_name="需求说明书",
         version_no=1,
         existing_brief="（无）",
         chapter_title="章节",
-        chapter_content="正文",
-        produced_module_names=names,
+        chapter_content=content,
+        max_chars=max_chars,
+        prev_chapter_title="上一章标题",
+        produced_structure=structure,
     )
-    assert "- 业务域00" in prompt
-    assert "- 业务域19" in prompt
-    assert "- 业务域20" not in prompt
-    assert "其余 5 个模块名已省略" in prompt
+    assert len(prompt) <= max_chars
+    assert prompt.endswith(content)  # 正文完整保留（正文优先）
+    assert "- 模块：业务域00" in prompt
+    assert "已省略" in prompt
+    assert "- 业务域24" not in prompt  # 尾部超出上限的部分被截掉
+    # 上下文段（相邻章标题 + 功能列表）≤ 独立上限 25%
+    context_len = len(prompt) - len(base_prompt) - 2
+    assert context_len <= context_cap, (
+        f"上下文长度 {context_len} 应 ≤ 25% 上限 {context_cap}"
+    )
 
 
 def test_ac_488_budget_trims_context_before_body():
@@ -217,7 +262,7 @@ def test_ac_488_budget_trims_context_before_body():
         chapter_content=content,
         max_chars=max_chars,
         prev_chapter_title="上一章标题",
-        produced_module_names=["登录"],
+        produced_structure=[{"name": "登录", "functions": []}],
     )
     assert len(prompt) <= max_chars
     assert prompt.endswith(content)  # 正文完整保留
@@ -248,11 +293,11 @@ def test_ac_488_context_dropped_before_body_is_truncated():
         chapter_content=content,
         max_chars=max_chars,
         prev_chapter_title="上一章标题",
-        produced_module_names=["登录"],
+        produced_structure=[{"name": "登录", "functions": []}],
     )
     assert len(prompt) <= max_chars
     assert "## 相邻章标题" not in prompt
-    assert "## 已产出的模块名" not in prompt
+    assert "## 已产出的功能结构" not in prompt
     assert prompt.endswith("012")
 
 
@@ -272,7 +317,12 @@ def test_ac_488_run_derive_rolls_produced_modules_and_keeps_call_count(
             {
                 "name": "登录",
                 "description": "登录模块",
-                "functions": [{"name": "账号密码登录", "feature_points": []}],
+                "functions": [
+                    {
+                        "name": "账号密码登录",
+                        "feature_points": [{"name": "错误次数限制"}],
+                    }
+                ],
             }
         ),
         _modules_json(
@@ -300,16 +350,18 @@ def test_ac_488_run_derive_rolls_produced_modules_and_keeps_call_count(
     first_prompt = provider.calls[0].user
     assert "- 上一章：（无）" in first_prompt
     assert "- 下一章：3.2 上传" in first_prompt
-    assert "- （无）" in first_prompt  # 第一章还没有已产出模块
+    assert "- （无）" in first_prompt  # 第一章还没有已产出结构
 
     second_prompt = provider.calls[1].user
     assert "- 上一章：3.1 登录" in second_prompt
     assert "- 下一章：（无）" in second_prompt
-    # 第一章产出的模块名滚动进第二章 prompt
-    assert "- 登录" in second_prompt
+    # 19 期 T317：第一章产出的三层结构滚动进第二章 prompt（模块 → 功能 → 功能点）
+    assert "- 模块：登录" in second_prompt
+    assert "  - 功能：账号密码登录" in second_prompt
+    assert "    - 功能点：错误次数限制" in second_prompt
     # 第二章自己的模块还没产出 → 不在自己的 prompt 里
-    assert "- 上传\n" not in second_prompt
-    assert "## 已产出的模块名" in second_prompt
+    assert "- 模块：上传" not in second_prompt
+    assert "## 已产出的功能结构" in second_prompt
 
 
 # ------------------------------------------------------------------ AC-489 疑似跳转（三条件）

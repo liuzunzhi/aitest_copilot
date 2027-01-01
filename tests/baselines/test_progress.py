@@ -363,4 +363,6 @@ def test_progress_does_not_touch_business_table(db, project, admin, provider):
         # 18 期 T299a / AC-512：部分失败统计字段
         "failed_chapters",
         "partial_failure",
+        # 19 期 T317 / AC-531：跨章上下文是否被 25% 预算截断（可选字段，非进度字段）
+        "context_truncated",
     }

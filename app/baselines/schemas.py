@@ -396,6 +396,8 @@ class DeriveStats(BaseModel):
     # partial_failure=true（整轮仍成功，已产出候选落库）。
     failed_chapters: int = 0
     partial_failure: bool = False
+    # 19 期 T317（AC-531 / S7）：跨章上下文是否被预算（25% 独立上限）截断（可选字段，不破坏既有字段）。
+    context_truncated: bool = False
 
 
 class DeriveOut(BaseModel):

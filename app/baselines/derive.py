@@ -51,9 +51,10 @@ LLM_OUTPUT_INVALID_REASON = "llm_output_invalid"
 # 值同时写进 `baseline.derive.run` 审计的 `temperature`，两处共用这一个常量。
 DERIVE_TEMPERATURE = 0
 
-# 17 期 T288（17-13）：跨章上下文
-# 「已产出的模块名」上限 20 个（超出截断并在 prompt 里注明省略数量）。
-MAX_CONTEXT_MODULE_NAMES = 20
+# 19 期 T317（AC-531 / P2-1-A / S7）：跨章上下文**独立预算上限** = `max_chars` 的 25%。
+# 上下文（相邻章标题 + 完整三层功能列表）先按该上限**尾部截断**并注明「已省略 N 项」，
+# 剩余预算保底给章节正文（「正文优先」口径保持现状不变）。
+CONTEXT_BUDGET_RATIO = 0.25
 
 # 17 期 T288（D9）：疑似跳转标记（只落 rationale 文本前缀；不加列、不进契约）。
 SUSPECTED_JUMP_PREFIX = "【疑似跳转】"
@@ -165,6 +166,9 @@ class DeriveResult:
     processed_count: int
     skipped_chapters: list[dict]
     modules: list[CandidateNode]
+    # 19 期 T317（AC-531 / S7）：本次推导是否有任一章的跨章上下文被预算截断
+    # （落到 `baseline_derives.stats` / `baseline.derive.run` 审计，可核；不破坏既有字段）。
+    context_truncated: bool = False
 
     @property
     def module_count(self) -> int:
@@ -265,37 +269,90 @@ def render_existing_brief(
     return "\n".join(lines)
 
 
+def _render_produced_items(structure: Sequence[dict]) -> list[str]:
+    """把已产出的三层功能列表摊成短名行（模块 → 功能 → 功能点，每行一个短名）。"""
+    lines: list[str] = []
+    for module in structure:
+        module_name = str(module.get("name") or "").strip()
+        if not module_name:
+            continue
+        lines.append(f"- 模块：{module_name}")
+        for function in module.get("functions") or []:
+            function_name = str(function.get("name") or "").strip()
+            if not function_name:
+                continue
+            lines.append(f"  - 功能：{function_name}")
+            for raw_point in function.get("feature_points") or []:
+                point_name = str(raw_point or "").strip()
+                if point_name:
+                    lines.append(f"    - 功能点：{point_name}")
+    return lines
+
+
 def _render_chapter_context(
     *,
     chapter_title: str,
     prev_chapter_title: str | None,
     next_chapter_title: str | None,
-    produced_module_names: Sequence[str],
-) -> str:
-    """渲染 T288 的两段跨章上下文（【相邻章标题】+【已产出的模块名】）。
+    produced_structure: Sequence[dict],
+    max_chars: int | None = None,
+) -> tuple[str, bool]:
+    """渲染跨章上下文（【相邻章标题】+【已产出的功能结构（三层）】）。
 
-    - 相邻章**只给标题不给正文**（给正文会把预算吃掉）；
-    - 已产出模块名**上限 20 个**，超出时注明省略数量；
-    - 顺序固定，既有段落顺序不动。
+    19 期 T317（AC-531 / P2-1-A）：上下文含**模块 → 功能 → 功能点三层完整列表**（每行短名）。
+    `max_chars` 非空时按独立上限截断：
+    - **相邻章标题优先保留**（先占头部）；
+    - 功能列表从**尾部**截，并注明「（其余 N 项已省略）」；
+    - 返回 `(文本, 是否截断)`。
     """
-    lines = [
+    header = [
         "## 相邻章标题",
         f"- 上一章：{prev_chapter_title or '（无）'}",
         f"- 本章：{chapter_title}",
         f"- 下一章：{next_chapter_title or '（无）'}",
         "",
-        f"## 已产出的模块名（本次推导到目前为止，最多 {MAX_CONTEXT_MODULE_NAMES} 个）",
+        "## 已产出的功能结构（模块 → 功能 → 功能点；本次推导到目前为止）",
     ]
-    names = [name for name in produced_module_names if name]
-    kept = names[:MAX_CONTEXT_MODULE_NAMES]
-    if kept:
-        lines.extend(f"- {name}" for name in kept)
-    else:
-        lines.append("- （无）")
-    omitted = len(names) - len(kept)
+    items = _render_produced_items(produced_structure) or ["- （无）"]
+    full = "\n".join(header + items)
+    if max_chars is None or len(full) <= max_chars:
+        return full, False
+
+    # 先给「相邻章标题」头部占位（优先保留）；连头部都放不下时按上限逐字截断
+    head_len = len("\n".join(header)) + 1
+    if head_len >= max_chars:
+        return full[:max_chars], True
+
+    kept: list[str] = []
+    used = head_len
+    total_items = len(items)
+    for index, line in enumerate(items):
+        remaining_after = total_items - index - 1
+        # 为尾部「已省略 N 项」说明行预留空间（还有剩余项时才需要）
+        reserve = (
+            len(f"\n- （其余 {remaining_after} 项已省略）") if remaining_after > 0 else 0
+        )
+        cost = len(line) + 1 + reserve
+        if used + cost > max_chars:
+            break
+        kept.append(line)
+        used += len(line) + 1
+
+    omitted = total_items - len(kept)
     if omitted > 0:
-        lines.append(f"- （其余 {omitted} 个模块名已省略）")
-    return "\n".join(lines)
+        note = f"- （其余 {omitted} 项已省略）"
+        # 省略说明行放不下时，再从尾部丢已保留项，直到放得下（头部不动）
+        while kept and used + len(note) + 1 > max_chars:
+            dropped = kept.pop()
+            used -= len(dropped) + 1
+            omitted += 1
+            note = f"- （其余 {omitted} 项已省略）"
+        if used + len(note) + 1 <= max_chars:
+            kept.append(note)
+    rendered = "\n".join(header + kept)
+    if len(rendered) > max_chars:
+        return rendered[:max_chars], True
+    return rendered, True
 
 
 def build_user_prompt(
@@ -309,16 +366,46 @@ def build_user_prompt(
     max_chars: int | None = None,
     prev_chapter_title: str | None = None,
     next_chapter_title: str | None = None,
-    produced_module_names: Sequence[str] | None = None,
+    produced_structure: Sequence[dict] | None = None,
 ) -> str:
     """组装用户提示词。超长时**只截断章节正文**，前缀保持不变。
 
-    17 期 T288：新增可选上下文参数（相邻章标题 / 已产出模块名）。
+    17 期 T288：新增可选上下文参数（相邻章标题 / 已产出结构）。
     **不传上下文参数时输出与改前逐字节一致**（有回归断言钉住）。
-    上下文段计入既有 `max_chars` 预算：超限时**先截上下文再截正文**（正文优先级更高）。
+    19 期 T317（AC-531）：上下文有**独立上限** `int(total * 0.25)`（先尾部截断并注明
+    省略数量），剩余预算保底给章节正文；**正文优先口径保持现状不变**。
     """
+    prompt, _truncated = _build_user_prompt(
+        template,
+        document_name=document_name,
+        version_no=version_no,
+        existing_brief=existing_brief,
+        chapter_title=chapter_title,
+        chapter_content=chapter_content,
+        max_chars=max_chars,
+        prev_chapter_title=prev_chapter_title,
+        next_chapter_title=next_chapter_title,
+        produced_structure=produced_structure,
+    )
+    return prompt
+
+
+def _build_user_prompt(
+    template: PromptTemplate,
+    *,
+    document_name: str,
+    version_no: int,
+    existing_brief: str,
+    chapter_title: str,
+    chapter_content: str,
+    max_chars: int | None = None,
+    prev_chapter_title: str | None = None,
+    next_chapter_title: str | None = None,
+    produced_structure: Sequence[dict] | None = None,
+) -> tuple[str, bool]:
+    """`build_user_prompt` 的内部实现：返回 `(prompt, context_truncated)`。"""
     context_enabled = (
-        produced_module_names is not None
+        produced_structure is not None
         or prev_chapter_title is not None
         or next_chapter_title is not None
     )
@@ -332,39 +419,45 @@ def build_user_prompt(
     )
     tail = f"\n\n## 章节：{chapter_title}\n"
     context_section = ""
+    context_truncated = False
     if context_enabled:
-        context_section = _render_chapter_context(
+        # 19 期 T317（AC-531）：上下文独立上限 = total 的 25%（total = max_chars）
+        context_cap = (
+            int(max_chars * CONTEXT_BUDGET_RATIO) if max_chars is not None else None
+        )
+        context_section, context_truncated = _render_chapter_context(
             chapter_title=chapter_title,
             prev_chapter_title=prev_chapter_title,
             next_chapter_title=next_chapter_title,
-            produced_module_names=produced_module_names or [],
+            produced_structure=produced_structure or [],
+            max_chars=context_cap,
         )
     no_context_prefix = f"{base_prefix}{tail}"
     if not context_section:
         prefix = no_context_prefix
         if max_chars is None or len(prefix) + len(chapter_content) <= max_chars:
-            return f"{prefix}{chapter_content}"
+            return f"{prefix}{chapter_content}", context_truncated
         remaining = max(0, max_chars - len(prefix))
-        return f"{prefix}{chapter_content[:remaining]}"
+        return f"{prefix}{chapter_content[:remaining]}", context_truncated
 
     prefix = f"{base_prefix}\n\n{context_section}{tail}"
     if max_chars is None or len(prefix) + len(chapter_content) <= max_chars:
-        return f"{prefix}{chapter_content}"
+        return f"{prefix}{chapter_content}", context_truncated
 
-    # 超限：先尝试保住完整正文，只压缩上下文
+    # 超限：正文优先（现状口径不变）——先尝试保住完整正文，只压缩上下文
     # （扣掉上下文段前的分隔符 `\n\n` 两个字符，保证拼完不超预算）
     room = max_chars - len(no_context_prefix) - len(chapter_content) - 2
     if room > 0:
         trimmed = context_section[:room]
         prefix = f"{base_prefix}\n\n{trimmed}{tail}"
         if len(prefix) + len(chapter_content) <= max_chars:
-            return f"{prefix}{chapter_content}"
+            return f"{prefix}{chapter_content}", True
     # 上下文让位（丢弃），正文再按既有逻辑截断
     prefix = no_context_prefix
     if len(prefix) + len(chapter_content) <= max_chars:
-        return f"{prefix}{chapter_content}"
+        return f"{prefix}{chapter_content}", True
     remaining = max(0, max_chars - len(prefix))
-    return f"{prefix}{chapter_content[:remaining]}"
+    return f"{prefix}{chapter_content[:remaining]}", True
 
 
 def parse_modules(content: str) -> list[dict]:
@@ -550,6 +643,27 @@ class _MergedTree:
 
     def to_list(self) -> list[CandidateNode]:
         return list(self.modules.values())
+
+
+def _produced_structure(tree: _MergedTree) -> list[dict]:
+    """已产出结构的「模块 → 功能 → 功能点」三层快照（供跨章上下文渲染）。
+
+    19 期 T317（AC-531 / P2-1-A）：上下文不再只给模块名，而是**完整三层列表**
+    （每行短名）；本函数只做结构投影，渲染与预算截断在 `_render_chapter_context`。
+    """
+    return [
+        {
+            "name": module.name,
+            "functions": [
+                {
+                    "name": function.name,
+                    "feature_points": [point.name for point in function.children],
+                }
+                for function in module.children
+            ],
+        }
+        for module in tree.to_list()
+    ]
 
 
 def _fill_missing(node: CandidateNode, raw: dict) -> None:
@@ -1014,9 +1128,8 @@ def run_derive(
     skipped: list[dict] = []
     processed = 0
     total = len(flat)
-    # 17 期 T288：本次推导到目前为止「已产出的模块名」（逐章滚动，供下一章 prompt）
-    produced_module_names: list[str] = []
-    seen_module_names: set[str] = set()
+    # 19 期 T317（AC-531 / S7）：本次推导是否有任一章的跨章上下文被预算截断
+    context_truncated = False
 
     for position, chapter in enumerate(flat, start=1):
         content = chapter.get("content") or ""
@@ -1039,25 +1152,27 @@ def run_derive(
             )
             continue
 
+        prompt, chapter_context_truncated = _build_user_prompt(
+            template,
+            document_name=document_name,
+            version_no=version_no,
+            existing_brief=existing_brief,
+            chapter_title=chapter["title"],
+            chapter_content=content,
+            max_chars=max_chars,
+            # 19 期 T317（AC-531）：相邻章标题 + 已产出的完整三层功能列表（逐章滚动）
+            prev_chapter_title=(
+                flat[position - 2].get("title") if position > 1 else None
+            ),
+            next_chapter_title=(
+                flat[position].get("title") if position < total else None
+            ),
+            produced_structure=_produced_structure(tree),
+        )
+        context_truncated = context_truncated or chapter_context_truncated
         request = LLMRequest(
             system=template.system_prompt,
-            user=build_user_prompt(
-                template,
-                document_name=document_name,
-                version_no=version_no,
-                existing_brief=existing_brief,
-                chapter_title=chapter["title"],
-                chapter_content=content,
-                max_chars=max_chars,
-                # 17 期 T288：相邻章标题（只给标题）+ 已产出模块名（滚动到当前章）
-                prev_chapter_title=(
-                    flat[position - 2].get("title") if position > 1 else None
-                ),
-                next_chapter_title=(
-                    flat[position].get("title") if position < total else None
-                ),
-                produced_module_names=list(produced_module_names),
-            ),
+            user=prompt,
             # 19 期 T316b（AC-541 / D13 / R49）：推导每章显式 `temperature=0`（可复现）。
             # 单章坏 JSON 的重试**复用同一个 request 对象**（R36）——重试也是 0。
             temperature=DERIVE_TEMPERATURE,
@@ -1123,11 +1238,6 @@ def run_derive(
             chapter_title=chapter["title"],
         )
         after = _tree_size(tree)
-        # 17 期 T288：本章产出并入「已产出模块名」清单（去重、保持顺序，供后续章滚动使用）
-        for module_name in tree.modules:
-            if module_name not in seen_module_names:
-                seen_module_names.add(module_name)
-                produced_module_names.append(module_name)
         _notify(
             on_chapter,
             ChapterProgress(
@@ -1162,10 +1272,12 @@ def run_derive(
         processed_count=processed,
         skipped_chapters=skipped,
         modules=modules,
+        context_truncated=context_truncated,
     )
 
 
 __all__ = [
+    "CONTEXT_BUDGET_RATIO",
     "CandidateNode",
     "ChapterProgress",
     "DERIVE_TEMPERATURE",
@@ -1173,7 +1285,6 @@ __all__ = [
     "DeriveResult",
     "EMPTY_CHAPTER_REASON",
     "LLM_OUTPUT_INVALID_REASON",
-    "MAX_CONTEXT_MODULE_NAMES",
     "NO_STRUCTURE_REASON",
     "SUSPECTED_JUMP_PREFIX",
     "TYPE_SUFFIXES",
