@@ -73,7 +73,7 @@ export default function AutomationReportDrawer({
       title: '文件',
       key: 'file',
       width: 200,
-      render: (_: unknown, item) => item.file_path ?? `资产 #${item.asset_id}`,
+      render: (_: unknown, item) => item.file_path ?? '—',
     },
     {
       title: '框架',
@@ -138,7 +138,7 @@ export default function AutomationReportDrawer({
 
   return (
     <Drawer
-      title={runId === null ? '执行报告' : `执行报告 #${runId}`}
+      title="执行报告"
       width={1000}
       open={open}
       onClose={onClose}

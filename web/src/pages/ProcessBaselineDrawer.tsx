@@ -247,7 +247,7 @@ export default function ProcessBaselineDrawer({
         isCreate
           ? '新建流程基线场景'
           : scenario
-            ? `流程基线场景 #${scenario.id}`
+            ? `流程基线场景 · ${scenario.name?.trim() || '—'}`
             : '流程基线场景'
       }
       width={900}

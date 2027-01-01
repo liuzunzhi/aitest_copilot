@@ -83,7 +83,10 @@ export default function AutomationLinkModal({
           style={{ width: '100%' }}
           value={value}
           onChange={(next) => setValue(next)}
-          options={cases.map((item) => ({ value: item.id, label: `#${item.id} · ${item.title}` }))}
+          options={cases.map((item) => ({
+            value: item.id,
+            label: item.title?.trim() || '—',
+          }))}
           data-testid="automation-asset-link-select"
         />
       </Space>

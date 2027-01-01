@@ -22,20 +22,20 @@ interface Props {
   onClose: () => void
 }
 
-/** 审计动作 → 中文；未知动作原样显示（后端加了新动作时不至于显示空白）。 */
+/** 审计动作 → 中文；未知动作用中文兜底（不露原码，R19）。 */
 function actionLabel(action: string) {
-  return LINK_AUDIT_ACTION_META[action] ?? action
+  return LINK_AUDIT_ACTION_META[action] ?? '其他动作'
 }
 
 /**
  * 把审计里的类型值翻成中文——与表格「类型」列用**同一套** `LINK_TYPE_META`。
  *
  * 不翻的话用户看到的是 `references → depends_on`，得自己对照上方的类型标签
- * 才能看懂改了什么。
+ * 才能看懂改了什么。未知值中文兜底（19 期 T321d / R19）。
  */
 function linkTypeText(value: unknown): string | null {
   if (typeof value !== 'string') return null
-  return LINK_TYPE_META[value]?.label ?? value
+  return LINK_TYPE_META[value]?.label ?? '其他类型'
 }
 
 /**
@@ -162,11 +162,11 @@ export default function ChapterLinkDetailModal({
           <>
             <Descriptions column={1} size="small" bordered>
               <Descriptions.Item label="源章节">
-                {link.from_chapter_title ?? `章节 #${link.from_chapter_id}`}
+                {link.from_chapter_title?.trim() || '—'}
               </Descriptions.Item>
               <Descriptions.Item label="目标">
                 {link.to_chapter_id !== null
-                  ? (link.to_chapter_title ?? `章节 #${link.to_chapter_id}`)
+                  ? (link.to_chapter_title?.trim() || '—')
                   : `实体「${link.entity}」`}
               </Descriptions.Item>
               <Descriptions.Item label="关系类型">

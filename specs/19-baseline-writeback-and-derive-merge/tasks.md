@@ -650,6 +650,13 @@
 | **实跑核对点** | 构建 / lint 零新增；grep 五文件无裸 `#id` 拼接；既有 e2e 回归通过 |
 | **红线自检** | R19 · R30（5 文件） |
 
+- **执行记录（2027-01-01 · ✅）**：
+  - **文件清单（5 文件，≤5）**：改 `web/src/pages/AutomationReportDrawer.tsx`（文件列 `file_path` 缺失回退 `资产 #asset_id` → 「—」；抽屉标题 `执行报告 #runId` → 固定「执行报告」（无可用可读名））；改 `web/src/pages/ProcessBaselineDrawer.tsx`（标题 `流程基线场景 #id` → `流程基线场景 · <场景名>`，名称空回退「—」）；改 `web/src/pages/baselineDeriveNodes.tsx`（复用模块下拉 label `名称（#id）` → 仅可读名称、空回退「—」；`simpleTitle` 的 `TYPE_META[candidate.entity_type]` 改安全兜底 `?? { label: '其他', color: 'default' }`——未知类型不再崩、已知三种映射不变）；改 `web/src/pages/AutomationLinkModal.tsx`（用例下拉 label `#id · 标题` → 仅用例标题、空回退「—」）；改 `web/src/pages/ChapterLinkDetailModal.tsx`（源章节 / 目标章节标题缺失的 `章节 #id` → 「—」；`actionLabel` / `linkTypeText` 未知值原样显示 → 中文兜底「其他动作」「其他类型」）。**未改**：后端、既有 testid、正常名称渲染。
+  - **命令与结果**：`npm run build` ✓；`npm run lint` → **33 warnings / 0 errors**（零新增）；`python scripts/run_e2e.py -- -k "automation or process_baseline or derive or chapter_link"` → **39 passed / 0 failed**。**grep 核对**：五文件 `#${` / `#\d` / `资产 #` / `执行报告 #` / `流程基线场景 #` / `章节 #` / `（#` 模式 **0 命中**。
+  - **17-10 该组（自动化 / 流程基线 / 推导节点 / 自动化关联 / 章节关联详情）逐条证据**：① 自动化报告：`test_ac_194_link_case_and_run_report_ui` 绿（标题固定「执行报告」无 `#id`；文件列 `file_path` 正常显示，缺失回退「—」；追溯链用例/测试点/目标/章节仍为可读名）；② 流程基线：`test_ac_213_*` / `test_ac_214_process_baseline_full_flow` 绿（标题 `流程基线场景 · <场景名>`，无 `#id`）；③ 推导节点：`test_derive_progress_ui` / `test_derive_merge_skipped_ui` 绿（复用模块下拉仅显示模块名；`TYPE_META` 未知类型兜底「其他」不崩，模块/功能/功能点既有中文不变）；④ 自动化关联：`test_ac_194_*` 关联用例下拉仅显示用例标题（既有 e2e `has_text="连续输错密码 5 次后账号锁定"` 仍绿）；⑤ 章节关联详情：`test_chapter_link_edit_ui` / `test_chapter_link_review_ui` / `test_chapter_link_ai_ui` 等回归绿（源/目标章节标题正常时不变、缺失回退「—」；未知审计动作 / 关系类型中文兜底）。
+  - **截图核对**：本卡无专属 `.screenshots/T321d/` 目录；查看既有 e2e 生成截图 —— `.screenshots/T115/test_ac_194_link_case_and_run_report_ui[chromium]-report.png`（抽屉标题「执行报告」、无 `#id`；文件列显示真实路径、追溯链全可读名）；`.screenshots/T122/test_ac_213_create_scenario_and_edit_steps_ui[chromium]-detail-readonly.png`（流程基线标题含场景名、无 `场景 #id`）。
+  - **红线自检**：R19（裸 `#id` 兜底改「—」/可读名；未知类型 / 动作 / 关系类型中文兜底；正常名称不变）✓；R29（既有 testid 零改名；既有 e2e 断言原样通过未删用例）✓；R30（**5 文件**，≤5）✓。
+
 ---
 
 ### T321e · 17-10 其余 5 组（e）：测试点 / 用例 Tab 枚举未识别兜底
@@ -861,7 +868,7 @@ T325a → T325b ─────────────────────�
 | T321a | `npm run build` ✓ + `npm run lint`（33 warnings / 0 errors）+ `run_e2e.py -- -k "test_match_analysis_ui or readability"`（16 passed / 0 failed） | build ✓；lint 33/0（零新增）；e2e 16 passed（既有改断言不删用例 + 新增 3 条 T321a + readability 回归） | `.screenshots/T321a/` 2 张（readability-trace-fallback / readability-project-header） |
 | T321b | `npm run build` ✓ + `npm run lint`（33 warnings / 0 errors）+ `run_e2e.py -- -k "readability_audit_ui"`（3 passed / 0 failed） | build ✓；lint 33/0（零新增）；e2e 3 passed（既有 2 条回归 + 新增 T321b 未知枚举中文兜底 1 条） | `.screenshots/T321b/` 1 张（readability-match-side） |
 | T321c | `npm run build` ✓ + `npm run lint`（33 warnings / 0 errors）+ `run_e2e.py -- -k "test_points or test_cases"`（7 passed / 0 failed）+ grep 四文件 `#${` 0 命中 | build ✓；lint 33/0（零新增）；e2e 7 passed；grep 无裸 id 拼接；5 文件（含 test_test_cases_ui 改断言不删用例） | 复用既有 e2e 截图 T109 detail（所属测试点仅名称 / 生成记录「分析 #86」/ 无裸 id） |
-| T321d | 待执行：build + lint + 既有自动化 / 流程 / 推导 e2e 回归 | 待填 | — |
+| T321d | `npm run build` ✓ + `npm run lint`（33 warnings / 0 errors）+ `run_e2e.py -- -k "automation or process_baseline or derive or chapter_link"`（39 passed / 0 failed）+ grep 五文件无裸 id | build ✓；lint 33/0（零新增）；e2e 39 passed；grep 0 命中；5 文件 | 复用既有 e2e 截图 T115 report / T122 detail-readonly（标题与字段无裸 id） |
 | T321e | 待执行：build + lint + 既有测试点 / 用例 e2e 回归 | 待填 | — |
 | T322 | 待执行：非 Matrix 真实模型复跑 + 人工判定表 | 待填（不通过须显式写「不得宣称换文档能用」） | — |
 | T323 | 待执行：P2-3 评估记录（命中/兜底比例 + 缩窄清单） | 待填 | — |

@@ -84,7 +84,7 @@ function moduleTitle(candidate: BaselineDeriveCandidate, options: DeriveNodeOpti
               onChange={(value) => options.onReuseChoice(candidate.id, value)}
               options={options.existingModules.map((item) => ({
                 value: item.id,
-                label: `${item.name}（#${item.id}）`,
+                label: item.name?.trim() || '—',
               }))}
             />
           )}
@@ -95,11 +95,12 @@ function moduleTitle(candidate: BaselineDeriveCandidate, options: DeriveNodeOpti
 }
 
 function simpleTitle(candidate: BaselineDeriveCandidate) {
+  // 19 期 T321d（17-10 可读性）：未知实体类型不再直接取属性（会崩）→ 中文兜底「其他」；
+  // 已知类型映射不变。
+  const meta = TYPE_META[candidate.entity_type] ?? { label: '其他', color: 'default' }
   return (
     <Space wrap>
-      <Tag color={TYPE_META[candidate.entity_type].color}>
-        {TYPE_META[candidate.entity_type].label}
-      </Tag>
+      <Tag color={meta.color}>{meta.label}</Tag>
       <span>{candidate.name}</span>
       {chapterTag(candidate)}
       {confidenceText(candidate)}
