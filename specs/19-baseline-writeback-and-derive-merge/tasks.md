@@ -439,6 +439,14 @@
 | **实跑核对点** | 每章请求 `temperature=0` 断言绿；审计 JSON 三参数存在且值正确；其他任务请求 body 无 temperature；既有 derive 测试全绿 |
 | **红线自检** | R49（审计可核 + 不假绿）· R30（3 文件） |
 
+- **执行记录（2026-12-31 · ✅）**：
+  - **文件清单（3 文件，代码+测试 ≤5）**：`app/baselines/derive.py`（新增常量 `DERIVE_TEMPERATURE = 0`（注释说明是 `openai_compat.py`「默认不传」的局部例外，join `__all__`）；`run_derive` 每章 `LLMRequest(..., temperature=DERIVE_TEMPERATURE)`；**单章坏 JSON 重试（R36）复用同一个 `request` 对象**（`retry_response = provider.chat(request)` 未改）——重试也带 `temperature=0`）；`app/baselines/service.py`（`baseline.derive.run` 审计 `after_data` 增 3 键：`model`（`getattr(provider,'model',None) or getattr(provider,'name',None)`——MockProvider 回退 `"mock"`）、`temperature`（`derive_engine.DERIVE_TEMPERATURE` = 0）、`max_tokens`（`getattr(provider,'max_tokens',None)`，无则 `None`），既有键 `document_id / document_version_id / template_id / provider / stats` 全部保留）；**新建** `tests/baselines/test_derive_reproducibility.py`（3 用例）。**未改**：`LLMRequest` 默认值、非推导链路调用、prompt 正文 / 模板、阶段 2 请求（按卡片归 T318）。
+  - **命令与结果**：`pytest tests/baselines/test_derive_reproducibility.py tests/llm/test_openai_compat.py` → **60 passed / 0 failed**（57 + 新增 3）；`pytest tests/baselines`（回归）→ **337 passed / 0 failed**（既有 `baseline.derive.run` 审计断言仅查 `secret not in after_data` / action 集合，无键集合断言，**零破坏**）。**变异**：M-a 去掉推导 `temperature=DERIVE_TEMPERATURE` → **3 failed**（每章 `[None, None] != [0, 0]` / 重试 `None != 0` / 协议层 `KeyError: 'temperature'`）→ 还原；M-b 审计 `after_data` 去掉 `model` → **2 failed**（`KeyError: 'model'`，Mock 与协议层审计断言红）→ 还原后 60 passed。
+  - **AC-541（推导段 / 审计段）逐条证据**：① **每章请求显式 `temperature=0`**：`MockProvider.calls` 两章 `[0, 0]`；② **单章重试复用同一 request**（R36）：坏 JSON 首轮 + 重试 `len(calls)==2` 且 `calls[0] is calls[1]`、`temperature == 0`；③ **协议层真发出**：`OpenAICompatProvider` + `httpx.MockTransport` 跑真实 `/derive` 接口（零真实 socket），请求体 `temperature == 0`、`model == "deepseek-chat"`、`max_tokens == 4096`；④ **审计 `after_data` 三参数**：Mock 场景 `model="mock"` / `temperature=0` / `max_tokens=None`；协议层场景 `model="deepseek-chat"` / `temperature=0` / `max_tokens=4096`（provider 不回显能力时也按实际传入值记账）；既有 5 键保留；⑤ **非推导调用不带**：同一真实 provider `chat(LLMRequest(system="s", user="u"))` → 请求体 `"temperature" not in body`（T316a 口径回归，绿）；⑥ **验收记录标注（R49 不假绿）**：自动化只证明「协议层实际发出 `temperature: 0`」；真实供应商是否支持/忽略固定温度**未在自动化内验证**，待 T322 真实模型验收时按供应商标注（若供应商忽略/拒绝该参数须显式记「不可复现」，见 §6.2 D-29）。
+  - **红线自检**：R49（审计可核 + 不假绿：审计三参数可查、真实供应商支持性未验证处显式留待标注）✓；R30（**3 文件**，≤5）✓。
+
+---
+
 ---
 
 ### T317 · 推导上下文完整三层功能列表 + 预算分账（P2-1-A）
@@ -770,7 +778,7 @@ T325a → T325b ─────────────────────�
 | T314 | `npm run build` ✓ + `npm run lint`（33 warnings / 0 errors）+ `check_frontend_contract.py`（exit 0，22/39 一致）+ `run_e2e.py -- -k "test_baseline_function_migrate_ui"`（2 passed）+ 相关回归 `-k "test_baseline_function_migrate_ui or test_ac_65_migrate_functions_ui or test_ac_64 or test_ac_270_ops_menu_and_readonly or test_ac_240_241_244_detail_panel_ui"`（6 passed） | build ✓；lint 33/0；契约 exit 0；定向 2 passed；相关回归 6 passed；后端零改 | `.screenshots/T314/` 4 张（ac-529-menu / ac-529-modal / ac-529-moved / ac-529-403） |
 | T315 | `npm run build` ✓ + `npm run lint`（33 warnings / 0 errors）+ `run_e2e.py -- -k "test_match_discard_split_ui"`（14 passed：既有 11 改断言 + 新增 3）+ 相关回归 `-k "test_match_discard_split_ui or test_match_analysis_t241_discarded_panel_ui or test_ac_500_match_surfaces_no_machine_code_ui or test_ac_286_289_incident_scenario_ui"`（17 passed）+ 变异 2/2（M-a 去掉类型列 → 2 failed；M-b 去掉截断提示 → 1 failed；均还原后 17 passed） | 14 passed / 0 failed；相关回归 17 passed；lint 33/0；后端零改；M-a / M-b 均捕获 | `.screenshots/T315/` 3 张（ac-530-empty-summary / ac-530-merged-table / ac-530-truncated） |
 | T316a | `pytest tests/llm/test_openai_compat.py`（57 passed，改前 56 + 新增 1）+ `pytest tests/llm`（235 passed）+ 额外回归 `pytest tests/incremental/test_match_apply_writeback.py`（25 passed）+ 变异 M5（无条件写 temperature → 2 failed → 还原后 57 passed） | 57 passed / 0 failed；235 passed；25 passed；M5 捕获（2 条默认不含断言红） | — |
-| T316b | 待执行：`pytest tests/baselines/test_derive_reproducibility.py` + `pytest tests/baselines` | 待填 | — |
+| T316b | `pytest tests/baselines/test_derive_reproducibility.py tests/llm/test_openai_compat.py`（60 passed：57 + 新增 3）+ `pytest tests/baselines`（337 passed）+ 变异 2/2（M-a 去推导 temperature=0 → 3 failed；M-b 审计缺 model → 2 failed；均还原后 60 passed） | 60 passed / 0 failed；337 passed；M-a / M-b 均捕获；既有审计断言零破坏 | — |
 | T317 | 待执行：`pytest tests/baselines/test_derive_context_budget.py` + `pytest tests/baselines` | 待填 | — |
 | T318 | 待执行：`pytest tests/baselines/test_derive_global_merge.py` + build/lint + `run_e2e.py -k test_derive_merge_skipped_ui` | 待填 | `.screenshots/T318/` 待补 |
 | T319 | 待执行：`pytest tests/baselines/test_derive_empty_module_prune.py` + `pytest tests/baselines` | 待填 | — |
@@ -833,6 +841,7 @@ T325a → T325b ─────────────────────�
 | D-26 | T315 主表「合并两类」与 AC-530「0 实体丢弃 → 空态摘要 + 展开入口」的**共存口径**：**混合模式**——有实体丢弃时主表 = 实体丢弃行 + 候选过滤行追加（类型列区分；顶部「本轮丢弃 N 条」只算实体丢弃）且折叠区保留；实体丢弃为 0 且候选过滤 >0 时主表不追加、呈空态摘要「本轮无实体丢弃；候选过滤 N 条（已折叠，展开查看）」+ 展开入口（点开展开折叠区既有明细）；`match_filtered_truncated` 在空态摘要与折叠条均显示「仅展示前 200 条」 | 卡片只说「主表合并两类」，AC-530 又要求 0 丢弃时给空态摘要 + 展开入口；若恒合并则 0 丢弃时主表有 175 行、空态永远不出现。**已用 AskUserQuestion 征询，用户拍板「混合：有丢弃则追加 / 0 丢弃走空态（推荐）」**。既有 T279/T293 用例按新口径改断言不删用例（函数名保留），登记于执行记录 | 用户拍板口径；既有用例改断言不删用例 | 2026-12-31 |
 | D-27 | 「类型」列 Tag 的 testid 为**按行下标**：主表 `match-discarded-type-tag-{i}`、折叠表 `match-filtered-type-tag-{i}`（沿用 `tidPrefix` 规则） | spec §7 清单里只写基名 `match-discarded-type-tag`；既有同行列 testid（`-code-{i}` / `-name-{i}` / `-reason-{i}`）都是「前缀 + 列 + 行号」，类型列同口径才能逐行断言且不重名 | 直接处置并登记 | 2026-12-31 |
 | D-28 | T316a **产出由 3 文件扩到 4 文件**：额外删掉 `app/incremental/apply.py:588`（回写抽取）显式传入的 `temperature=0.0`（改回默认 `None`）；代码 3 + 测试 1 = 4 文件（仍 ≤5 R30） | 调用点核对发现：以前 provider 从不写 `temperature`，所以 apply 的显式 0.0 一直「形同虚设」；T316a 改为「provider 显式给值就写」后，回写抽取请求体将冒出 `temperature: 0`，与 D13「**仅推导链路显式传 0**」矛盾且改变回写抽取请求体。**已用 AskUserQuestion 征询，用户拍板「删 apply 的 temperature=0.0」**；删后 13 个构造点仅回写抽取 1 处曾显式传值，其余 12 处与改造前逐字节一致 | 用户拍板扩围；已跑 `test_match_apply_writeback.py` 25 passed | 2026-12-31 |
+| D-29 | T316b 的「验收记录标注 provider 是否支持固定温度」**本轮只做到协议层**：自动化用 `OpenAICompatProvider` + `httpx.MockTransport` 证明请求体发出 `temperature: 0`；**未接真实供应商验证**是否真的接受/遵循固定温度 | 自动化测试断网红线（零真实 socket）；真实模型验收归 **T322**（非 Mock 真实模型复跑 + 人工判定表）。按 R49「不假绿」：真实供应商若忽略/拒绝该参数，须在 T322 判定表显式记「不可复现」 | 登记待 T322 补标注 | 2026-12-31 |
 
 ### 6.3 执行前已拍板的决策点（D1 ~ D15）
 

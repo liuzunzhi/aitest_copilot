@@ -2989,6 +2989,11 @@ def run_document_derive(
             "document_version_id": document_version_id,
             "template_id": template_id,
             "provider": derive.provider,
+            # 19 期 T316b（AC-541 / D13）：模型参数可核——记录**实际传给 provider 的值**
+            # （provider 不回显能力时同样按传入值记）：模型名 / 固定温度 0 / 输出上界（无则 null）。
+            "model": getattr(provider, "model", None) or getattr(provider, "name", None),
+            "temperature": derive_engine.DERIVE_TEMPERATURE,
+            "max_tokens": getattr(provider, "max_tokens", None),
             "stats": stats,
         },
     )

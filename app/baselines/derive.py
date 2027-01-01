@@ -46,6 +46,11 @@ NO_STRUCTURE_REASON = "no_structured_content"
 # 18 期 T299a / AC-511 / AC-512：单章 JSON / 根结构坏输出重试 1 次仍失败后的跳过原因。
 LLM_OUTPUT_INVALID_REASON = "llm_output_invalid"
 
+# 19 期 T316b（AC-541 / D13 / R49）：推导链路**显式固定温度 = 0**，换可复现。
+# 这是 `openai_compat.py`「默认不传 temperature」取舍的**局部例外**（仅推导链路）；
+# 值同时写进 `baseline.derive.run` 审计的 `temperature`，两处共用这一个常量。
+DERIVE_TEMPERATURE = 0
+
 # 17 期 T288（17-13）：跨章上下文
 # 「已产出的模块名」上限 20 个（超出截断并在 prompt 里注明省略数量）。
 MAX_CONTEXT_MODULE_NAMES = 20
@@ -1053,6 +1058,9 @@ def run_derive(
                 ),
                 produced_module_names=list(produced_module_names),
             ),
+            # 19 期 T316b（AC-541 / D13 / R49）：推导每章显式 `temperature=0`（可复现）。
+            # 单章坏 JSON 的重试**复用同一个 request 对象**（R36）——重试也是 0。
+            temperature=DERIVE_TEMPERATURE,
         )
         # provider 异常（超时 / 鉴权 / 限流 / 网络）**不重试**：只有 parse_modules
         # 抛出的 `LLMOutputInvalid`（JSON / 根结构错误）才进入下面的单章重试。
@@ -1160,6 +1168,7 @@ def run_derive(
 __all__ = [
     "CandidateNode",
     "ChapterProgress",
+    "DERIVE_TEMPERATURE",
     "DOMAIN_ALIAS",
     "DeriveResult",
     "EMPTY_CHAPTER_REASON",
