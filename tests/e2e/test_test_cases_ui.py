@@ -210,7 +210,8 @@ def test_ac_178_manual_case_and_step_reorder_ui(wide_admin_page: Page, api, shot
         ".ant-form-item", has_text="所属测试点"
     ).locator(".ant-select").first.click()
     wide_admin_page.locator(
-        ".ant-select-dropdown:visible .ant-select-item-option", has_text=f"#{point_id}"
+        ".ant-select-dropdown:visible .ant-select-item-option",
+        has_text="验证码错误提示",
     ).first.click()
     wide_admin_page.keyboard.press("Escape")
 

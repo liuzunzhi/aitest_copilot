@@ -345,7 +345,11 @@ export default function ProjectTestPointsTab({ projectId, canWrite }: Props) {
     () =>
       incrementalAnalyses.map((item) => ({
         value: item.id,
-        label: `分析 #${item.id} · ${item.document_name ?? '未关联文档'}`,
+        label:
+          '分析 #' +
+          String(item.id) +
+          ' · ' +
+          (item.document_name ?? '未关联文档'),
       })),
     [incrementalAnalyses],
   )
@@ -480,8 +484,8 @@ export default function ProjectTestPointsTab({ projectId, canWrite }: Props) {
       key: 'source',
       width: 130,
       render: (_: unknown, point) =>
-        `${SOURCE_LABELS[point.source_type] ?? point.source_type}${
-          point.analysis_id ? ` #${point.analysis_id}` : ''
+        `${SOURCE_LABELS[point.source_type] ?? '未知来源'}${
+          point.analysis_id ? ' · 分析 #' + String(point.analysis_id) : ''
         }`,
     },
     {

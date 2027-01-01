@@ -333,7 +333,7 @@ export default function ProjectTestCasesTab({ projectId, canWrite }: Props) {
     () =>
       approvedPoints.map((point) => ({
         value: point.id,
-        label: `#${point.id} · ${point.name}`,
+        label: point.name?.trim() || '—',
       })),
     [approvedPoints],
   )
@@ -343,7 +343,7 @@ export default function ProjectTestCasesTab({ projectId, canWrite }: Props) {
     () =>
       allPoints.map((point) => ({
         value: point.id,
-        label: `#${point.id} · ${point.name}`,
+        label: point.name?.trim() || '—',
       })),
     [allPoints],
   )
@@ -472,8 +472,8 @@ export default function ProjectTestCasesTab({ projectId, canWrite }: Props) {
       key: 'source',
       width: 120,
       render: (_: unknown, testCase) =>
-        `${CASE_SOURCE_LABELS[testCase.source_type] ?? testCase.source_type}${
-          testCase.analysis_id ? ` #${testCase.analysis_id}` : ''
+        `${CASE_SOURCE_LABELS[testCase.source_type] ?? '未知来源'}${
+          testCase.analysis_id ? ' · 分析 #' + String(testCase.analysis_id) : ''
         }`,
     },
     {

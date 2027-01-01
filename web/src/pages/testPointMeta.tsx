@@ -54,18 +54,27 @@ export const TARGET_TYPE_OPTIONS = Object.entries(TARGET_LABELS).map(([value, la
 }))
 
 export function priorityTag(priority: string) {
-  const meta = PRIORITY_META[priority as TestPointPriority] ?? { label: priority, color: 'default' }
+  const meta = PRIORITY_META[priority as TestPointPriority] ?? {
+    label: '未知优先级',
+    color: 'default',
+  }
   return <Tag color={meta.color}>{meta.label}</Tag>
 }
 
 export function pointStatusTag(status: string) {
-  const meta = POINT_STATUS_META[status as TestPointStatus] ?? { label: status, color: 'default' }
+  const meta = POINT_STATUS_META[status as TestPointStatus] ?? {
+    label: '未知状态',
+    color: 'default',
+  }
   return <Tag color={meta.color}>{meta.label}</Tag>
 }
 
 export function analysisStatusTag(status: string) {
   const meta =
-    ANALYSIS_STATUS_META[status as TestPointAnalysisStatus] ?? { label: status, color: 'default' }
+    ANALYSIS_STATUS_META[status as TestPointAnalysisStatus] ?? {
+      label: '未知状态',
+      color: 'default',
+    }
   return <Tag color={meta.color}>{meta.label}</Tag>
 }
 
@@ -79,7 +88,7 @@ export function targetText(
   _targetId: number,
   targetName: string,
 ): string {
-  const label = TARGET_LABELS[targetType] ?? targetType
+  const label = TARGET_LABELS[targetType] ?? '其他'
   const name = (targetName ?? '').trim()
   return name ? `${label} · ${name}` : '—'
 }

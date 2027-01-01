@@ -65,24 +65,35 @@ export const CASE_TYPE_OPTIONS = (Object.keys(CASE_TYPE_META) as TestCaseType[])
 )
 
 export function casePriorityTag(priority: string) {
-  const meta = CASE_PRIORITY_META[priority as TestCasePriority] ?? { label: priority, color: 'default' }
+  const meta = CASE_PRIORITY_META[priority as TestCasePriority] ?? {
+    label: '未知优先级',
+    color: 'default',
+  }
   return <Tag color={meta.color}>{meta.label}</Tag>
 }
 
 export function caseStatusTag(status: string) {
-  const meta = CASE_STATUS_META[status as TestCaseStatus] ?? { label: status, color: 'default' }
+  const meta = CASE_STATUS_META[status as TestCaseStatus] ?? {
+    label: '未知状态',
+    color: 'default',
+  }
   return <Tag color={meta.color}>{meta.label}</Tag>
 }
 
 export function caseTypeTag(type: string) {
-  const meta = CASE_TYPE_META[type as TestCaseType] ?? { label: type, color: 'default' }
+  const meta = CASE_TYPE_META[type as TestCaseType] ?? {
+    label: '未知类型',
+    color: 'default',
+  }
   return <Tag color={meta.color}>{meta.label}</Tag>
 }
 
 export function caseAnalysisStatusTag(status: string) {
   const meta =
-    CASE_ANALYSIS_STATUS_META[status as TestCaseAnalysisStatus] ??
-    { label: status, color: 'default' }
+    CASE_ANALYSIS_STATUS_META[status as TestCaseAnalysisStatus] ?? {
+      label: '未知状态',
+      color: 'default',
+    }
   return <Tag color={meta.color}>{meta.label}</Tag>
 }
 
