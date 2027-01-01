@@ -146,7 +146,15 @@ GUARD_CONSTRAINT_HINT = "constraint_keyword_hint"
 # ---------------------------------------------------------------- 数据结构
 @dataclass(frozen=True)
 class MatchOutcome:
-    """一条**要落库**的匹配结果（已过完全部护栏）。"""
+    """一条**要落库**的匹配结果（已过完全部护栏）。
+
+    19 期 T320（17-1 / 17-7）：**实体归属章**与**传导链落点**解耦——
+    - `entity_chapter_id`：实体实际出现的章节（归属章，证据 / 原文上下文用）；
+    - `root_chapter_id`：结果行的**默认落点**（无扩散时 = 归属章）；
+      服务层按 `ScopeExpansion.hit_chapters_for_root` 为每个扩散命中章
+      各落一行（`root_chapter_id` = 命中章，`graph_path` / `hop_confidence`
+      取命中章的传导链）。盾牌（护栏）只认实体与候选，不感知扩散。
+    """
 
     entity_type: str
     entity_name: str
@@ -174,12 +182,16 @@ class MatchOutcome:
     """
 
     target_module_name: str | None = None
+    # 19 期 T320（17-1 / 17-7）：实体归属章（与结果行落点 `root_chapter_id` 解耦）。
+    # 默认等于 `root_chapter_id`；服务层落点扩展只读它，不改它。
+    entity_chapter_id: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "entity_type": self.entity_type,
             "entity_name": self.entity_name,
             "root_chapter_id": self.root_chapter_id,
+            "entity_chapter_id": self.entity_chapter_id,
             "category": self.category,
             "impact_level": self.impact_level,
             "confidence": str(self.confidence),
@@ -467,6 +479,9 @@ def evaluate_entity(
     return MatchOutcome(
         entity_type=entity.entity_type,
         entity_name=entity.name,
+        # 19 期 T320（17-1 / 17-7）：归属章与落点分开赋值——
+        # 无扩散时落点默认 = 归属章；扩散命中章的落点行由服务层展开。
+        entity_chapter_id=entity.chapter_id,
         root_chapter_id=entity.chapter_id,
         category=category,
         impact_level=impact_level,

@@ -2780,6 +2780,15 @@ def execute_match_run(
         anchored = anchor_engine.anchor_by_key(session, candidates)
         chapter_text = {item.chapter_id: item.text for item in chapter_inputs}
         degraded_chapters: set[int] = set()
+        # 19 期 T320（17-1 / 17-7）：扩散命中章的落点行只落在本文档版本的真实章节上
+        # （快照边可能指向已删 / 断链的章节 id → 跳过该落点，降级不阻断、不撞外键）。
+        valid_chapter_ids = set(
+            session.scalars(
+                select(DocumentChapter.id).where(
+                    DocumentChapter.version_id == analysis.document_version_id
+                )
+            )
+        )
         rows: list[IncrementalMatchResult] = []
         # **15.5 期 T254**：实体 → 原文上下文（按实体名索引）。
         # 实体名在 `extract_entities` 里**跨章去重**，所以它是唯一键。
@@ -2821,6 +2830,26 @@ def execute_match_run(
                 if validated_name:
                     semantic_modules[entity_name] = validated_name
         for outcome in run.outcomes:
+            entity = contexts.get(outcome.entity_name)
+            # 19 期 T320（17-1 / 17-7）：实体归属章（原文 / 证据 / 草稿溯源用）
+            # 与结果行落点（传导链落点）分开。
+            entity_chapter_id = (
+                outcome.entity_chapter_id
+                if outcome.entity_chapter_id is not None
+                else outcome.root_chapter_id
+            )
+            # 直接命中根章的行始终落归属章；变更 / 受影响类再为每个扩散命中章
+            # 各落一行（`root_chapter_id` = 命中章，链 / 逐跳取命中章的）。
+            # 新增类不动扩散（影响等级恒 none），避免同一新增实体生成多份草稿。
+            landing_ids = [entity_chapter_id]
+            if outcome.category != "new":
+                for hit_id in scope.hit_chapters_for_root(entity_chapter_id):
+                    if hit_id == entity_chapter_id:
+                        continue
+                    if hit_id not in valid_chapter_ids:
+                        # 断链降级：命中章在本版本查不到 → 不落该行（不阻断、不撞外键）
+                        continue
+                    landing_ids.append(hit_id)
             evidence = None
             if outcome.matched_target_id is not None:
                 anchor = anchored.get(
@@ -2829,12 +2858,11 @@ def execute_match_run(
                 if anchor is not None:
                     evidence = anchor_engine.build_diff_excerpt(
                         anchor,
-                        chapter_text.get(outcome.root_chapter_id),
+                        chapter_text.get(entity_chapter_id),
                         text_limit=upstream_config.diff_text_limit,
                     )
                     if evidence.get("degraded"):
-                        degraded_chapters.add(outcome.root_chapter_id)
-            chain = scope.path_for(outcome.root_chapter_id)
+                        degraded_chapters.add(entity_chapter_id)
             # **15.6 期 T261 · D2**：`context_text` **所有类别都写**
             # （15.5 期 T254 的 P2-7「只有新增类写」被 D2 推翻）——
             # 详情抽屉③段要展示「需求侧原文」，`changed` / `affected` 行同样需要。
@@ -2859,60 +2887,62 @@ def execute_match_run(
                     ai_status = "unavailable"
                     ai_description = match_semantic.FALLBACK_DESCRIPTION
             context_text = _context_envelope(
-                contexts.get(outcome.entity_name),
+                entity,
                 ai_description=ai_description,
                 ai_status=ai_status,
             )
             # **15.6 期 T261 · P0-2**：命中行在 `raw_context` **块内**的行号
             # （定位不到 = `0` → 前端不高亮）。
-            entity = contexts.get(outcome.entity_name)
             hit_line_index = entity.hit_line_index if entity is not None else 0
-            # **15.6 期 T261 · P0-3**：逐跳置信度（与 `graph_path` **逐位对齐**）。
-            # 无扩散 → `None`（**不是 `[]`**——空数组会被当成「有扩散但 0 跳」）。
-            hops = scope.hops_for(outcome.root_chapter_id)
-            rows.append(
-                IncrementalMatchResult(
-                    analysis_id=analysis.id,
-                    root_chapter_id=outcome.root_chapter_id,
-                    entity_type=outcome.entity_type,
-                    entity_name=outcome.entity_name,
-                    matched_target_type=outcome.matched_target_type,
-                    matched_target_id=outcome.matched_target_id,
-                    category=outcome.category,
-                    impact_level=outcome.impact_level,
-                    confidence=outcome.confidence,
-                    reasons=list(outcome.reasons),
-                    diff_excerpt=(
-                        json.dumps(evidence, ensure_ascii=False)
-                        if evidence is not None
-                        else None
-                    ),
-                    graph_path=list(chain) if chain else None,
-                    # **逐跳明细**：`confidence` 是 Decimal → JSON 序列化成数字
-                    hop_confidence=(
-                        [
-                            {
-                                "chapter_id": item["chapter_id"],
-                                "confidence": float(item["confidence"]),
-                                "direction": item["direction"],
-                            }
-                            for item in hops
-                        ]
-                        if hops
-                        else None
-                    ),
-                    # **块内命中行号**（P0-2）：定位不到（`0`）→ 落 `NULL`
-                    hit_line_index=hit_line_index or None,
-                    guard_note=outcome.guard_note,
-                    # 15 期 T246：模型的「目标模块名」随结果行落库，
-                    # 草稿从它取值（为空 = 交给用户填）。
-                    target_module_name=outcome.target_module_name,
-                    # **15.6 期 T261 · D2**：**所有类别都写** `context_text`
-                    # （AI 两段仅新增类有值）。
-                    context_text=context_text,
-                    status="active",
+            for landing_id in landing_ids:
+                # **15.6 期 T261 · P0-3**：逐跳置信度（与 `graph_path` **逐位对齐**）。
+                # 无扩散（含直接命中根章）→ `None`（**不是 `[]`**——空数组会被当成
+                # 「有扩散但 0 跳」）。
+                chain = scope.path_for(landing_id)
+                hops = scope.hops_for(landing_id)
+                rows.append(
+                    IncrementalMatchResult(
+                        analysis_id=analysis.id,
+                        root_chapter_id=landing_id,
+                        entity_type=outcome.entity_type,
+                        entity_name=outcome.entity_name,
+                        matched_target_type=outcome.matched_target_type,
+                        matched_target_id=outcome.matched_target_id,
+                        category=outcome.category,
+                        impact_level=outcome.impact_level,
+                        confidence=outcome.confidence,
+                        reasons=list(outcome.reasons),
+                        diff_excerpt=(
+                            json.dumps(evidence, ensure_ascii=False)
+                            if evidence is not None
+                            else None
+                        ),
+                        graph_path=list(chain) if chain else None,
+                        # **逐跳明细**：`confidence` 是 Decimal → JSON 序列化成数字
+                        hop_confidence=(
+                            [
+                                {
+                                    "chapter_id": item["chapter_id"],
+                                    "confidence": float(item["confidence"]),
+                                    "direction": item["direction"],
+                                }
+                                for item in hops
+                            ]
+                            if hops
+                            else None
+                        ),
+                        # **块内命中行号**（P0-2）：定位不到（`0`）→ 落 `NULL`
+                        hit_line_index=hit_line_index or None,
+                        guard_note=outcome.guard_note,
+                        # 15 期 T246：模型的「目标模块名」随结果行落库，
+                        # 草稿从它取值（为空 = 交给用户填）。
+                        target_module_name=outcome.target_module_name,
+                        # **15.6 期 T261 · D2**：**所有类别都写** `context_text`
+                        # （AI 两段仅新增类有值）。
+                        context_text=context_text,
+                        status="active",
+                    )
                 )
-            )
 
         # 重跑：先归档上一批（**UPDATE，不 DELETE**），再写本批
         session.execute(

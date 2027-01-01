@@ -138,6 +138,39 @@ class ScopeExpansion:
             return "upstream"
         return None
 
+    def hit_chapters_for_root(self, root_chapter_id: int) -> tuple[int, ...]:
+        """以该分析根为传导链起点 / 终点命中的扩散章（确定性顺序）。
+
+        19 期 T320（17-1 / 17-7）：实体归属章与传导链落点解耦——
+        结果行的落点取本方法返回的「命中章」，链仍走 `path_for` / `hops_for`
+        （**不改变 `expand_scope` 的扩散规则**：根自己不在 paths 里）。
+
+        - 下游链是「根 → 章」→ 链首等于根；
+        - 上游链是「引用方 → 根」→ 链尾等于根；
+        - 顺序：先下游、再上游，各自按（跳数、章节 id）升序（与
+          `scope_chapter_ids` 同口径，保证确定性）。
+        """
+        downstream = sorted(
+            (
+                chapter_id
+                for chapter_id, chain in self.downstream_paths.items()
+                if chain and chain[0] == root_chapter_id
+            ),
+            key=lambda chapter_id: (
+                len(self.downstream_paths[chapter_id]),
+                chapter_id,
+            ),
+        )
+        upstream = sorted(
+            (
+                chapter_id
+                for chapter_id, chain in self.upstream_paths.items()
+                if chain and chain[-1] == root_chapter_id
+            ),
+            key=lambda chapter_id: (len(self.upstream_paths[chapter_id]), chapter_id),
+        )
+        return tuple(downstream) + tuple(upstream)
+
 
 def _chain_ids(path: WalkPath) -> tuple[int, ...]:
     """把一条路径的边链还原成章节 id 序列。

@@ -766,21 +766,36 @@ def test_ac_442_hop_confidence_aligns_with_graph_path(
     """
     from app.incremental import service as inc_service
 
-    chain = H.build_chain(db, chapters=[("1 支付", TEXT_PLAIN)])
+    chain = H.build_chain(
+        db, chapters=[("1 支付", TEXT_PLAIN), ("2 空章", "")]
+    )
     function = chain["structure"]["function"]
     analysis_id = _create_analysis(client, db, chain)
 
-    hops = (
-        {"chapter_id": 10, "confidence": Decimal("1.0"), "direction": "downstream"},
-        {"chapter_id": 20, "confidence": Decimal("0.85"), "direction": "downstream"},
-    )
     root_chapter_id = int(chain["chapters"][0].id)
+    hit_chapter_id = int(chain["chapters"][1].id)
+    hops = (
+        {
+            "chapter_id": root_chapter_id,
+            "confidence": Decimal("1.0"),
+            "direction": "downstream",
+        },
+        {
+            "chapter_id": hit_chapter_id,
+            "confidence": Decimal("0.85"),
+            "direction": "downstream",
+        },
+    )
     original = inc_service.match_scope.expand_scope
 
     def _fake_expand_scope(session, **kwargs):
         scope = original(session, **kwargs)
-        object.__setattr__(scope, "downstream_paths", {root_chapter_id: (10, 20)})
-        object.__setattr__(scope, "downstream_hops", {root_chapter_id: hops})
+        object.__setattr__(
+            scope,
+            "downstream_paths",
+            {hit_chapter_id: (root_chapter_id, hit_chapter_id)},
+        )
+        object.__setattr__(scope, "downstream_hops", {hit_chapter_id: hops})
         return scope
 
     inc_service.match_scope.expand_scope = _fake_expand_scope
@@ -807,12 +822,18 @@ def test_ac_442_hop_confidence_aligns_with_graph_path(
 
     rows = _result_rows(db, analysis_id)
     row = next(item for item in rows if item.hop_confidence is not None)
-    assert row.graph_path == [10, 20]
+    # 19 期 T320（17-1 / 17-7）：扩散命中章的结果行落点 = 命中章，链含根 → 命中章
+    assert row.root_chapter_id == hit_chapter_id
+    assert row.graph_path == [root_chapter_id, hit_chapter_id]
     assert len(row.hop_confidence) == len(row.graph_path)
     assert [item["chapter_id"] for item in row.hop_confidence] == row.graph_path
     assert row.hop_confidence[0]["confidence"] == 1.0
     assert row.hop_confidence[1]["confidence"] == 0.85
     assert {item["direction"] for item in row.hop_confidence} == {"downstream"}
+    # 直接命中根章的行仍在（落归属章、无传导链）
+    root_row = next(item for item in rows if item.root_chapter_id == root_chapter_id)
+    assert root_row.graph_path is None
+    assert root_row.hop_confidence is None
 
 
 # ---------------------------------------------------------------- T262 详情端点 5 个字段
@@ -1052,26 +1073,30 @@ def test_ac_443_detail_threshold_follows_direction(
     """
     from app.incremental import service as inc_service
 
-    chain = H.build_chain(db, chapters=[("1 支付", TEXT_PLAIN)])
+    chain = H.build_chain(
+        db, chapters=[("1 支付", TEXT_PLAIN), ("2 引用方", "")]
+    )
     function = chain["structure"]["function"]
     analysis_id = _create_analysis(client, db, chain)
     root_chapter_id = int(chain["chapters"][0].id)
+    upstream_chapter_id = int(chain["chapters"][1].id)
     original = inc_service.match_scope.expand_scope
 
     def _fake_expand_scope(session, **kwargs):
         scope = original(session, **kwargs)
+        # 19 期 T320（17-1 / 17-7）：上游命中章的链是「引用方 → 根」，落点 = 引用方章
         object.__setattr__(
             scope,
             "upstream_paths",
-            {root_chapter_id: (99, root_chapter_id)},
+            {upstream_chapter_id: (upstream_chapter_id, root_chapter_id)},
         )
         object.__setattr__(
             scope,
             "upstream_hops",
             {
-                root_chapter_id: (
+                upstream_chapter_id: (
                     {
-                        "chapter_id": 99,
+                        "chapter_id": upstream_chapter_id,
                         "confidence": Decimal("0.80"),
                         "direction": "upstream",
                     },
