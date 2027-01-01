@@ -81,7 +81,15 @@ export interface ClearDialogState {
 
 export interface MigrateDialogState {
   open: boolean
+  /** 源模块（批量模式 = 被操作模块；单功能模式 = 该功能当前所属模块）。 */
   module?: BaselineModule
+  /**
+   * 19 期 T314（AC-529 / D9）：**单功能模式**（功能节点「迁移到…」入口）。
+   *
+   * 有值 = 只迁这一个功能：标题带功能名与原模块名，表单只留「目标模块」；
+   * 无值 = 既有「按模块批量迁移」口径（行为与 testid 不变）。
+   */
+  presetFunction?: BaselineFunction
 }
 
 export interface BaselineTreeDialogsProps {
@@ -557,10 +565,11 @@ function ClearLabelModal({
   )
 }
 
-/** 批量迁移功能到另一个模块。 */
+/** 迁移功能到另一个模块（默认批量；传 `presetFunction` 走单功能模式）。 */
 function MigrateModal({
   open,
   module,
+  presetFunction,
   modules,
   functions,
   onCancel,
@@ -568,12 +577,15 @@ function MigrateModal({
 }: {
   open: boolean
   module?: BaselineModule
+  /** 19 期 T314（AC-529 / D9）：有值 = 单功能模式（只选目标模块）。 */
+  presetFunction?: BaselineFunction
   modules: BaselineModule[]
   functions: BaselineFunction[]
   onCancel: () => void
   onSubmit: (values: MigrateFormValues) => Promise<void>
 }) {
   const [form] = Form.useForm<MigrateFormValues>()
+  const singleMode = Boolean(presetFunction)
 
   useEffect(() => {
     if (!open) return
@@ -583,12 +595,24 @@ function MigrateModal({
   async function handleOk() {
     const values = await form.validateFields().catch(() => null)
     if (!values) return
+    if (presetFunction) {
+      // 单功能模式不渲染「要迁移的功能」多选框：功能固定为该功能（AC-529）
+      await onSubmit({
+        target_module_id: values.target_module_id,
+        function_ids: [presetFunction.id],
+      })
+      return
+    }
     await onSubmit(values)
   }
 
   return (
     <Modal
-      title={`迁移功能 · ${module?.name ?? ''}`}
+      title={
+        presetFunction
+          ? `迁移功能 · ${presetFunction.name}（来自「${module?.name ?? ''}」）`
+          : `迁移功能 · ${module?.name ?? ''}`
+      }
       open={open}
       onCancel={onCancel}
       onOk={handleOk}
@@ -597,6 +621,12 @@ function MigrateModal({
       destroyOnHidden
     >
       <Form form={form} layout="vertical">
+        {presetFunction ? (
+          <Typography.Paragraph type="secondary" data-testid="baseline-migrate-single-hint">
+            将功能「{presetFunction.name}」迁移到所选模块（原模块：
+            {module?.name ?? ''}）。
+          </Typography.Paragraph>
+        ) : null}
         <Form.Item
           name="target_module_id"
           label="目标模块"
@@ -610,20 +640,22 @@ function MigrateModal({
               .map((option) => ({ value: option.id, label: option.name }))}
           />
         </Form.Item>
-        <Form.Item
-          name="function_ids"
-          label="要迁移的功能"
-          rules={[{ required: true, message: '请选择功能' }]}
-        >
-          <Select
-            data-testid="baseline-migrate-functions"
-            mode="multiple"
-            placeholder="选择功能"
-            options={functions
-              .filter((fn) => fn.module_id === module?.id)
-              .map((fn) => ({ value: fn.id, label: fn.name }))}
-          />
-        </Form.Item>
+        {singleMode ? null : (
+          <Form.Item
+            name="function_ids"
+            label="要迁移的功能"
+            rules={[{ required: true, message: '请选择功能' }]}
+          >
+            <Select
+              data-testid="baseline-migrate-functions"
+              mode="multiple"
+              placeholder="选择功能"
+              options={functions
+                .filter((fn) => fn.module_id === module?.id)
+                .map((fn) => ({ value: fn.id, label: fn.name }))}
+            />
+          </Form.Item>
+        )}
       </Form>
     </Modal>
   )
@@ -773,10 +805,11 @@ export function BaselineTreeDialogs({
         onDeleteWithFunctions={onDeleteWithFunctions}
       />
 
-      {/* 批量迁移 */}
+      {/* 批量迁移 / 单功能迁移（T314：`presetFunction` 有值走单功能模式） */}
       <MigrateModal
         open={migrateModal.open}
         module={migrateModal.module}
+        presetFunction={migrateModal.presetFunction}
         modules={modules}
         functions={functions}
         onCancel={onCancelMigrate}

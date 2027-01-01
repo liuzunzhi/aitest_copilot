@@ -78,6 +78,8 @@ type OpAction =
   | 'rename'
   | 'edit'
   | 'migrate'
+  /** 19 期 T314（AC-529 / D9）：功能节点「迁移到…」（单功能迁移）。 */
+  | 'migrate-function'
   | 'archive'
   | 'labels'
   | 'delete'
@@ -223,6 +225,8 @@ export interface BaselineTreeNodeOptions {
   onAddPoint: (fn: BaselineFunction) => void
   /** 编辑功能（T168 新增——此前功能层只能删、不能改）。 */
   onEditFunction: (fn: BaselineFunction) => void
+  /** 19 期 T314（AC-529 / D9）：把**单个功能**迁移到别的模块（弹窗单功能模式）。 */
+  onMigrateFunction: (fn: BaselineFunction) => void
   onOpenLabels: (target: LabelTarget) => void
   onDeleteFunction: (fn: BaselineFunction) => void
   /** 编辑功能点（T168 新增）。 */
@@ -243,6 +247,7 @@ export function buildBaselineTreeData(options: BaselineTreeNodeOptions): Baselin
     onDeleteModule,
     onAddPoint,
     onEditFunction,
+    onMigrateFunction,
     onOpenLabels,
     onDeleteFunction,
     onEditPoint,
@@ -331,6 +336,13 @@ export function buildBaselineTreeData(options: BaselineTreeNodeOptions): Baselin
               label: opLabel('edit', 'function', fn.id, '编辑'),
             },
             {
+              // 19 期 T314（AC-529 / D9）：功能级「迁移到…」（只迁这一个功能）
+              key: 'migrate-function',
+              icon: <SwapOutlined />,
+              // testid 口径：`baseline-op-migrate-function-{id}`（action=`migrate`、type=`function`）
+              label: opLabel('migrate', 'function', fn.id, '迁移到…'),
+            },
+            {
               key: 'labels',
               icon: <TagOutlined />,
               label: opLabel('labels', 'function', fn.id, '标签'),
@@ -363,6 +375,7 @@ export function buildBaselineTreeData(options: BaselineTreeNodeOptions): Baselin
               onAction: (action) => {
                 if (action === 'add-point') onAddPoint(fn)
                 else if (action === 'edit') onEditFunction(fn)
+                else if (action === 'migrate-function') onMigrateFunction(fn)
                 else if (action === 'labels') {
                   onOpenLabels({
                     targetType: 'function',

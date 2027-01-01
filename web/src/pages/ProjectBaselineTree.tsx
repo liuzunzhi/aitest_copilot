@@ -696,6 +696,21 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
     setMigrateModal({ open: true, module })
   }, [])
 
+  /**
+   * 19 期 T314（AC-529 / D9）：功能节点「迁移到…」→ 单功能模式迁移弹窗。
+   *
+   * `module` 传该功能当前所属模块（标题「来自「X」」+ 目标模块选项排除它）；
+   * `presetFunction` 有值 → 弹窗只选目标模块，提交 `function_ids: [fn.id]`。
+   */
+  const openMigrateFunctionModal = useCallback(
+    (fn: BaselineFunction) => {
+      const source = modules.find((module) => module.id === fn.module_id)
+      if (!source) return
+      setMigrateModal({ open: true, module: source, presetFunction: fn })
+    },
+    [modules],
+  )
+
   const treeData = useMemo(
     () =>
       buildBaselineTreeData({
@@ -712,6 +727,7 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
         onDeleteModule: confirmRemoveModule,
         onAddPoint: (fn) => openPointModal(fn.id, fn.name),
         onEditFunction: (fn) => openFunctionModal(fn.module_id, fn),
+        onMigrateFunction: openMigrateFunctionModal,
         onOpenLabels: (target) => void openLabels(target),
         onDeleteFunction: confirmRemoveFunction,
         onEditPoint: (point, functionId) =>
@@ -730,6 +746,7 @@ export default function ProjectBaselineTree({ projectId, canWrite }: Props) {
       openFunctionModal,
       openModuleModal,
       openMigrateModal,
+      openMigrateFunctionModal,
       confirmToggleArchive,
       confirmRemoveModule,
       openPointModal,
