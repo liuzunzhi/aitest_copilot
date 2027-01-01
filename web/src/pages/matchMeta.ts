@@ -100,8 +100,8 @@ export function collapseReason(reasons: string[] | null | undefined): string {
 /**
  * 「匹配到的基线」列的文案（spec §3.5 第 5 列）。
  *
- * **优先显示名字**：目标已删除时名字查不到 → 回退成 `功能 #id`
- * （裸 id 只在名字取不到时出现，不作为常态）。
+ * **优先显示名字**：目标已删除时名字查不到 → 回退 `—`
+ * （19 期 T321a / 17-10：不把裸 `功能 #id` / `章节 #id` 摆上界面，R19）。
  */
 export function matchedTargetLabel(
   targetType: string | null | undefined,
@@ -109,8 +109,10 @@ export function matchedTargetLabel(
   targetName: string | null | undefined,
 ): string {
   if (targetType == null || targetId == null) return '—'
+  const readableName = (targetName ?? '').trim()
+  if (!readableName) return '—'
   const typeLabel = MATCH_ENTITY_TYPE_LABEL[targetType] ?? targetType
-  return targetName ? `${typeLabel} · ${targetName}` : `${typeLabel} #${targetId}`
+  return `${typeLabel} · ${readableName}`
 }
 
 /**
@@ -376,15 +378,15 @@ export function parseDiffExcerpt(
 export interface MatchChainHop {
   id: number
   title: string
-  /** 标题查不到 → 降级成 `章节 #id`（裸 id 另放 tooltip）。 */
+  /** 标题查不到 → 降级显示 `—`（不露裸 `章节 #id`，R19）。 */
   fallback: boolean
 }
 
 /**
  * `graph_path`（只存章节 id，spec §4.1）→ 可读章节名链。
  *
- * **断链时降级**：章节改名 / 删除后标题查不到，显示 `章节 #id`
- * （裸 id 不作主文案，但要能排障——调用方把它放进 `title`）。
+ * **断链时降级**：章节改名 / 删除后标题查不到 → 显示 `—`
+ * （19 期 T321a / 17-10：不露裸 `章节 #id`，R19）。
  */
 export function buildChapterChain(
   ids: number[] | null | undefined,
@@ -396,7 +398,7 @@ export function buildChapterChain(
     const readable = title && title.trim() ? title : ''
     return {
       id,
-      title: readable || `章节 #${id}`,
+      title: readable || '—',
       fallback: !readable,
     }
   })

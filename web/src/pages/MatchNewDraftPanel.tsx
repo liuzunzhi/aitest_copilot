@@ -465,7 +465,7 @@ export default function MatchNewDraftPanel({
           <span>
             {row.source_chapter_title ??
               (row.source_chapter_id != null
-                ? chapterTitles[row.source_chapter_id] ?? `章节 #${row.source_chapter_id}`
+                ? chapterTitles[row.source_chapter_id] ?? '—'
                 : '—')}
           </span>
         ),

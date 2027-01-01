@@ -5,7 +5,7 @@
 1. **AC-396**：判定理由单行省略（`scrollWidth > clientWidth`、行高 ≤ 40px），
    **点击**文字打开详情抽屉，**不出现** Popover 悬浮层；抽屉打开后行高仍 ≤ 40px（R11）；
 2. **AC-397**：抽屉四段逐个可见——判定摘要（模型 `reasons` 原文 + 护栏留痕）/
-   证据（diff hunks）/ 上下文 / 传导链路（可读章节名链，断链降级 `章节 #id`）；
+   证据（diff hunks）/ 上下文 / 传导链路（可读章节名链，断链降级 `—`，不露裸 id）；
 3. **降级场景**：`diff_excerpt.degraded=true` 时②段显示降级提示，**不是空白**；
 4. **进度轮询**：进度条可见；进度接口 404 后**停止轮询**、显示「进度不可用」，
    且**后台匹配仍跑完**（以 `scope-tree.stats.entity_count > 0` 为证）。
@@ -384,7 +384,7 @@ def _seed_three_rows(ctx: dict) -> list[int]:
                 ],
                 "guard_note": "forced_modify_by_constraint_keyword",
                 "diff_excerpt": DIFF_DEGRADED,
-                # 第二个 id 故意不存在：验证断链降级 `章节 #id`
+                # 第二个 id 故意不存在：验证断链降级 `—`（不露裸 id，T321a）
                 "graph_path": [chapter_limit, 999999],
             },
             {
@@ -516,10 +516,13 @@ def test_ac_397_drawer_four_sections_ui(
     expect(guard).to_be_visible()
     expect(guard).to_contain_text("参数 / 阈值类实体强制改判为「变更」")
 
-    # 断链：查不到标题 → 降级 `章节 #999999`，裸 id 仍在 title 上
+    # 断链：查不到标题 → 兜底显示「—」，不再露 `章节 #999999`（19 期 T321a / 17-10）
     hop_missing = wide_admin_page.get_by_test_id("match-trace-hop-1")
-    expect(hop_missing).to_contain_text("章节 #999999")
-    assert hop_missing.get_attribute("title") == "章节 #999999"
+    expect(hop_missing).to_contain_text("—")
+    hop_text = hop_missing.inner_text()
+    assert "章节 #" not in hop_text, f"断链跳点仍露裸 id：{hop_text!r}"
+    assert re.search(r"#\d+", hop_text) is None, f"断链跳点仍露裸 id：{hop_text!r}"
+    assert hop_missing.get_attribute("title") == "—"
     wait_drawer_settled(wide_admin_page, summary_anchor(wide_admin_page))
     shot(wide_admin_page, "ac-397-degraded-and-broken-path", full_page=False)
     _close_drawer(wide_admin_page)
@@ -1444,3 +1447,119 @@ def test_ac_517_row_granularity_10_rows_two_targets_ui(
     assert _progress_snapshot(wide_admin_page) == (100, "100%")
     print("[断言] AC-517：10 行 / 2 目标 → 行粒度 10/10=100%（不是 2/10）")
     shot(wide_admin_page, "ac517-10-of-10")
+
+
+# ------------------------------------------------ 19 期 T321a（17-10 组 ②③④）：裸 id 兜底改「—」
+
+
+@pytest.mark.task("T321a")
+def test_t321a_broken_chain_fallback_dash_ui(
+    admin_page: Page, api, make_user, shot
+) -> None:
+    """17-10 组 ②：断链跳点兜底显示「—」（不露 `章节 #id`）；正常命名链仍可读。"""
+    ctx = _prepare_project(api, make_user)
+    row_ids = _seed_three_rows(ctx)
+    admin_page.set_viewport_size({"width": 1024, "height": 768})
+
+    _open_match_panel(admin_page, ctx["project"]["name"])
+    expect(admin_page.get_by_test_id("match-entity-table")).to_be_visible(
+        timeout=60_000
+    )
+    drawer = admin_page.get_by_test_id("match-trace-drawer")
+
+    # 正常命名链：仍展示可读章节名，title 也不再拼 `章节 #id`
+    admin_page.get_by_test_id(f"match-entity-reason-{row_ids[0]}").click()
+    expect(drawer).to_be_visible(timeout=10_000)
+    hop_named = admin_page.get_by_test_id("match-trace-hop-1")
+    expect(hop_named).to_contain_text("2 登录模块")
+    assert hop_named.get_attribute("title") == "2 登录模块"
+    _close_drawer(admin_page)
+
+    # 断链：查不到标题 → 「—」；不出现 `章节 #` / 任何 `#\d+`；1024 视口不折行
+    admin_page.get_by_test_id(f"match-entity-reason-{row_ids[1]}").click()
+    expect(drawer).to_be_visible(timeout=10_000)
+    hop_missing = admin_page.get_by_test_id("match-trace-hop-1")
+    expect(hop_missing).to_be_visible()
+    expect(hop_missing).to_contain_text("—")
+    missing_text = hop_missing.inner_text()
+    assert "章节 #" not in missing_text, f"断链跳点仍露裸 id：{missing_text!r}"
+    assert re.search(r"#\d+", missing_text) is None, f"断链跳点仍露裸 id：{missing_text!r}"
+    assert hop_missing.get_attribute("title") == "—"
+
+    path_text = admin_page.get_by_test_id("match-trace-section-path").inner_text()
+    assert re.search(r"#\d+", path_text) is None, f"④段仍露裸 id：{path_text!r}"
+    wait_drawer_settled(admin_page, summary_anchor(admin_page))
+    box = hop_missing.bounding_box()
+    assert box is not None
+    assert box["height"] <= 40, f"1024 视口下断链跳点折行了：{box}"
+    assert box["x"] + box["width"] <= 1024, f"断链跳点超出 1024 视口：{box}"
+
+    # 滚到④段再截图（抽屉内容较长，视口截图要能看见断链跳点）
+    admin_page.get_by_test_id("match-trace-section-path").scroll_into_view_if_needed()
+    admin_page.wait_for_timeout(300)
+    shot(admin_page, "readability-trace-fallback", full_page=False)
+    print("[断言] T321a 断链兜底：正常名仍可读；断链显示「—」且无裸 id / 1024 不折行")
+
+
+@pytest.mark.task("T321a")
+def test_t321a_missing_target_name_fallback_dash_ui(
+    wide_admin_page: Page, api, make_user
+) -> None:
+    """17-10 组 ③：匹配到的基线名字查不到 → 回退「—」（去 `功能 #id`）。"""
+    ctx = _prepare_project(api, make_user)
+    chapter_id = ctx["by_title"].get("2.1 账号密码登录") or int(
+        ctx["chapters"][3]["id"]
+    )
+    row_ids = _seed_match_rows(
+        ctx["analysis_id"],
+        [
+            {
+                "root_chapter_id": chapter_id,
+                "entity_name": "已删除基线目标",
+                "matched_target_type": "function",
+                "matched_target_id": 999999,
+                "category": "changed",
+                "impact_level": "low",
+                "confidence": 0.8,
+                "reasons": ["目标基线已删除"],
+            }
+        ],
+    )
+
+    wide_admin_page.reload()
+    _open_match_panel(wide_admin_page, ctx["project"]["name"])
+    target = wide_admin_page.get_by_test_id(f"match-entity-target-{row_ids[0]}")
+    expect(target).to_be_visible(timeout=60_000)
+    expect(target).to_have_text("—")
+    target_text = target.inner_text()
+    assert "功能 #" not in target_text, f"目标名缺失仍露 `功能 #id`：{target_text!r}"
+    assert re.search(r"#\d+", target_text) is None, f"目标名缺失仍露裸 id：{target_text!r}"
+
+
+@pytest.mark.task("T321a")
+def test_t321a_direct_open_project_header_dash_ui(
+    admin_page: Page, api, make_user, shot
+) -> None:
+    """17-10 组 ④：直开项目详情（无 route state）顶栏显示「—」；有项目名时仍显示项目名。"""
+    project = api.create_project(_name("readability-header"))
+    admin_page.set_viewport_size({"width": 1024, "height": 768})
+
+    # 直开 URL（无 route state）→ 拿不到项目名 → 「—」，不拼 `项目 #id`
+    admin_page.goto(f"/projects/{project['id']}")
+    title = admin_page.get_by_test_id("project-detail-title")
+    expect(title).to_be_visible(timeout=60_000)
+    expect(title).to_have_text("—")
+    title_text = title.inner_text()
+    assert "项目 #" not in title_text, f"顶栏仍露 `项目 #id`：{title_text!r}"
+    assert re.search(r"#\d+", title_text) is None, f"顶栏仍露裸 id：{title_text!r}"
+    admin_page.wait_for_timeout(300)
+    shot(admin_page, "readability-project-header")
+
+    # 正常路径：从列表点【详情】进入（有项目名）→ 顶栏仍用项目名
+    admin_page.goto("/projects")
+    admin_page.get_by_role("row").filter(has_text=project["name"]).get_by_role(
+        "button", name="详情"
+    ).click()
+    expect(admin_page.get_by_test_id("project-detail-title")).to_have_text(
+        project["name"], timeout=60_000
+    )

@@ -36,7 +36,7 @@ interface Props {
   analysisId: number | null
   /** 当前查看的匹配行（列表接口已原样透传 reasons / diff_excerpt / graph_path）。 */
   row: MatchEntity | null
-  /** 章节 id → 标题（由章节树拼；断链时降级 `章节 #id`）。 */
+  /** 章节 id → 标题（由章节树拼；断链时降级 `—`，不露裸 id）。 */
   chapterTitles: Record<number, string>
   onClose: () => void
 }
@@ -422,7 +422,7 @@ function PathChainSection({
           <span
             key={`${hop.id}-${index}`}
             data-testid={`match-trace-hop-${index}`}
-            title={`章节 #${hop.id}`}
+            title={hop.fallback ? '—' : hop.title}
           >
             <Tag color={hop.fallback ? 'default' : 'blue'}>
               {index === 0 ? '起点' : `第 ${index} 跳`}
@@ -458,7 +458,7 @@ function PathChainSection({
  *
  * **四段全部平铺、不折叠**（spec §3.2）：① 判定摘要（`summary`）/ ② 证据
  * （`evidence`，降级与定位不到都给提示）/ ③ 上下文（`context`）/ ④ 传导链路
- * （`path`，断链降级 `章节 #id`）。
+ * （`path`，断链降级 `—`）。
  *
  * **数据来源**：打开时拉 `GET /match-results/{id}`（比列表多给锚定版本）；
  * 拉取失败时**回退列表行**并显式提示——列表行本就带 reasons / diff_excerpt /
@@ -504,9 +504,7 @@ export default function MatchTraceDrawer({
   const chapterTitle =
     data && chapterTitles[data.root_chapter_id]
       ? chapterTitles[data.root_chapter_id]
-      : data
-        ? `章节 #${data.root_chapter_id}`
-        : '—'
+      : '—'
 
   return (
     <Drawer

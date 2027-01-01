@@ -43,7 +43,7 @@ export default function ProjectDetailPage() {
   const { message } = AntdApp.useApp()
 
   const routeState = location.state as { name?: string; role?: string } | null
-  const projectName = routeState?.name
+  const projectName = routeState?.name?.trim() || undefined
 
   const [overview, setOverview] = useState<Overview | null>(null)
   const [todos, setTodos] = useState<Todos | null>(null)
@@ -185,8 +185,12 @@ export default function ProjectDetailPage() {
         >
           ← 返回我的项目
         </Button>
-        <Typography.Title level={4} style={{ marginTop: 0, marginBottom: 0 }}>
-          {projectName ?? `项目 #${projectId}`}
+        <Typography.Title
+          level={4}
+          style={{ marginTop: 0, marginBottom: 0 }}
+          data-testid="project-detail-title"
+        >
+          {projectName || '—'}
         </Typography.Title>
       </Space>
 
