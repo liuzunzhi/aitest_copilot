@@ -365,4 +365,7 @@ def test_progress_does_not_touch_business_table(db, project, admin, provider):
         "partial_failure",
         # 19 期 T317 / AC-531：跨章上下文是否被 25% 预算截断（可选字段，非进度字段）
         "context_truncated",
+        # 19 期 T318 / AC-533：阶段 2 全局归并是否降级 + 原因（可选字段，非进度字段）
+        "merge_skipped",
+        "merge_skip_reason",
     }

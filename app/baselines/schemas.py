@@ -398,6 +398,10 @@ class DeriveStats(BaseModel):
     partial_failure: bool = False
     # 19 期 T317（AC-531 / S7）：跨章上下文是否被预算（25% 独立上限）截断（可选字段，不破坏既有字段）。
     context_truncated: bool = False
+    # 19 期 T318（AC-533 / D14）：阶段 2 全局归并是否被跳过 + 原因
+    # （`llm_output_invalid` / `provider_error` / `function_count_exceeded`；与 `partial_failure` 区分）。
+    merge_skipped: bool = False
+    merge_skip_reason: str | None = None
 
 
 class DeriveOut(BaseModel):

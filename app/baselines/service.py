@@ -2966,8 +2966,14 @@ def run_document_derive(
         "partial_failure": failed_chapters > 0,
         # 19 期 T317（AC-531 / S7）：跨章上下文是否被预算（25% 独立上限）截断
         "context_truncated": result.context_truncated,
+        # 19 期 T318（AC-533 / D14）：阶段 2 全局归并是否被跳过 + 原因
+        # （与 `partial_failure` 章节失败区分：阶段 2 降级不置 `partial_failure`）。
+        "merge_skipped": result.merge_skipped,
+        "merge_skip_reason": result.merge_skip_reason,
     }
     derive.stats = stats
+    # 19 期 T318（AC-533 / R45）：阶段 2 固定 +1 次（失败也记 1 次），总调用 = 章数 + 1。
+    derive.call_count = result.chapter_count + 1
     derive.status = "succeeded"
     derive.finished_at = _now()
     session.flush()
@@ -2997,6 +3003,9 @@ def run_document_derive(
             "temperature": derive_engine.DERIVE_TEMPERATURE,
             "max_tokens": getattr(provider, "max_tokens", None),
             "stats": stats,
+            # 19 期 T318（AC-533 / R45）：模型调用总次数——与 `baseline_derives.call_count`
+            # 两处对照（阶段 2 固定 +1 次，失败也记 1 次）。
+            "model_call_count": derive.call_count,
         },
     )
     session.commit()

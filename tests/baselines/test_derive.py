@@ -135,8 +135,8 @@ def test_ac_122_run_derive_success_persists_candidates(
     assert derive.provider == "mock"
     assert derive.started_at is not None and derive.finished_at is not None
     assert len(detail_candidates(db, derive.id)) == 3
-    # 空章节不调模型
-    assert len(provider.calls) == 1
+    # 空章节不调模型；1 章阶段 1 + 1 次阶段 2 全局归并 = 2（19 期 T318 / R45）
+    assert len(provider.calls) == 2
 
 
 def test_ac_122_bad_json_marks_derive_failed(client, db, project, admin, headers, provider):
@@ -279,7 +279,9 @@ def test_ac_123_blank_chapters_are_skipped_without_calls(
         chapters[0].id,
         chapters[1].id,
     }
-    assert provider.calls == []
+    # 19 期 T318（AC-533 / R45）：空章节仍不发起**章节**调用；阶段 2 全局归并固定 +1 次
+    assert len(provider.calls) == 1
+    assert provider.calls[0].system.startswith("[DERIVE_MERGE_SYSTEM]")
 
 
 def test_ac_123_no_structured_content_is_not_failure(
@@ -352,7 +354,8 @@ def test_ac_124_prompt_contains_document_chapter_and_existing_structure(
         headers=headers,
     )
 
-    assert len(provider.calls) == 1
+    # 1 章阶段 1 + 1 次阶段 2 全局归并 = 2（19 期 T318 / R45）
+    assert len(provider.calls) == 2
     user_prompt = provider.calls[0].user
     assert "需求说明书" in user_prompt
     assert f"v{version.version_no}" in user_prompt
@@ -867,8 +870,8 @@ def test_ac_273_empty_chapter_also_fires_with_reason(db, provider):
     assert seen[1].index == 2
     assert seen[1].skipped_reason == derive_engine.EMPTY_CHAPTER_REASON
     assert (seen[1].new_modules, seen[1].new_functions, seen[1].new_points) == (0, 0, 0)
-    # 空章节不调模型
-    assert len(provider.calls) == 1
+    # 空章节不调模型；1 章阶段 1 + 1 次阶段 2 全局归并 = 2（19 期 T318 / R45）
+    assert len(provider.calls) == 2
 
 
 def test_ac_273_no_structured_content_also_fires_with_reason(db, provider):
@@ -1236,7 +1239,7 @@ def test_ac_511_bad_json_retry_succeeds_and_persists_candidates(
     assert body["stats"]["failed_chapters"] == 0
     assert body["stats"]["partial_failure"] is False
     assert body["stats"]["skipped_chapters"] == []
-    assert len(provider.calls) == 2, "1 章 + 1 次重试 = 2 次调用"
+    assert len(provider.calls) == 3, "1 章 + 1 次重试 + 1 次阶段 2 = 3 次调用"
     rows = detail_candidates(db, body["id"])
     assert len(rows) == 2
     assert {row.entity_type for row in rows} == {"module", "function"}
@@ -1259,7 +1262,7 @@ def test_ac_511_total_calls_equals_chapters_plus_retries(db, provider):
 
     result = _run_engine(chapters, provider=provider, template=template)
 
-    assert len(provider.calls) == 4, "总调用 = 3 章 + 1 次重试"
+    assert len(provider.calls) == 5, "总调用 = 3 章 + 1 次重试 + 1 次阶段 2"
     assert result.processed_count == 3
     assert result.module_count == 3
     assert result.skipped_chapters == []
@@ -1276,7 +1279,7 @@ def test_ac_511_root_structure_error_also_retried(db, provider):
 
     result = _run_engine(chapters, provider=provider, template=template)
 
-    assert len(provider.calls) == 2
+    assert len(provider.calls) == 3
     assert result.module_count == 1
     assert result.skipped_chapters == []
 
@@ -1318,8 +1321,8 @@ def test_ac_512_continuous_bad_skips_and_continues(
     assert stats["module_count"] == 1
     assert stats["function_count"] == 1
     assert stats["processed_count"] == 2
-    # 第 1 章 2 次（含 1 次重试）+ 第 2 章 1 次 = 3
-    assert len(provider.calls) == 3, "总调用 = 2 章 + 1 次重试"
+    # 第 1 章 2 次（含 1 次重试）+ 第 2 章 1 次 + 1 次阶段 2 = 4
+    assert len(provider.calls) == 4, "总调用 = 2 章 + 1 次重试 + 1 次阶段 2"
     rows = detail_candidates(db, body["id"])
     assert len(rows) == 2
     derive = latest_derive(db)
@@ -1364,7 +1367,7 @@ def test_ac_512_callback_reports_skipped_chapter_and_continues(db, provider):
     assert seen[0].index == 1 and seen[0].skipped_reason == "llm_output_invalid"
     assert seen[1].index == 2 and seen[1].skipped_reason is None
     assert seen[1].new_modules == 1
-    assert len(provider.calls) == 3
+    assert len(provider.calls) == 4
 
 
 def test_ac_512_all_chapters_bad_fails_without_candidates(
@@ -1395,6 +1398,7 @@ def test_ac_512_all_chapters_bad_fails_without_candidates(
 
     assert response.status_code == 502, response.text
     assert response.json()["code"] == "LLM_OUTPUT_INVALID"
+    # 19 期 T318：全章坏输出在阶段 2 之前整轮失败 → 不产生阶段 2 调用（仍 4 次）
     assert len(provider.calls) == 4, "2 章各 1 次重试 → 4 次"
     derive = latest_derive(db)
     assert derive.status == "failed"
@@ -1490,3 +1494,117 @@ def test_ac_512_schema_declares_partial_failure_fields():
     dumped = stats.model_dump()
     assert dumped["failed_chapters"] == 0
     assert dumped["partial_failure"] is False
+
+
+# ---------------------------------------------------------------- 19 期 T318b（AC-533 / R45）
+
+
+def test_ac_533_stats_and_audit_record_merge_skipped_and_call_count(
+    client, db, project, admin, headers, provider
+):
+    """阶段 2 降级：stats 标 `merge_skipped`（不标 `partial_failure`）+ call_count / 审计两处对照。"""
+    template = derive_template(db)
+    document, version, _ = make_document_version(
+        db,
+        project,
+        admin,
+        chapters=[("登录", "账号密码登录"), ("上传", "文件上传")],
+    )
+    # 2 章各 1 条；第 3 次（阶段 2）无预设 → Mock 默认 `{"conclusions": []}` 判非法 → D14 降级
+    provider.queue = [
+        modules_json(module_node("用户登录", function_node("账号密码登录"))),
+        modules_json(module_node("上传", function_node("文件上传"))),
+    ]
+
+    response = client.post(
+        BASE.format(project_id=project.id),
+        json=payload(template, document, version),
+        headers=headers,
+    )
+
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["status"] == "succeeded"
+    stats = body["stats"]
+    assert stats["merge_skipped"] is True
+    assert stats["merge_skip_reason"] == "llm_output_invalid"
+    # 与章节失败区分：阶段 2 降级不标 partial_failure
+    assert stats["partial_failure"] is False
+    assert stats["failed_chapters"] == 0
+    # 阶段 1 结果保留
+    assert stats["module_count"] == 2
+    assert stats["function_count"] == 2
+
+    # R45：两处对照——call_count == 章数 + 1（阶段 2 失败也记 1 次）+ 审计 model_call_count
+    derive = latest_derive(db)
+    assert derive.call_count == 3
+    assert len(provider.calls) == 3
+    audit = db.scalar(
+        select(AuditLog)
+        .where(
+            AuditLog.project_id == project.id,
+            AuditLog.action == "baseline.derive.run",
+        )
+        .order_by(AuditLog.id.desc())
+    )
+    assert audit is not None
+    assert audit.after_data["model_call_count"] == derive.call_count == 3
+    assert audit.after_data["stats"]["merge_skipped"] is True
+    assert audit.after_data["stats"]["merge_skip_reason"] == "llm_output_invalid"
+
+
+def test_ac_533_stats_and_audit_record_merge_success_call_count(
+    client, db, project, admin, headers, provider
+):
+    """阶段 2 成功：`merge_skipped=False` / 原因为 `None`；归并结果落候选；call_count 两处对照。"""
+    template = derive_template(db)
+    document, version, _ = make_document_version(
+        db,
+        project,
+        admin,
+        chapters=[("登录", "账号密码登录"), ("扫码", "扫码登录")],
+    )
+    provider.queue = [
+        modules_json(module_node("用户中心", function_node("账号密码登录"))),
+        modules_json(module_node("登录", function_node("扫码登录"))),
+        # 阶段 2：两模块合并为「登录」，功能数 2 ≤ 阶段 1 的 2
+        modules_json(
+            module_node(
+                "登录",
+                function_node("账号密码登录"),
+                function_node("扫码登录"),
+            )
+        ),
+    ]
+
+    response = client.post(
+        BASE.format(project_id=project.id),
+        json=payload(template, document, version),
+        headers=headers,
+    )
+
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["status"] == "succeeded"
+    stats = body["stats"]
+    assert stats["merge_skipped"] is False
+    assert stats["merge_skip_reason"] is None
+    assert stats["partial_failure"] is False
+    # 归并结果落候选：2 模块 → 1 模块 2 功能
+    assert stats["module_count"] == 1
+    assert stats["function_count"] == 2
+
+    derive = latest_derive(db)
+    assert derive.call_count == 3
+    assert len(provider.calls) == 3
+    audit = db.scalar(
+        select(AuditLog)
+        .where(
+            AuditLog.project_id == project.id,
+            AuditLog.action == "baseline.derive.run",
+        )
+        .order_by(AuditLog.id.desc())
+    )
+    assert audit is not None
+    assert audit.after_data["model_call_count"] == derive.call_count == 3
+    assert audit.after_data["stats"]["merge_skipped"] is False
