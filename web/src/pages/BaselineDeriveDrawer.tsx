@@ -43,6 +43,26 @@ interface Props {
  */
 const REASON_LABEL = SKIP_REASON_LABEL
 
+/**
+ * 阶段 2 全局归并跳过原因 → 中文（19 期 T318d / AC-533 / D14）。
+ *
+ * **R19**：`merge_skip_reason` 是后端内部原码，绝不上界面；
+ * 未知原因也走中文兜底，不把原码回显给用户。
+ */
+const MERGE_SKIP_REASON_LABEL: Record<string, string> = {
+  llm_output_invalid: '模型输出非法',
+  provider_error: '模型服务异常',
+  function_count_exceeded: '归并后功能数超限',
+  input_truncated: '归并输入已截断',
+}
+
+const MERGE_SKIP_REASON_FALLBACK = '原因未知'
+
+function mergeSkipReasonLabel(reason: string | null | undefined): string {
+  if (!reason) return MERGE_SKIP_REASON_FALLBACK
+  return MERGE_SKIP_REASON_LABEL[reason] ?? MERGE_SKIP_REASON_FALLBACK
+}
+
 export default function BaselineDeriveDrawer({
   open,
   projectId,
@@ -212,6 +232,13 @@ export default function BaselineDeriveDrawer({
               <Tag color="geekblue">功能 {stats.function_count}</Tag>
               <Tag>功能点 {stats.feature_point_count}</Tag>
               <Tag>已处理章节 {stats.processed_count}/{stats.chapter_count}</Tag>
+              {/* 19 期 T318d / AC-533（D14）：阶段 2 归并降级中文 Tag（与「已处理章节」同行）；
+                  前端本期不展示 `partial_failure`（F3 口径，区分只在后端 stats / API 层）。 */}
+              {stats.merge_skipped && (
+                <Tag color="orange" data-testid="baseline-derive-merge-skipped">
+                  全局归并已跳过 · {mergeSkipReasonLabel(stats.merge_skip_reason)}
+                </Tag>
+              )}
               {skipped.length > 0 && (
                 <Tag color="orange">
                   跳过 {skipped.length} 章：

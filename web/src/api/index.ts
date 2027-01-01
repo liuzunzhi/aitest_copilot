@@ -981,6 +981,12 @@ export interface BaselineDeriveStats {
   /** 18 期 T299b / AC-512：单章坏 JSON 重试仍失败的部分失败统计（与后端 DeriveStats 同步）。 */
   failed_chapters?: number
   partial_failure?: boolean
+  /**
+   * 19 期 T318d / AC-533（D14）：阶段 2 全局归并降级标记 + 原因原值。
+   * 原因由前端做中文映射（R19，不露原码）。
+   */
+  merge_skipped?: boolean
+  merge_skip_reason?: string | null
 }
 
 export interface BaselineDeriveCandidate {

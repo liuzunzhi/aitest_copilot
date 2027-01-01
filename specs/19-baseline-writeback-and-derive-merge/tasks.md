@@ -512,6 +512,13 @@
   - **AC-541（阶段 2 请求体段）逐条**：① 阶段 2 请求体显式带 `temperature: 0`（协议层两条请求体均 `== 0`，MockProvider 三次 `[0, 0, 0]`）；② 阶段 2 `system` 为 `MERGE_SYSTEM_PROMPT`（`[DERIVE_MERGE_SYSTEM]` 前缀，非推导调用请求体仍不含 `temperature`，T316a 口径回归绿）；③ R36 单章重试仍复用同一 request 对象。
   - **红线自检**：R45（阶段 1 N 章 = N 次不变，阶段 2 固定 +1 次；全量绿）✓；R29（4 文件共 7 处断言更新，全为改断言不删用例，函数名全部保留）✓；R30（4 文件，≤5）✓。
 
+- **T318d 执行记录（2027-01-01 · ✅）**：
+  - **文件清单（3 文件，≤5）**：改 `web/src/pages/BaselineDeriveDrawer.tsx`（新增 `MERGE_SKIP_REASON_LABEL`：`llm_output_invalid`→「模型输出非法」/ `provider_error`→「模型服务异常」/ `function_count_exceeded`→「归并后功能数超限」/ `input_truncated`→「归并输入已截断」+ `mergeSkipReasonLabel` 未知原因中文兜底「原因未知」（R19 不露原码）；stats 区「已处理章节」Tag 后新增 `baseline-derive-merge-skipped` Tag（`stats.merge_skipped` 为真时渲染，文案「全局归并已跳过 · <中文原因>」，color orange）；既有 testid 零改名；前端不展示 `partial_failure`）；改 `web/src/api/index.ts`（`BaselineDeriveStats` 增 `merge_skipped?: boolean` / `merge_skip_reason?: string | null`）；**新建** `tests/e2e/test_derive_merge_skipped_ui.py`（2 用例：真实 MockProvider 阶段 2 降级 + 路由造数阶段 2 归并成功）。
+  - **命令与结果**：`npm run build` ✓；`npm run lint` → **33 warnings / 0 errors**（与改动前一致，零新增）；`python scripts/run_e2e.py -- -k "test_derive_merge_skipped_ui"` → **2 passed / 0 failed**；`python scripts/check_frontend_contract.py` → exit 0（`DeriveStats` 不在 PAIRS 锚点清单内，字段加法零破坏）。**变异 M-A**（`mergeSkipReasonLabel` 直接回显 `merge_skip_reason` 原码）→ **1 failed**（Tag 显示 `llm_output_invalid`，「模型输出非法」断言红）→ 还原后 2 passed。
+  - **AC-533（前端段）逐条证据**：① **阶段 2 降级 → 中文 Tag**：真实后端（MockProvider）POST 响应 `stats.merge_skipped is True` / `merge_skip_reason == "llm_output_invalid"` / `partial_failure is False`，抽屉 `baseline-derive-merge-skipped` 可见且文案含「全局归并已跳过」「模型输出非法」；② **与「已处理章节」同行、1024 视口不折行**：1024×768 下两 Tag 纵坐标差 ≤6px、Tag 高度 ≤32px（单行）、右边界 ≤1024；③ **阶段 1 候选 / 统计仍在**：树含候选（`derive-name-*` 值「示例」/「示例功能点」），抽屉含「模块 N / 功能 N / 功能点 N / 已处理章节 N/M」；④ **R19 不露原码**：Tag 文案无 `[a-zA-Z_]{2,}`，抽屉文本无 `merge_skipped` / `llm_output_invalid` / `partial_failure` 等原码与机器码；⑤ **F3 口径**：`partial_failure` 前端不展示（抽屉无「部分失败」文案；路由造数 `partial_failure=true` 场景同样不展示）；⑥ **归并成功 → 归并后计数**：路由造数 `merge_skipped=false` + 1 模块 2 功能 2 功能点 → 抽屉无跳过 Tag，显示「模块 1 / 功能 2 / 功能点 2」与归并后候选（账号模块 → 登录 / 退出登录 → 两个功能点）。
+  - **截图核对（`.screenshots/T318/` 2 张）**：`test_ac_533_merge_skipped_ui[chromium]-ac-533-merge-skipped.png`（目检：1024 视口；stats 行「模块 1 / 功能 1 / 功能点 1 / 已处理章节 2/3 / 全局归并已跳过 · 模型输出非法 / 跳过 1 章：空章节」同一行不折行；候选树 模块「示例」→ 功能「示例」→ 功能点「示例功能点」仍在）；`test_ac_533_merged_count_ui[chromium]-ac-533-merged-count.png`（目检：stats 行「模块 1 / 功能 2 / 功能点 2 / 已处理章节 2/2」、无跳过 Tag；候选树「账号模块」→ 登录 / 退出登录 → 错误次数限制 / 会话清理）。
+  - **红线自检**：R19（全中文，Tag 与抽屉无原码 / 机器码，未知原因中文兜底「原因未知」）✓；R29（既有 testid 零改名，只新增 `baseline-derive-merge-skipped`；未改任何既有 e2e 断言）✓；R30（**3 文件**，≤5）✓。
+
 ---
 
 ### T319 · 代码兜底：空模块剪枝（内容先下沉）+ 同名/明确映射窄兜底
@@ -815,7 +822,7 @@ T325a → T325b ─────────────────────�
 | T318a | `pytest tests/baselines/test_derive_global_merge.py`（12 passed）+ 变异 2/2（M-1 去功能数校验 → 2 failed；M-2 失败不标降级 → 4 failed；均还原后 12 passed） | 12 passed / 0 failed；本轮按指令不跑全量 baselines（6 个既有断言归 T318b/T318c） | — |
 | T318b | `pytest tests/baselines/test_progress.py tests/baselines/test_derive.py`（77 passed）+ `check_frontend_contract.py`（exit 0）+ 变异 2/2（M-a partial_failure 含 merge_skipped → 2 failed；M-b call_count 不 +1 → 2 failed；均还原后 77 passed） | 77 passed / 0 failed；契约 exit 0；M-a / M-b 均捕获；未跑全量（归 T318c） | — |
 | T318c | 改前全量（7 failed / 351 passed）→ 4 文件定向（38 passed）+ 全量 `pytest tests/baselines`（358 passed）+ 补 AC-541 阶段 2 请求体 `temperature=0` 断言（两条请求体均 0） | 38 passed / 0 failed；358 passed / 0 failed；改断言不删用例（7 处，函数名保留） | — |
-| T318d | 待执行：build + lint + `run_e2e.py -k test_derive_merge_skipped_ui` | 待填 | `.screenshots/T318/` 待补 |
+| T318d | `npm run build` ✓ + `npm run lint`（33 warnings / 0 errors）+ `run_e2e.py -- -k "test_derive_merge_skipped_ui"`（2 passed / 0 failed）+ `check_frontend_contract.py`（exit 0）+ 变异 M-A（回显原码 → 1 failed → 还原后 2 passed） | 2 passed / 0 failed；lint 33/0（零新增）；契约 exit 0；M-A 捕获 | `.screenshots/T318/` 2 张（ac-533-merge-skipped / ac-533-merged-count） |
 | T319 | 待执行：`pytest tests/baselines/test_derive_empty_module_prune.py` + `pytest tests/baselines` | 待填 | — |
 | T320 | 待执行：`pytest tests/incremental/test_graph_path_decouple.py` + `pytest tests/incremental` | 待填 | — |
 | T321a | 待执行：build + lint + `run_e2e.py -k "test_match_analysis_ui or readability"` | 待填 | `.screenshots/T321a/` 待补 |
