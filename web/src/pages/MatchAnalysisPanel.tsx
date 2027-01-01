@@ -1854,7 +1854,8 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
 
         <Card size="small" style={{ flex: 1, minWidth: 0 }}>
           {/*
-            三大 Tab（spec 裁决 ②）：实体匹配结果 / 新增实体 / 未命中与丢弃。
+            三大 Tab（spec 裁决 ②）：实体匹配结果 / 新增实体 / 丢弃与过滤。
+            （19 期 T315 · AC-530 / D10：Tab ③ 已改名「丢弃与过滤」）
             **两个固化按钮不合并**（R14）：主表的是【应用变更】，
             Tab ② 的是【采纳并写入基线】，testid 也不同。
           */}
@@ -2068,7 +2069,7 @@ export default function MatchAnalysisPanel({ projectId, canWrite }: Props) {
               {
                 key: 'discarded',
                 label: (
-                  <span data-testid="match-tab-discarded">未命中与丢弃</span>
+                  <span data-testid="match-tab-discarded">丢弃与过滤</span>
                 ),
                 disabled: !tree,
                 children: tree ? (

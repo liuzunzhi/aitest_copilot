@@ -1,15 +1,20 @@
-"""Tab ③「未命中与丢弃」：两类分离 + 中文码 + 目标名 + 分页 + 原因列（16 期 T279）。
+"""Tab ③「丢弃与过滤」：两类分离 + 中文码 + 目标名 + 分页 + 原因列（16 期 T279）。
 
 覆盖：
 
-- **AC-478**：默认只列**实体丢弃**（真失败，13 条）；候选剔除（122 次）折叠成一条汇总；
+- **AC-478**：两类分离（16 期口径）；**19 期 T315 起**有实体丢弃时主表 = 实体丢弃 +
+  候选过滤追加（「类型」列 Tag 区分；顶部「本轮丢弃 N 条」只算实体丢弃）；候选剔除仍折叠；
 - **AC-465**：丢弃码显示**中文**，悬浮可见**中文说明**（17 期 T293 / 17-9 起**不露原码**）；
 - **AC-466**：「判定结果」列显示可读实体名（查不到显示「—」）；
 - **AC-467**：分页，每页 20 条（25 条 → 2 页）；
 - **AC-468**：「原因」列单行省略、悬浮看全文、表格宽度不被撑开；
 - **AC-476**：截断时提示条写「本轮丢弃 N 条（仅展示前 200 条）」，表格总条数 = 200；
-- **R11**：既有 testid `match-discarded-panel` / `match-discarded-summary` /
-  `match-discarded-table` 全部保留。
+- **AC-530（19 期 T315）**：Tab ③ 标题「丢弃与过滤」；主表「类型」列（实体丢弃 /
+  候选过滤）；`match_discarded_count=0` 且 `match_filtered_count=175` 时空态摘要
+  「本轮无实体丢弃；候选过滤 175 条（已折叠，展开查看）」+ 展开入口（点开看到折叠区
+  既有明细）；`match_filtered_truncated` 显示「仅展示前 200 条」；
+- **R11 / R29**：既有 testid `match-discarded-panel` / `match-discarded-summary` /
+  `match-discarded-table` 等全部保留；既有用例改断言不删用例。
 
 造数口径：
 
@@ -20,6 +25,7 @@
 """
 
 import json
+import re
 
 import pytest
 from playwright.sync_api import Page, expect
@@ -215,11 +221,28 @@ def test_t279_ac_478_default_shows_only_entity_discards(
     expect(filtered_summary).to_contain_text("本轮过滤候选 122 次")
     expect(wide_admin_page.get_by_test_id("match-filtered-table")).to_have_count(0)
 
-    # 默认行数 = 实体丢弃数（13）；主表不含候选剔除
+    # ---- 19 期 T315（AC-530 / D10）：主表合并两类（候选过滤行**追加展示**）----
+    # 表格总条数 = 13 实体丢弃 + 122 候选过滤 = 135；顶部「本轮丢弃 13 条」口径未变
     table = wide_admin_page.get_by_test_id("match-discarded-table")
-    expect(table.locator("tbody tr.ant-table-row")).to_have_count(13)
+    expect(table.locator("tbody tr.ant-table-row")).to_have_count(20)
     expect(table).to_contain_text("扫码登录-0")
-    expect(table).not_to_contain_text("运维侧候选")
+    # 第 1 页前 13 行是实体丢弃、第 14 行起是追加的候选过滤行
+    expect(wide_admin_page.get_by_test_id("match-discarded-type-tag-0")).to_have_text(
+        "实体丢弃"
+    )
+    expect(wide_admin_page.get_by_test_id("match-discarded-type-tag-12")).to_have_text(
+        "实体丢弃"
+    )
+    expect(wide_admin_page.get_by_test_id("match-discarded-type-tag-13")).to_have_text(
+        "候选过滤"
+    )
+    expect(table).to_contain_text("运维侧候选（同名不同域）")
+    # 表格总条数 = 13 + 122 = 135（明细行数 ≠ 顶部丢弃计数不矛盾：类型列区分）
+    expect(
+        wide_admin_page.get_by_test_id("match-discarded-panel")
+        .locator(".ant-pagination")
+        .first
+    ).to_contain_text("共 135 条")
     shot(wide_admin_page, "ac-478-default-entity-only")
 
     # 展开折叠条 → 候选剔除明细在（中文码 + 总计 122）
@@ -232,7 +255,10 @@ def test_t279_ac_478_default_shows_only_entity_discards(
         "共 122 条"
     )
     shot(wide_admin_page, "ac-478-filtered-expanded")
-    print("[断言] AC-478：默认只列 13 条实体丢弃；候选剔除折叠为「本轮过滤候选 122 次」")
+    print(
+        "[断言] AC-478（T315 改断言）：主表 13 条实体丢弃 + 122 条候选过滤追加（类型列区分），"
+        "顶部计数仍只算实体丢弃；折叠区保留「本轮过滤候选 122 次」"
+    )
 
 
 # ---------------------------------------------------------------- AC-467
@@ -424,7 +450,7 @@ def test_t279_ac_468_reason_cell_is_ellipsized(
     expect(wide_admin_page.locator(".ant-tooltip:visible")).to_have_count(0)
 
     table = wide_admin_page.get_by_test_id("match-discarded-table")
-    reason_header = table.locator("thead th").nth(3)
+    reason_header = table.locator("thead th").nth(4)
     box = reason_header.bounding_box()
     assert box is not None, "原因列表头应可见"
     assert box["width"] <= 360, f"原因列宽应受控（实测 {box['width']:.0f}px）"
@@ -514,16 +540,24 @@ def test_t293_ac_498_zero_discard_explains_normal_filter_ui(
     expect(summary).to_contain_text("本轮丢弃 0 条（本轮无判定失败）")
     expect(summary).to_contain_text("本轮过滤候选 13 次（正常过滤")
     expect(summary).to_contain_text("实体数 × 每实体被剔候选数")
-    # 空态文案：区分「无判定失败」与「过滤候选已折叠」
+    # 空态摘要（19 期 T315 / AC-530 新口径）：本轮无实体丢弃；候选过滤 N 条（已折叠，展开查看）
     table = wide_admin_page.get_by_test_id("match-discarded-table")
-    expect(table).to_contain_text("本轮没有判定失败的条目")
-    expect(table).to_contain_text("本轮过滤候选 13 次属正常过滤，已折叠在下方")
-    # 折叠条说明（子串兼容既有 T279 断言）
+    expect(table).to_contain_text("本轮无实体丢弃；候选过滤 13 条（已折叠，展开查看）")
+    expect(table.locator("tbody tr.ant-table-row")).to_have_count(0)
+    expand = wide_admin_page.get_by_test_id("match-discarded-filtered-expand")
+    expect(expand).to_be_visible()
+    # 折叠条说明（子串兼容既有 T279 断言）：N 与空态摘要同源（同一个 filteredCount）
     expect(
         wide_admin_page.get_by_test_id("match-discarded-filtered-summary")
     ).to_contain_text("本轮过滤候选 13 次（正常过滤，不影响结论）")
+    # 展开入口点开即展开折叠区既有明细
+    expect(wide_admin_page.get_by_test_id("match-filtered-table")).to_have_count(0)
+    expand.click()
+    filtered_table = wide_admin_page.get_by_test_id("match-filtered-table")
+    expect(filtered_table).to_be_visible(timeout=10_000)
+    expect(filtered_table).to_contain_text("运维侧候选（同名不同域）")
     shot(wide_admin_page, "ac-498-zero-discard")
-    print("[断言] AC-498：0 条判定失败 → 解释句含「正常过滤」+ M = 实体数 × 每实体被剔候选数 + 空态区分")
+    print("[断言] AC-498：0 条判定失败 → 解释句含「正常过滤」+ M = 实体数 × 每实体被剔候选数 + 空态摘要与展开入口")
 
 
 @pytest.mark.task("T293")
@@ -594,10 +628,13 @@ def test_t293_ac_498_empty_and_zero_filtered_text_ui(
     expect(summary).to_contain_text("本轮丢弃 0 条（本轮无判定失败）")
     expect(summary).not_to_contain_text("本轮过滤候选")
     table = wide_admin_page.get_by_test_id("match-discarded-table")
-    expect(table).to_contain_text("本轮没有判定失败的条目")
-    expect(table).not_to_contain_text("已折叠在下方")
+    expect(table).to_contain_text("本轮无实体丢弃")
+    expect(table).not_to_contain_text("已折叠")
+    expect(
+        wide_admin_page.get_by_test_id("match-discarded-filtered-expand")
+    ).to_have_count(0)
     shot(wide_admin_page, "ac-498-empty-all")
-    print("[断言] AC-498 空态：无判定失败且无过滤 → 空态文案不带折叠尾巴")
+    print("[断言] AC-498 空态：无实体丢弃且无过滤 → 空态文案「本轮无实体丢弃」不带折叠尾巴")
 
 
 # ---------------------------------------------------------------- AC-499（17 期 T293）
@@ -658,8 +695,8 @@ def test_t293_ac_499_target_name_column_no_overlap_ui(
 
         table = page.get_by_test_id("match-discarded-table")
         headers = table.locator("thead th")
-        # 列序：丢弃原因(0) / 目标名(1) / 判定结果(2) / 原因(3)
-        target_header = headers.nth(1)
+        # 列序（19 期 T315 起）：类型(0) / 丢弃原因(1) / 目标名(2) / 判定结果(3) / 原因(4)
+        target_header = headers.nth(2)
         expect(target_header).to_contain_text("目标名")
         header_box = target_header.bounding_box()
         assert header_box is not None, "目标名列表头应可见"
@@ -669,7 +706,7 @@ def test_t293_ac_499_target_name_column_no_overlap_ui(
             f"视口 {viewport_width}：目标名列宽应受控在 ~240（实测 {header_box['width']:.0f}px）"
         )
         col_width = (
-            table.locator("colgroup col").nth(1).evaluate("el => el.style.width")
+            table.locator("colgroup col").nth(2).evaluate("el => el.style.width")
         )
         assert col_width == "240px", (
             f"目标名列 col 显式 width 应为 240px，实测 {col_width!r}"
@@ -677,8 +714,8 @@ def test_t293_ac_499_target_name_column_no_overlap_ui(
 
         # ② 两列文字不重叠（几何断言：目标名单元格右边界 ≤ 判定结果单元格左边界）
         rows = table.locator("tbody tr.ant-table-row")
-        name_cell = rows.nth(0).locator("td").nth(1)
-        result_cell = rows.nth(0).locator("td").nth(2)
+        name_cell = rows.nth(0).locator("td").nth(2)
+        result_cell = rows.nth(0).locator("td").nth(3)
         name_box = name_cell.bounding_box()
         result_box = result_cell.bounding_box()
         assert name_box is not None and result_box is not None
@@ -707,3 +744,200 @@ def test_t293_ac_499_target_name_column_no_overlap_ui(
         shot(page, f"ac-499-w{viewport_width}")
     finally:
         context.close()
+
+
+# ---------------------------------------------------------------- AC-530（19 期 T315）
+
+
+@pytest.mark.task("T315")
+def test_t315_ac_530_empty_summary_and_expand_ui(
+    wide_admin_page: Page, api, make_user, shot
+) -> None:
+    """AC-530：`match_discarded_count=0` + `match_filtered_count=175` → 改名 + 空态摘要 + 展开入口。"""
+    ctx = _prepare_project(api, make_user, prefix="t315-empty-175")
+    function_id = int(ctx["function"]["id"])
+    filtered_items = [_filtered_item(i, function_id) for i in range(175)]
+    _seed_stats(
+        ctx["analysis_id"],
+        {
+            "match_discarded": [],
+            "match_discarded_count": 0,
+            "match_discarded_truncated": False,
+            "match_filtered": filtered_items,
+            "match_filtered_count": 175,
+            "match_filtered_truncated": False,
+        },
+    )
+    print(
+        f"[造数登记] 项目 id={ctx['project']['id']} · 分析 id={ctx['analysis_id']}"
+        " · 0 条实体丢弃 + 175 条候选过滤 —— 这几条是我造的，请勿同时操作"
+    )
+
+    _open_discarded_tab(wide_admin_page, ctx["project"]["name"])
+
+    # ① Tab ③ 改名「丢弃与过滤」
+    expect(wide_admin_page.get_by_test_id("match-tab-discarded")).to_have_text(
+        "丢弃与过滤"
+    )
+    # ② 顶部计数仍只算实体丢弃（候选过滤不混进丢弃计数）
+    summary = wide_admin_page.get_by_test_id("match-discarded-summary")
+    expect(summary).to_contain_text("本轮丢弃 0 条")
+    expect(summary).not_to_contain_text("本轮丢弃 175")
+
+    # ③ 空态摘要：「本轮无实体丢弃；候选过滤 175 条（已折叠，展开查看）」+ 展开入口
+    empty = wide_admin_page.get_by_test_id("match-discarded-empty")
+    expect(empty).to_contain_text("本轮无实体丢弃")
+    expect(empty).to_contain_text("候选过滤 175 条")
+    expect(empty).to_contain_text("已折叠，展开查看")
+    table = wide_admin_page.get_by_test_id("match-discarded-table")
+    expect(table.locator("tbody tr.ant-table-row")).to_have_count(0)
+    expand = wide_admin_page.get_by_test_id("match-discarded-filtered-expand")
+    expect(expand).to_be_visible()
+
+    # ④ 折叠区摘要同源（同一个 filteredCount = 175）；默认未展开
+    expect(
+        wide_admin_page.get_by_test_id("match-discarded-filtered-summary")
+    ).to_contain_text("本轮过滤候选 175 次")
+    expect(wide_admin_page.get_by_test_id("match-filtered-table")).to_have_count(0)
+
+    # ⑤ 面板无原码 / 无裸 id（R19）
+    panel_text = wide_admin_page.get_by_test_id("match-discarded-panel").inner_text()
+    assert "MATCH_" not in panel_text, f"面板出现原码：{panel_text[:120]}"
+    assert re.findall(r"#\d+", panel_text) == [], f"面板出现裸 id：{panel_text[:120]}"
+    shot(wide_admin_page, "ac-530-empty-summary")
+
+    # ⑥ 点展开入口 → 折叠区既有明细可见
+    expand.click()
+    filtered_table = wide_admin_page.get_by_test_id("match-filtered-table")
+    expect(filtered_table).to_be_visible(timeout=10_000)
+    expect(filtered_table).to_contain_text("运维侧候选（同名不同域）")
+    expect(wide_admin_page.locator(".ant-collapse .ant-pagination").first).to_contain_text(
+        "共 175 条"
+    )
+    print(
+        "[断言] AC-530：Tab「丢弃与过滤」；空态「本轮无实体丢弃；候选过滤 175 条（已折叠，展开查看）」"
+        "+ 展开入口点开可见折叠区既有明细；顶部丢弃计数仍 0"
+    )
+
+
+@pytest.mark.task("T315")
+def test_t315_ac_530_merged_table_type_column_ui(
+    wide_admin_page: Page, api, make_user, shot
+) -> None:
+    """AC-530：「类型」列合并两类——有实体丢弃时候选过滤行追加展示（不混进丢弃计数）。"""
+    ctx = _prepare_project(api, make_user, prefix="t315-merged")
+    function_id = int(ctx["function"]["id"])
+    entity_items = [_entity_item(i, function_id=function_id) for i in range(2)]
+    filtered_items = [_filtered_item(i, function_id) for i in range(3)]
+    _seed_stats(
+        ctx["analysis_id"],
+        {
+            "match_discarded": entity_items,
+            "match_discarded_count": len(entity_items),
+            "match_discarded_truncated": False,
+            "match_filtered": filtered_items,
+            "match_filtered_count": len(filtered_items),
+            "match_filtered_truncated": False,
+        },
+    )
+    print(
+        f"[造数登记] 项目 id={ctx['project']['id']} · 分析 id={ctx['analysis_id']}"
+        " · 2 条实体丢弃 + 3 条候选过滤 —— 这几条是我造的，请勿同时操作"
+    )
+
+    _open_discarded_tab(wide_admin_page, ctx["project"]["name"])
+
+    expect(wide_admin_page.get_by_test_id("match-tab-discarded")).to_have_text(
+        "丢弃与过滤"
+    )
+    summary = wide_admin_page.get_by_test_id("match-discarded-summary")
+    expect(summary).to_contain_text("本轮丢弃 2 条")
+    expect(summary).not_to_contain_text("本轮丢弃 5")
+
+    # 主表 5 行：前 2 行实体丢弃、后 3 行追加的候选过滤（类型列 Tag 区分）
+    table = wide_admin_page.get_by_test_id("match-discarded-table")
+    expect(table.locator("tbody tr.ant-table-row")).to_have_count(5)
+    expect(
+        wide_admin_page.get_by_test_id("match-discarded-panel")
+        .locator(".ant-pagination")
+        .first
+    ).to_contain_text("共 5 条")
+    expect(wide_admin_page.get_by_test_id("match-discarded-type-tag-0")).to_have_text(
+        "实体丢弃"
+    )
+    expect(wide_admin_page.get_by_test_id("match-discarded-type-tag-1")).to_have_text(
+        "实体丢弃"
+    )
+    expect(wide_admin_page.get_by_test_id("match-discarded-type-tag-2")).to_have_text(
+        "候选过滤"
+    )
+    expect(wide_admin_page.get_by_test_id("match-discarded-type-tag-4")).to_have_text(
+        "候选过滤"
+    )
+    # 折叠区仍在（摘要同源）
+    expect(
+        wide_admin_page.get_by_test_id("match-discarded-filtered-summary")
+    ).to_contain_text("本轮过滤候选 3 次")
+    # 行数与计数口径不矛盾：顶部「本轮丢弃 2 条」只算实体丢弃，表内 5 行由类型列区分
+    panel_text = wide_admin_page.get_by_test_id("match-discarded-panel").inner_text()
+    assert "MATCH_" not in panel_text
+    shot(wide_admin_page, "ac-530-merged-table")
+    print(
+        "[断言] AC-530：类型列合并两类（2 实体丢弃 + 3 候选过滤追加）；"
+        "顶部「本轮丢弃 2 条」只算实体丢弃；表格共 5 条与计数不矛盾"
+    )
+
+
+@pytest.mark.task("T315")
+def test_t315_ac_530_filtered_truncated_hint_ui(
+    wide_admin_page: Page, api, make_user, shot
+) -> None:
+    """AC-530：`match_filtered_truncated` → 「仅展示前 200 条」（明细行数 ≠ 总数不矛盾）。"""
+    ctx = _prepare_project(api, make_user, prefix="t315-filtered-cap")
+    function_id = int(ctx["function"]["id"])
+    filtered_items = [_filtered_item(i, function_id) for i in range(200)]
+    _seed_stats(
+        ctx["analysis_id"],
+        {
+            "match_discarded": [],
+            "match_discarded_count": 0,
+            "match_discarded_truncated": False,
+            "match_filtered": filtered_items,
+            "match_filtered_count": 268,
+            "match_filtered_truncated": True,
+        },
+    )
+    print(
+        f"[造数登记] 项目 id={ctx['project']['id']} · 分析 id={ctx['analysis_id']}"
+        " · 200 条候选过滤明细（计数 268 / 已截断）—— 这几条是我造的，请勿同时操作"
+    )
+
+    _open_discarded_tab(wide_admin_page, ctx["project"]["name"])
+
+    # 空态摘要含真实总数 268 + 截断提示「仅展示前 200 条」
+    empty = wide_admin_page.get_by_test_id("match-discarded-empty")
+    expect(empty).to_contain_text("本轮无实体丢弃")
+    expect(empty).to_contain_text("候选过滤 268 条")
+    expect(empty).to_contain_text("仅展示前 200 条")
+    # 折叠区摘要同样带截断提示
+    filtered_summary = wide_admin_page.get_by_test_id(
+        "match-discarded-filtered-summary"
+    )
+    expect(filtered_summary).to_contain_text("本轮过滤候选 268 次")
+    expect(filtered_summary).to_contain_text("仅展示前 200 条")
+    shot(wide_admin_page, "ac-530-truncated")
+
+    # 展开 → 明细恰 200 条（10 页 × 20），与「仅展示前 200 条」一致
+    wide_admin_page.get_by_test_id("match-discarded-filtered-expand").click()
+    filtered_table = wide_admin_page.get_by_test_id("match-filtered-table")
+    expect(filtered_table).to_be_visible(timeout=10_000)
+    expect(
+        wide_admin_page.locator(".ant-collapse .ant-pagination").first
+    ).to_contain_text("共 200 条")
+    panel = wide_admin_page.get_by_test_id("match-discarded-panel")
+    expect(panel.locator(".ant-collapse .ant-pagination-item-10")).to_have_count(1)
+    expect(filtered_table.locator("tbody tr.ant-table-row")).to_have_count(20)
+    print(
+        "[断言] AC-530：match_filtered_truncated → 摘要/折叠条均显示「仅展示前 200 条」，"
+        "明细 200 条（10 页），明细行数 ≠ 总数 268 不矛盾"
+    )

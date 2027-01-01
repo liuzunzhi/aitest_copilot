@@ -1,4 +1,4 @@
-import { Alert, Collapse, Space, Table, Tag, Tooltip, Typography } from 'antd'
+import { Alert, Button, Collapse, Space, Table, Tag, Tooltip, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { useEffect, useState } from 'react'
 
@@ -47,6 +47,8 @@ interface MatchDiscardedStats {
 const PAGE_SIZE = 20
 /** 后端明细封顶值（`matcher.MAX_DISCARDED_DETAILS`）。 */
 const DETAIL_CAP = 200
+/** 「类型」列固定宽（19 期 T315 · AC-530 / D10：实体丢弃 / 候选过滤）。 */
+const TYPE_COLUMN_WIDTH = 104
 /** 「丢弃原因」列固定宽。 */
 const CODE_COLUMN_WIDTH = 220
 /** 「判定结果」列固定宽。 */
@@ -71,10 +73,33 @@ const TARGET_NAME_COLUMN_WIDTH = 240
  * 表格自身内部横向滚动（不把右卡片撑宽、不撑破页面、两列不重叠）。
  */
 const DISCARDED_TABLE_MAX_WIDTH =
+  TYPE_COLUMN_WIDTH +
   CODE_COLUMN_WIDTH +
   TARGET_NAME_COLUMN_WIDTH +
   TARGET_RESULT_COLUMN_WIDTH +
   REASON_COLUMN_WIDTH
+
+/**
+ * 表格行的「类型」（19 期 T315 · AC-530 / D10）。
+ *
+ * - `discarded`：实体丢弃（真失败，`match_discarded`）——顶部「本轮丢弃 N 条」只算这一类；
+ * - `filtered`：候选过滤（正常过滤，`match_filtered`）——**只追加展示，不混进丢弃计数**。
+ */
+type DiscardedRowKind = 'discarded' | 'filtered'
+type DiscardedRow = MatchDiscardedItem & { kind?: DiscardedRowKind }
+
+const KIND_LABELS: Record<DiscardedRowKind, string> = {
+  discarded: '实体丢弃',
+  filtered: '候选过滤',
+}
+
+/** 给行打上类型标记（`match_filtered` 行不落 `match_discarded` 的计数口径）。 */
+function withKind(
+  items: MatchDiscardedItem[],
+  kind: DiscardedRowKind,
+): DiscardedRow[] {
+  return items.map((item) => ({ ...item, kind }))
+}
 
 /**
  * 丢弃码 → 中文（16 期 T279 · AC-465）。
@@ -139,8 +164,25 @@ function targetLabel(item: MatchDiscardedItem): string {
 }
 
 /** 构造明细表列；`tidPrefix` 区分主表与候选剔除表（避免 testid 撞车）。 */
-function buildColumns(tidPrefix: string): ColumnsType<MatchDiscardedItem> {
+function buildColumns(tidPrefix: string): ColumnsType<DiscardedRow> {
   return [
+    {
+      // 19 期 T315（AC-530 / D10）：合并两类后靠「类型」列区分（不露英文原值）
+      title: '类型',
+      key: 'kind',
+      width: TYPE_COLUMN_WIDTH,
+      render: (_: unknown, row, index) => {
+        const kind: DiscardedRowKind = row.kind === 'filtered' ? 'filtered' : 'discarded'
+        return (
+          <Tag
+            color={kind === 'filtered' ? 'default' : 'volcano'}
+            data-testid={`${tidPrefix}-type-tag-${index}`}
+          >
+            {KIND_LABELS[kind]}
+          </Tag>
+        )
+      },
+    },
     {
       title: '丢弃原因',
       dataIndex: 'code',
@@ -216,7 +258,12 @@ function buildColumns(tidPrefix: string): ColumnsType<MatchDiscardedItem> {
 }
 
 /**
- * Tab ③「未命中与丢弃」：逐条展示丢弃原因 / 目标名 / 判定结果（15 期 T241；16 期 T279 改版）。
+ * Tab ③「丢弃与过滤」：逐条展示丢弃原因 / 目标名 / 判定结果（15 期 T241；16 期 T279 改版）。
+ *
+ * **19 期 T315（AC-530 / D10）**：Tab ③ 改名「丢弃与过滤」；主表新增「类型」列
+ * （实体丢弃 / 候选过滤）；**有实体丢弃时**主表 = 实体丢弃行 + 候选过滤行追加展示
+ * （顶部「本轮丢弃 N 条」仍只算实体丢弃）；**实体丢弃为 0** 时主表不追加、呈空态
+ * 摘要「本轮无实体丢弃；候选过滤 N 条（已折叠，展开查看）」+ 展开入口；折叠区保留。
  *
  * **16 期 T279 的四件事**：
  * - **两类分离**（AC-478）：默认只列**实体丢弃**（真失败）；候选剔除（正常过滤）
@@ -239,6 +286,8 @@ export default function MatchDiscardedPanel({ projectId, analysisId }: Props) {
   // 初值 `true`：effect 里不写 `setLoading(true)`（避免 set-state-in-effect 警告）
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  /** 折叠区（候选过滤明细）展开态：空态摘要的「展开查看」入口点开它（AC-530）。 */
+  const [filteredOpen, setFilteredOpen] = useState<string[]>([])
 
   useEffect(() => {
     let cancelled = false
@@ -277,6 +326,14 @@ export default function MatchDiscardedPanel({ projectId, analysisId }: Props) {
   const columns = buildColumns('match-discarded')
   const filteredColumns = buildColumns('match-filtered')
 
+  // 19 期 T315（AC-530 / D10）：主表合并两类——**有实体丢弃时**候选过滤行追加展示
+  // （类型列区分；顶部计数仍只算实体丢弃）；实体丢弃为 0 时主表不追加、呈空态摘要。
+  const mergedRows: DiscardedRow[] =
+    items.length > 0
+      ? [...withKind(items, 'discarded'), ...withKind(filteredItems, 'filtered')]
+      : []
+  const filteredRows: DiscardedRow[] = withKind(filteredItems, 'filtered')
+
   // ---- 17 期 T293 · AC-498：解释「丢弃」与「正常过滤」不是同一回事 ----
   // 旧文案只写数字：表格空 + 下方折叠写「本轮过滤候选 250 次」→ 用户以为
   // 「明明有数据怎么说没丢弃」。口径说明必须常驻。
@@ -288,10 +345,29 @@ export default function MatchDiscardedPanel({ projectId, analysisId }: Props) {
     filteredCount > 0
       ? `本轮过滤候选 ${filteredCount} 次（正常过滤：候选未进入给模型看的清单，不影响结论；${filteredCount} = 实体数 × 每实体被剔候选数）`
       : null
-  const emptyText =
-    filteredCount > 0
-      ? `本轮没有判定失败的条目（本轮过滤候选 ${filteredCount} 次属正常过滤，已折叠在下方）`
-      : '本轮没有判定失败的条目'
+  // 19 期 T315（AC-530）：空态摘要——`候选过滤 N 条` 的 N 与折叠区「本轮过滤候选 N 次」
+  // 同源（同一个 `filteredCount`）；展开入口点开即展开下方既有折叠区明细。
+  const emptyText = (
+    <div data-testid="match-discarded-empty">
+      <span>
+        {filteredCount > 0
+          ? `本轮无实体丢弃；候选过滤 ${filteredCount} 条（已折叠，展开查看）${
+              filteredTruncated ? `（仅展示前 ${DETAIL_CAP} 条）` : ''
+            }`
+          : '本轮无实体丢弃'}
+      </span>
+      {filteredCount > 0 ? (
+        <Button
+          type="link"
+          size="small"
+          data-testid="match-discarded-filtered-expand"
+          onClick={() => setFilteredOpen(['filtered'])}
+        >
+          展开查看
+        </Button>
+      ) : null}
+    </div>
+  )
 
   return (
     <div data-testid="match-discarded-panel">
@@ -307,10 +383,10 @@ export default function MatchDiscardedPanel({ projectId, analysisId }: Props) {
             description={filteredExplain}
           />
         )}
-        <Table<MatchDiscardedItem>
+        <Table<DiscardedRow>
           rowKey={(_, index) => String(index ?? 0)}
           columns={columns}
-          dataSource={items}
+          dataSource={mergedRows}
           loading={loading}
           pagination={pagination}
           tableLayout="fixed"
@@ -325,6 +401,10 @@ export default function MatchDiscardedPanel({ projectId, analysisId }: Props) {
         {filteredCount > 0 ? (
           <Collapse
             size="small"
+            activeKey={filteredOpen}
+            onChange={(keys) =>
+              setFilteredOpen(Array.isArray(keys) ? keys : [keys])
+            }
             items={[
               {
                 key: 'filtered',
@@ -335,10 +415,10 @@ export default function MatchDiscardedPanel({ projectId, analysisId }: Props) {
                   </span>
                 ),
                 children: (
-                  <Table<MatchDiscardedItem>
+                  <Table<DiscardedRow>
                     rowKey={(_, index) => String(index ?? 0)}
                     columns={filteredColumns}
-                    dataSource={filteredItems}
+                    dataSource={filteredRows}
                     pagination={pagination}
                     tableLayout="fixed"
                     style={{
