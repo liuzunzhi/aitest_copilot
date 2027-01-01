@@ -69,8 +69,17 @@ export function analysisStatusTag(status: string) {
   return <Tag color={meta.color}>{meta.label}</Tag>
 }
 
-/** 目标展示：`功能 #10096 · 用户扫码登录`（名称是落库快照）。 */
-export function targetText(targetType: string, targetId: number, targetName: string): string {
+/**
+ * 目标展示：`功能 · 用户扫码登录`（名称是落库快照）；名称缺失回退「—」。
+ *
+ * 19 期 T321c（17-10 组 ⑤ / R19）：去掉裸 `#id`；`_targetId` 仅为兼容既有调用签名保留。
+ */
+export function targetText(
+  targetType: string,
+  _targetId: number,
+  targetName: string,
+): string {
   const label = TARGET_LABELS[targetType] ?? targetType
-  return `${label} #${targetId} · ${targetName}`
+  const name = (targetName ?? '').trim()
+  return name ? `${label} · ${name}` : '—'
 }

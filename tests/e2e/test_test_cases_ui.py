@@ -167,11 +167,12 @@ def test_ac_178_tab_generate_list_detail_review_ui(wide_admin_page: Page, api, s
         "mock 第二步"
     )
     # 来源追溯：所属测试点与功能
-    expect(wide_admin_page.get_by_test_id("test-case-source-point")).to_contain_text(
-        f"#{point_id}"
-    )
-    expect(wide_admin_page.get_by_test_id("test-case-source-point")).to_contain_text(
-        "扫码登录连续失败 5 次锁定"
+    # 19 期 T321c（17-10 组 ⑤）：只显示可读测试点名，不再拼裸 `#id`（改断言不删用例）
+    source_point = wide_admin_page.get_by_test_id("test-case-source-point")
+    expect(source_point).to_contain_text("扫码登录连续失败 5 次锁定")
+    expect(source_point).not_to_contain_text(f"#{point_id}")
+    assert "#" not in source_point.inner_text(), (
+        f"所属测试点仍露裸 id：{source_point.inner_text()!r}"
     )
     shot(wide_admin_page, "detail", full_page=False)
 

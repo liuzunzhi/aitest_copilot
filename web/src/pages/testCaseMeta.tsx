@@ -86,7 +86,12 @@ export function caseAnalysisStatusTag(status: string) {
   return <Tag color={meta.color}>{meta.label}</Tag>
 }
 
-/** 来源测试点展示：`#101 · 扫码登录连续失败 5 次锁定`。 */
-export function testPointText(pointId: number, pointName: string): string {
-  return `#${pointId} · ${pointName}`
+/**
+ * 来源测试点展示：只显示可读测试点名，名称缺失回退「—」。
+ *
+ * 19 期 T321c（17-10 组 ⑤ / R19）：不再拼裸 `#id · `；`_pointId` 仅为兼容既有调用签名保留。
+ */
+export function testPointText(_pointId: number, pointName: string): string {
+  const name = (pointName ?? '').trim()
+  return name || '—'
 }

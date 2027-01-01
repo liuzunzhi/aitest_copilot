@@ -56,7 +56,7 @@ export default function TestPointDrawer({
 
   return (
     <Drawer
-      title={point ? `测试点 #${point.id}` : '测试点'}
+      title={point ? `测试点 · ${point.name?.trim() || '—'}` : '测试点'}
       width={720}
       open={open}
       onClose={onClose}
@@ -93,12 +93,10 @@ export default function TestPointDrawer({
             <Descriptions.Item label="来源">
               {SOURCE_LABELS[point.source_type] ?? point.source_type}
             </Descriptions.Item>
-            <Descriptions.Item label="来源标签">
-              {point.source_label_id ? `#${point.source_label_id}` : '—'}
-            </Descriptions.Item>
-            <Descriptions.Item label="来源增量结论">
-              {point.source_conclusion_id ? `#${point.source_conclusion_id}` : '—'}
-            </Descriptions.Item>
+            {/* 19 期 T321c（17-10 组 ⑤ / R19）：来源标签 / 增量结论只有裸 id、
+                无可读名称字段 → 统一显示「—」（不把 `#id` 摆上界面）。 */}
+            <Descriptions.Item label="来源标签">—</Descriptions.Item>
+            <Descriptions.Item label="来源增量结论">—</Descriptions.Item>
             <Descriptions.Item label="创建时间">
               {new Date(point.created_at).toLocaleString()}
             </Descriptions.Item>

@@ -130,7 +130,7 @@ export default function TestCaseDrawer({
 
   return (
     <Drawer
-      title={testCase ? `测试用例 #${testCase.id}` : '测试用例'}
+      title={testCase ? `测试用例 · ${testCase.title?.trim() || '—'}` : '测试用例'}
       width={860}
       open={open}
       onClose={onClose}
@@ -193,7 +193,9 @@ export default function TestCaseDrawer({
             </Descriptions.Item>
             <Descriptions.Item label="章节">{testCase.chapter_title ?? '—'}</Descriptions.Item>
             <Descriptions.Item label="生成记录">
-              {testCase.analysis_id ? `#${testCase.analysis_id}` : '手工新增'}
+              {testCase.analysis_id
+                ? '分析 #' + String(testCase.analysis_id)
+                : '手工新增'}
             </Descriptions.Item>
             <Descriptions.Item label="创建时间">
               {new Date(testCase.created_at).toLocaleString()}
