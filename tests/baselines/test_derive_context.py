@@ -343,8 +343,10 @@ def test_ac_488_run_derive_rolls_produced_modules_and_keeps_call_count(
         existing_brief="",
     )
 
-    # R28：N 章 = N 次调用（上下文只改 prompt 内容，不改调用次数）
-    assert len(provider.calls) == 2
+    # R28：N 章 = N 次章节调用（上下文只改 prompt 内容，不改调用次数）；
+    # 19 期 T318（AC-533 / R45）：阶段 2 全局归并固定 +1 次 → 总调用 2 章 + 1 = 3 次
+    assert len(provider.calls) == 3
+    assert provider.calls[2].system == derive_engine.MERGE_SYSTEM_PROMPT
     assert result.processed_count == 2
 
     first_prompt = provider.calls[0].user

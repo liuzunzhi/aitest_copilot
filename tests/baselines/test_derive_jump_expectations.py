@@ -257,7 +257,10 @@ def test_ac_513_run_derive_applies_sink_without_extra_model_call(db):
         existing_brief="",
     )
 
-    assert len(provider.calls) == 1, "代码兜底不增加模型调用"
+    # 代码兜底（同域归并 / 疑似跳转 / 跳转下沉）不增加模型调用；
+    # 19 期 T318（AC-533 / R45）：阶段 2 全局归并固定 +1 次 → 1 章 + 1 次阶段 2 = 2 次
+    assert len(provider.calls) == 2
+    assert provider.calls[1].system == derive_engine.MERGE_SYSTEM_PROMPT
     assert len(result.modules) == 1
     module = result.modules[0]
     assert module.expected_results == "忘记密码可通过绑定手机找回"

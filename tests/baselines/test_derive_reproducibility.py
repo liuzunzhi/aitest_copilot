@@ -102,9 +102,10 @@ def test_ac_541_derive_chapter_requests_fix_temperature_zero(
     assert response.status_code == 201, response.text
     assert response.json()["status"] == "succeeded"
 
-    # 两章各一次请求，且都显式 temperature=0
-    assert len(provider.calls) == 2
-    assert [req.temperature for req in provider.calls] == [0, 0]
+    # 两章各一次章节请求 + 阶段 2 全局归并 1 次（T318 / R45），三次都显式 temperature=0
+    assert len(provider.calls) == 3
+    assert [req.temperature for req in provider.calls] == [0, 0, 0]
+    assert provider.calls[2].system == derive_engine.MERGE_SYSTEM_PROMPT
     assert derive_engine.DERIVE_TEMPERATURE == 0
 
     audit = _latest_derive_audit(db, project.id)
@@ -151,12 +152,17 @@ def test_ac_541_derive_retry_reuses_same_request_with_temperature_zero(
     assert response.status_code == 201, response.text
     assert response.json()["status"] == "succeeded"
 
-    assert len(provider.calls) == 2, f"应为首轮 + 重试共 2 次调用，实际 {len(provider.calls)}"
+    assert len(provider.calls) == 3, (
+        f"应为首轮 + 重试 + 阶段 2 共 3 次调用，实际 {len(provider.calls)}"
+    )
     assert provider.calls[0] is provider.calls[1], (
         "单章重试必须复用同一个 request 对象（R36），不是重新构造"
     )
     assert provider.calls[0].temperature == 0
     assert provider.calls[1].temperature == 0
+    # 19 期 T318：阶段 2 全局归并请求同样显式 temperature=0
+    assert provider.calls[2].system == derive_engine.MERGE_SYSTEM_PROMPT
+    assert provider.calls[2].temperature == 0
 
 
 # ---------------------------------------------------------------- 协议层 body + 非推导不带
@@ -209,10 +215,16 @@ def test_ac_541_derive_body_sends_temperature_zero_and_non_derive_omits(
     assert response.json()["status"] == "succeeded"
 
     # 推导请求体：显式 temperature: 0 + 模型 / 上限
-    assert len(bodies) == 1
+    # 19 期 T318（AC-541 / AC-533 / R45）：1 章阶段 1 + 1 次阶段 2 全局归并 = 2 条请求体，
+    # 两条都显式带 temperature: 0
+    assert len(bodies) == 2
     assert bodies[0]["temperature"] == 0
     assert bodies[0]["model"] == "deepseek-chat"
     assert bodies[0]["max_tokens"] == 4096
+    assert bodies[1]["temperature"] == 0
+    assert bodies[1]["model"] == "deepseek-chat"
+    assert bodies[1]["max_tokens"] == 4096
+    assert derive_engine.MERGE_SYSTEM_PROMPT in bodies[1]["messages"][0]["content"]
 
     # 审计：记录实际传入的模型参数（provider 不回显能力时同样按传入值记）
     audit = _latest_derive_audit(db, project.id)

@@ -282,8 +282,9 @@ def test_ac_531_stats_and_audit_record_context_truncated_true(
     assert body["status"] == "succeeded"
     assert body["stats"]["context_truncated"] is True
 
-    # R28：N 章 = N 次调用
-    assert len(provider.calls) == 2
+    # R28：N 章 = N 次章节调用；19 期 T318（AC-533 / R45）：阶段 2 全局归并固定 +1 次
+    assert len(provider.calls) == 3
+    assert provider.calls[2].system == derive_engine.MERGE_SYSTEM_PROMPT
     # 逐章滚动：第二章 prompt 带第一章的三层结构且被截断（带省略标注）
     second_prompt = provider.calls[1].user
     assert "- 模块：业务域000" in second_prompt
@@ -334,6 +335,6 @@ def test_ac_531_stats_context_truncated_false_when_fits(
     body = response.json()
     assert body["status"] == "succeeded"
     assert body["stats"]["context_truncated"] is False
-    assert len(provider.calls) == 2
+    assert len(provider.calls) == 3  # 2 章 + 1 次阶段 2（T318 / R45）
     assert "- 模块：登录" in provider.calls[1].user
     assert "已省略" not in provider.calls[1].user
